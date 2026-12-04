@@ -38,7 +38,7 @@ from telemetry_db import DB_PATH, connect_db
 POLICY_PATH = PROJECT_ROOT / "models" / "edit_policy.json"
 
 DEFAULT_POLICY: dict[str, Any] = {
-    "policy_version": "clip-edit-v1.0-baseline",
+    "policy_version": "prism-cutter-1.0",
     "updated_at_utc": None,
     "learned_from_n_clips": 0,
     "rules": {
@@ -567,7 +567,7 @@ def learn_edit_policy(db_path: Path = DB_PATH, policy_path: Path = POLICY_PATH, 
             policy["rules"][f"max_longest_static_shot_sec_{label}"] = round(max(4.0, min(18.0, med_static * 1.25)), 1)
             policy["rules"][f"min_visual_changes_per_min_{label}"] = round(max(2.0, min(15.0, med_vpm * 0.75)), 1)
 
-    policy["policy_version"] = f"clip-edit-v1.1-learned-n{len(rows)}"
+    policy["policy_version"] = f"prism-cutter-1.1-n{len(rows)}"
     policy["empirical_correlations"] = corrs
     policy_path.parent.mkdir(parents=True, exist_ok=True)
     policy_path.write_text(json.dumps(policy, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

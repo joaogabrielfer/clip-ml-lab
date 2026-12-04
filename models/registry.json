@@ -1,11 +1,15 @@
 {
-  "schema_version": "1.0",
-  "updated_at_utc": "2026-12-04T19:15:00Z",
-  "naming_convention": "clip-<capability>-v<MAJOR>.<MINOR> where capability is filter|rank|judge|hook|edit, MAJOR = architecture generation, MINOR = data/feature iteration.",
+  "schema_version": "2.0",
+  "family": "Prism",
+  "updated_at_utc": "2026-12-04T19:25:00Z",
+  "naming_convention": "Prism <Archetype> <MAJOR>.<MINOR> (machine id: prism-<archetype>-<MAJOR>.<MINOR>, no 'v' prefix). Archetypes: Sieve (fast CPU noise filter), Oracle (flagship viral & comment-spark predictor), Duel (head-to-head A/B tie-breaker), Quill (grounded hook/title writer), Cutter (post-edit video/audio critic & adaptive policy).",
   "models": [
     {
-      "name": "clip-rank-v2.0",
-      "capability": "Primary pre-edit viral & comment-spark scorer (0-100, Tier A/B/C)",
+      "display_name": "Prism Oracle 2.0",
+      "id": "prism-oracle-2.0",
+      "archetype": "Oracle",
+      "version": "2.0",
+      "symbolism": "Flagship viral & comment-spark predictor (forecasts reach & debate energy before editing)",
       "architecture": "Frozen Qwen3-4B-Instruct-2507 (PCA-24) + Stylometry-11 L2 Bradley-Terry",
       "artifact": "models/v2_0_probe.json",
       "eval_artifact": "models/v2_0_eval.json",
@@ -19,8 +23,11 @@
       }
     },
     {
-      "name": "clip-filter-v1.2",
-      "capability": "Fast CPU pre-edit Tier C noise filter & Markdown proposal scorer",
+      "display_name": "Prism Sieve 1.2",
+      "id": "prism-sieve-1.2",
+      "archetype": "Sieve",
+      "version": "1.2",
+      "symbolism": "Ultra-fast CPU coarse filter that sifts out Tier C noise in <1ms before GPU or editor review",
       "architecture": "Comment-Spark Stylometry-11 L2 Bradley-Terry + 2,368 same-channel transfer pairs",
       "artifact": "models/ranker_v2.json",
       "eval_artifact": "models/ranker_v2_eval.json",
@@ -33,8 +40,11 @@
       }
     },
     {
-      "name": "clip-filter-v1.0",
-      "capability": "Phase 1 tabular pairwise baseline",
+      "display_name": "Prism Sieve 1.0",
+      "id": "prism-sieve-1.0",
+      "archetype": "Sieve",
+      "version": "1.0",
+      "symbolism": "Original Phase 1 tabular pairwise baseline",
       "architecture": "Core-8 Stylometry + duration L2 Bradley-Terry",
       "artifact": "models/ranker_v1.json",
       "eval_artifact": "models/ranker_v1_eval.json",
@@ -45,8 +55,11 @@
       }
     },
     {
-      "name": "clip-judge-v1.0",
-      "capability": "Close-call A/B semantic tie-breaker (single-forward-pass position-debiased probability)",
+      "display_name": "Prism Duel 1.0",
+      "id": "prism-duel-1.0",
+      "archetype": "Duel",
+      "version": "1.0",
+      "symbolism": "Head-to-head A-vs-B semantic tie-breaker (position-debiased single-forward-pass probability)",
       "architecture": "Zero-Shot Symmetric Logit Qwen2.5-3B / Qwen3-4B",
       "artifact": null,
       "eval_artifact": "models/phase3_qlora_eval.json",
@@ -59,8 +72,11 @@
       }
     },
     {
-      "name": "clip-judge-v1.0-qlora-exp",
-      "capability": "Experimental 4-bit NF4 QLoRA pairwise fine-tune (r=16)",
+      "display_name": "Prism Duel 1.0-qlora",
+      "id": "prism-duel-1.0-qlora",
+      "archetype": "Duel",
+      "version": "1.0-qlora",
+      "symbolism": "Experimental r=16 QLoRA branch (rejected by anti-overfitting gate)",
       "architecture": "Qwen2.5-3B-Instruct 4-bit QLoRA",
       "artifact": "models/phase3_qlora_adapter/",
       "eval_artifact": "models/phase3_qlora_eval.json",
@@ -73,8 +89,11 @@
       }
     },
     {
-      "name": "clip-hook-v1.0",
-      "capability": "Best-of-N grounded title/hook rewriter, Stage-1.5 narrative triage & EN-export advisor",
+      "display_name": "Prism Quill 1.0",
+      "id": "prism-quill-1.0",
+      "archetype": "Quill",
+      "version": "1.0",
+      "symbolism": "Grounded hook & title writer, Stage-1.5 narrative triage & EN-export advisor",
       "architecture": "Local Ollama qwen2.5:3b + factual-overlap anti-reward-hacking gate",
       "artifact": null,
       "eval_artifact": "REPORTS/04-phase2-local-llm-eval.md",
@@ -85,8 +104,11 @@
       }
     },
     {
-      "name": "clip-edit-v1.0",
-      "capability": "Post-edit rendered video QA critic (audio dead-air, loudness, visual cuts, static shots, TikTok UI safe-zones + optional VL vision)",
+      "display_name": "Prism Cutter 1.0",
+      "id": "prism-cutter-1.0",
+      "archetype": "Cutter",
+      "version": "1.0",
+      "symbolism": "Post-edit film critic inspecting dead air, loudness, jump-cut cadence, static shots, UI safe zones & optional vision",
       "architecture": "Deterministic ffprobe/ffmpeg + NumPy signal analyzer + adaptive SQLite edit_policy (+ optional Qwen3.5-4B VL --vision)",
       "artifact": "models/edit_policy.json",
       "eval_artifact": null,
@@ -99,19 +121,22 @@
   ],
   "planned_versions": [
     {
-      "name": "clip-rank-v2.1",
-      "target_window": "~Dec 18-21",
-      "upgrade": "Fused probe + acoustic delivery features + >=60 locked 1d/1w prospective surprises"
-    },
-    {
-      "name": "clip-edit-v1.1",
+      "display_name": "Prism Cutter 1.1",
+      "id": "prism-cutter-1.1",
       "target_window": "~Dec 12-18",
       "upgrade": "Data-driven edit_policy.json thresholds learned from >=30 edit-tracked mature clips in SQLite"
     },
     {
-      "name": "clip-rank-v2.2",
+      "display_name": "Prism Oracle 2.1",
+      "id": "prism-oracle-2.1",
+      "target_window": "~Dec 18-21",
+      "upgrade": "Fused probe + acoustic delivery features + >=60 locked 1d/1w prospective surprises"
+    },
+    {
+      "display_name": "Prism Oracle 2.2",
+      "id": "prism-oracle-2.2",
       "target_window": "~Jan 2-5",
-      "upgrade": "Multimodal-lite ensemble + cloud GPU bake-off with larger backbone (Qwen3.5-9B / Qwen4-35B-A3B)"
+      "upgrade": "Multimodal-lite ensemble (text + acoustics + vision) + cloud GPU bake-off with larger backbone (Qwen3.5-9B / Qwen4-35B-A3B)"
     }
   ]
 }

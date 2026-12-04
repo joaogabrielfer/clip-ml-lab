@@ -101,7 +101,7 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
         "title": (rec.get("text") or {}).get("title", ""),
         "duration_sec": float(rec.get("duration_sec") or 0.0),
         "duration_bucket": rec.get("duration_bucket") or duration_bucket(float(rec.get("duration_sec") or 0.0)),
-        "model_version": "clip-rank-v2.0",
+        "model_version": "prism-oracle-2.0",
         "viral_score_0_100": round(pct, 1),
         "tier": tier,
         "raw_score": round(raw_score, 5),
@@ -150,7 +150,7 @@ def main() -> int:
     if args.log_prediction:
         log_prediction(
             clip_id=args.clip_id,
-            model_version="clip-rank-v2.0",
+            model_version="prism-oracle-2.0",
             predicted_score_0_100=out["viral_score_0_100"],
             predicted_tier=out["tier"],
             predicted_comment_spark=out.get("comment_spark_proxy"),

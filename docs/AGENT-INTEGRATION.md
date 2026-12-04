@@ -6,21 +6,21 @@ Read this document first before running commands. All local paths (`CLIP_ML_ARCH
 
 ---
 
-## 1. Standardized Model Naming System & Production Registry (`models/registry.json`)
+## 1. The `Prism` Model Family & Production Registry (`models/registry.json`)
 
-All models follow **`clip-<capability>-v<MAJOR>.<MINOR>`** (`capability` = `filter | rank | judge | hook | edit`; `MAJOR` = architecture generation; `MINOR` = data/feature iteration). Always read `models/registry.json` for the authoritative live status.
+All models share the **`Prism`** family using **`Prism <Archetype> <MAJOR>.<MINOR>`** (machine ID: `prism-<archetype>-<MAJOR>.<MINOR>`, no `"v"` prefix). Each archetype name encodes its exact role in the pipeline; always check `models/registry.json` for live status.
 
-| Standardized Name | Capability / Stage | Script / Artifact | Current Verified Status |
+| Model Name (Machine ID) | Symbolism / Role | Script / Artifact | Current Verified Status |
 | :--- | :--- | :--- | :--- |
-| **`clip-rank-v2.0`** | **Primary pre-edit viral & comment-spark scorer** (`0–100`, Tier A/B/C) | `.venv/bin/python scripts/score_v2_0.py` (`models/v2_0_probe.json`) | **Active Champion** (`60.27%` CV, **`76.14%`** blind temporal, `54.0%` unseen, `~0.25s` GPU) |
-| **`clip-filter-v1.2`** | Fast CPU pre-edit Tier C filter & Markdown proposal scorer | `python3 scripts/score_candidates.py --model models/ranker_v2.json` | **Active Fast Filter** (`57.36%` CV, `30.8×` Tier A/B vs. Tier C view lift) |
-| **`clip-judge-v1.0`** | Close-call A/B semantic tie-breaker (zero-shot symmetric logit) | `.venv/bin/python scripts/judge_v3.py` | **Active Tie-Breaker** (`60.0%` blind `>=60s`; `clip-judge-v1.0-qlora-exp` gated off) |
-| **`clip-hook-v1.0`** | Grounded Best-of-N hook/title rewriter, Stage-1.5 triage & EN advisor | `python3 scripts/hook_studio.py` (local Ollama `qwen2.5:3b`) | **Active Studio** (`92%` factual-overlap gate pass rate) |
-| **`clip-edit-v1.0`** | **Post-edit rendered `.mp4` QA critic & adaptive editing policy** | `python3 scripts/analyze_edit.py` (`models/edit_policy.json`) | **Active Post-Edit Critic** (`~2s` CPU `ffmpeg`+NumPy; optional `--vision` VL mode) |
+| **Prism Oracle 2.0** (`prism-oracle-2.0`) | **Flagship viral & comment-spark predictor** (`0–100`, Tier A/B/C) | `.venv/bin/python scripts/score_v2_0.py` (`models/v2_0_probe.json`) | **Active Champion** (`60.27%` CV, **`76.14%`** blind temporal, `54.0%` unseen, `~0.25s` GPU) |
+| **Prism Sieve 1.2** (`prism-sieve-1.2`) | Fast CPU coarse filter that **sifts out Tier C noise** in `<1 ms` | `python3 scripts/score_candidates.py --model models/ranker_v2.json` | **Active Fast Filter** (`57.36%` CV, `30.8×` Tier A/B vs. Tier C view lift) |
+| **Prism Duel 1.0** (`prism-duel-1.0`) | Head-to-head **A-vs-B semantic tie-breaker** (zero-shot symmetric logit) | `.venv/bin/python scripts/judge_v3.py` | **Active Tie-Breaker** (`60.0%` blind `>=60s`; `prism-duel-1.0-qlora` gated off) |
+| **Prism Quill 1.0** (`prism-quill-1.0`) | Grounded **hook & title writer**, Stage-1.5 triage & EN-export advisor | `python3 scripts/hook_studio.py` (local Ollama `qwen2.5:3b`) | **Active Studio** (`92%` factual-overlap gate pass rate) |
+| **Prism Cutter 1.0** (`prism-cutter-1.0`) | Post-edit **film critic & adaptive edit policy** for rendered `.mp4` files | `python3 scripts/analyze_edit.py` (`models/edit_policy.json`) | **Active Post-Edit Critic** (`~2s` CPU `ffmpeg`+NumPy; optional `--vision` VL mode) |
 | **Episode Scanner** | Fast `<0.2s` CPU sliding-window transcript pre-scanner | `python3 scripts/scan_transcript.py` | **Active** (`--window 40` and `--window 70`) |
-| **SQLite Telemetry & `1d`/`1w` Tracker** | Daily view/comment curves, `edit_metrics`, and `1d`/`1w` calibration | `scripts/telemetry_db.py` (`data/clip_telemetry.db`) + `scripts/prediction_tracker.py` | **Active — Mandatory for `v2.1` / `v2.2` / `edit-v1.1`** |
+| **SQLite Telemetry & `1d`/`1w` Tracker** | Daily view/comment curves, `edit_metrics`, and `1d`/`1w` calibration | `scripts/telemetry_db.py` (`data/clip_telemetry.db`) + `scripts/prediction_tracker.py` | **Active — Mandatory for `Oracle 2.1` / `2.2` / `Cutter 1.1`** |
 
-> **Why `clip-judge-v1.0-qlora-exp` is NOT default:** On blind evaluation ([REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md)), `r=16` LoRA overfit noisy `3.2×` external pairs (`train 81.8%` vs. `val 50.7%`). Do **not** pass `--use-adapter` to `judge_v3.py` in production.
+> **Why `prism-duel-1.0-qlora` is NOT default:** On blind evaluation ([REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md)), `r=16` LoRA overfit noisy `3.2×` external pairs (`train 81.8%` vs. `val 50.7%`). Do **not** pass `--use-adapter` to `judge_v3.py` in production.
 
 ---
 
@@ -113,7 +113,7 @@ To ensure **`v2.1`** and **`v2.2`** have clean growth trajectories (`1d → 3d �
 
 #### Checkpoint A — Before Publishing Each Selected Clip (Log Pre-Publication Predictions)
 ```bash
-# 1. Score AND log automatically with the clip-rank-v2.0 Champion (~0.25s GPU)
+# 1. Score AND log automatically with Prism Oracle 2.0 (~0.25s GPU)
 .venv/bin/python scripts/score_v2_0.py \
   --clip-id "post-178-example-slug" \
   --title "FINAL PUBLISHED TITLE" \
@@ -121,18 +121,18 @@ To ensure **`v2.1`** and **`v2.2`** have clean growth trajectories (`1d → 3d �
   --duration 68.0 \
   --log-prediction
 
-# 2. Also log clip-filter-v1.2 for head-to-head prospective grading (optional, recommended)
+# 2. Also log Prism Sieve 1.2 for head-to-head prospective grading (optional, recommended)
 python3 scripts/prediction_tracker.py --log \
   --clip-id "post-178-example-slug" \
   --folder "post-178-example-slug" \
-  --model-version "clip-filter-v1.2" \
+  --model-version "prism-sieve-1.2" \
   --score 76.4 \
   --tier A \
   --title "FINAL PUBLISHED TITLE" \
   --duration 68.0
 ```
 
-#### Checkpoint A2 — After Rendering `.mp4` & BEFORE Uploading/Deleting (`clip-edit-v1.0` Post-Edit QA!)
+#### Checkpoint A2 — After Rendering `.mp4` & BEFORE Uploading/Deleting (`Prism Cutter 1.0` Post-Edit QA!)
 **Run right after rendering the final `.mp4` (and BEFORE it gets deleted post-upload)** so the editing agent catches technical/pacing flaws and logs `edit_metrics` permanently into SQLite:
 ```bash
 # Fast deterministic audio + visual + safe-zone critic (~2s CPU, 0 temp files)
@@ -144,7 +144,7 @@ python3 scripts/analyze_edit.py path/to/rendered_clip.mp4 \
   --clip-id "post-178-example-slug" --log-db --vision
 ```
 * **`edit_status == FAIL` (or high-impact `WARN`):** Apply the machine-readable `edit_actions` (e.g., `trim_opening_silence`, `boost_audio_loudness`, `insert_visual_change` at exact `at_sec`, `raise_captions_above_bottom_ui`), re-render, and re-run `--log-db` so the final posted edit's metrics are stored.
-* **Adaptive editing policy (`models/edit_policy.json`):** The editing agent should read `models/edit_policy.json` before cutting/rendering. Once `>= 30` edit-tracked clips mature (`>= 24h`), `python3 scripts/analyze_edit.py --learn-policy` (also run automatically in `weekly_harvest.py`) updates thresholds empirically into `clip-edit-v1.1` from real channel views & comments.
+* **Adaptive editing policy (`models/edit_policy.json`):** The editing agent should read `models/edit_policy.json` before cutting/rendering. Once `>= 30` edit-tracked clips mature (`>= 24h`), `python3 scripts/analyze_edit.py --learn-policy` (also run automatically in `weekly_harvest.py`) updates thresholds empirically into **Prism Cutter 1.1** from real channel views & comments.
 
 #### Checkpoint B — Right After Publishing Each Clip (Tag Source Lane & Remote ID in SQLite)
 Record the published platform ID/URL and which content lane the clip came from (`timely_news`, `personal_catalog`, or `debate_podcast`):
@@ -238,9 +238,10 @@ Any agent auditing history, baselines, or rejected experiments should read:
 ### Key Lesson (Do Not Repeat Naive Full-Rank QLoRA on Small N)
 * **Why `v2.0` crushed `QLoRA v1` (`76.14%` vs `48.86%` blind, `7 min` vs `2.1 hours`):** Fine-tuning `30M` LoRA parameters on `~1,800` noisy pairs memorized individual clips (`81.8%` train vs `50.7%` unseen). Freezing **`Qwen/Qwen3-4B-Instruct-2507`** (`O(N)` single forward pass per clip) and fitting **35 L2-regularized pairwise weights** (`11` comment-spark stylometry features + `24` inside-fold PCA semantic directions) preserved full PT-BR/irony understanding with zero memorization.
 
-### Scheduled Upgrade Milestones
-| Version | Target Window | Trigger Criteria | Planned Upgrade |
+### Scheduled Upgrade Milestones (`Prism` Family)
+| Model | Target Window | Trigger Criteria | Planned Upgrade |
 | :--- | :--- | :--- | :--- |
-| **`v2.0`** | **Complete** | `163` own · `1,734` ASR | Frozen `Qwen3-4B-Instruct-2507` PCA-24 + Stylometry-11 Champion (`models/v2_0_probe.json`), zero-retention acoustic hook extractor enabled in `transcribe_ephemeral.py`. |
-| **`v2.1`** | **~Dec 18–21** | `~290–310` own (`>=60` locked `1d`/`1w` prospective grades) · `~2,600–3,000` ASR | Retrain fused probe incorporating **acoustic delivery features** (`opening_3s_silence_ratio`, `opening_energy_boost_db`, `energy_dynamic_range_db`), `>=10×` contrast external pairs, and `top_surprises_for_retraining` from `prediction_tracker.py`. |
-| **`v2.2`** | **~Jan 2–5** | `~400–430` own (`>=150–200` locked `1w` grades) · `~3,800–4,500` ASR | Full multimodal-lite ensemble (**Stylometry + Acoustics + Frozen LLM Probe + Zero-Shot Judge**) + optional short cloud GPU bake-off testing a larger backbone (`Qwen3.5-9B` / `Qwen4-35B-A3B`) head-to-head against local `Qwen3-4B`. Promote only if it wins blind hold-out. |
+| **Prism Oracle 2.0** | **Complete** | `163` own · `1,734` ASR | Frozen `Qwen3-4B-Instruct-2507` PCA-24 + Stylometry-11 Champion (`models/v2_0_probe.json`), zero-retention acoustic hook extractor enabled in `transcribe_ephemeral.py`. |
+| **Prism Cutter 1.1** | **~Dec 12–18** | `>= 30` edit-tracked mature clips | Auto-learned `models/edit_policy.json` thresholds from real SQLite `edit_metrics × views/comments`. |
+| **Prism Oracle 2.1** | **~Dec 18–21** | `~290–310` own (`>=60` locked `1d`/`1w` grades) · `~2,600–3,000` ASR | Retrain fused probe incorporating **acoustic delivery features**, `>=10×` contrast external pairs, and `top_surprises_for_retraining` from `prediction_tracker.py`. |
+| **Prism Oracle 2.2** | **~Jan 2–5** | `~400–430` own (`>=150–200` locked `1w` grades) · `~3,800–4,500` ASR | Full multimodal-lite ensemble (**Stylometry + Acoustics + Vision + Frozen LLM Probe**) + optional short cloud GPU bake-off testing a larger backbone (`Qwen3.5-9B` / `Qwen4-35B-A3B`) head-to-head against local `Qwen3-4B`. Promote only if it wins blind hold-out. |

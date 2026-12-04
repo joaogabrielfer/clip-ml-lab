@@ -74,19 +74,19 @@ clip-ml-lab/
 │   ├── build_phase3_dataset.py        # Leak-free source-disjoint & channel-disjoint pairwise builder
 │   ├── train_phase3_qlora.py          # Local 4-bit NF4 QLoRA trainer & symmetric logit evaluator
 │   ├── judge_v3.py                    # Single-forward-pass symmetric logit judge + 1d/1w logging CLI
-│   ├── train_v2_embedding_probe.py    # clip-rank-v2.0 frozen Qwen3-4B embedding probe & ensemble trainer
-│   ├── score_v2_0.py                  # clip-rank-v2.0 production scorer (0.25s/clip GPU) + 1d/1w logging CLI
-│   └── analyze_edit.py                # clip-edit-v1.0 post-edit video/audio QA critic & adaptive policy learner
+│   ├── train_v2_embedding_probe.py    # Prism Oracle 2.0 frozen Qwen3-4B embedding probe & ensemble trainer
+│   ├── score_v2_0.py                  # Prism Oracle 2.0 production scorer (0.25s/clip GPU) + 1d/1w logging CLI
+│   └── analyze_edit.py                # Prism Cutter 1.0 post-edit video/audio QA critic & adaptive policy learner
 ├── models/
-│   ├── registry.json                  # Standardized model registry (clip-rank/filter/judge/hook/edit versions)
-│   ├── edit_policy.json               # Living post-edit QA thresholds (adapts automatically from SQLite)
-│   ├── ranker_v1.json                 # clip-filter-v1.0 Phase 1 calibrated baseline (5.7 KB)
-│   ├── ranker_v1_eval.json            # clip-filter-v1.0 GroupKFold and temporal hold-out benchmark metrics
-│   ├── ranker_v2.json                 # clip-filter-v1.2 comment-spark + 2,368-pair transfer artifact
-│   ├── ranker_v2_eval.json            # Full clip-filter-v1.2 benchmark metrics
-│   ├── phase3_qlora_eval.json         # clip-judge-v1.0 vs. clip-judge-v1.0-qlora-exp blind benchmark
-│   ├── v2_0_probe.json                # clip-rank-v2.0 Champion fused Qwen3-4B PCA-24 + Stylometry-11 artifact
-│   ├── v2_0_eval.json                 # Full clip-rank-v2.0 CV, blind temporal hold-out & unseen-channel metrics
+│   ├── registry.json                  # Prism model family registry (Oracle, Sieve, Duel, Quill, Cutter)
+│   ├── edit_policy.json               # Prism Cutter living post-edit QA thresholds (adapts from SQLite)
+│   ├── ranker_v1.json                 # Prism Sieve 1.0 Phase 1 calibrated baseline (5.7 KB)
+│   ├── ranker_v1_eval.json            # Prism Sieve 1.0 GroupKFold and temporal hold-out benchmark metrics
+│   ├── ranker_v2.json                 # Prism Sieve 1.2 comment-spark + 2,368-pair transfer artifact
+│   ├── ranker_v2_eval.json            # Full Prism Sieve 1.2 benchmark metrics
+│   ├── phase3_qlora_eval.json         # Prism Duel 1.0 vs. Prism Duel 1.0-qlora blind benchmark
+│   ├── v2_0_probe.json                # Prism Oracle 2.0 Champion fused Qwen3-4B PCA-24 + Stylometry-11 artifact
+│   ├── v2_0_eval.json                 # Full Prism Oracle 2.0 CV, blind temporal hold-out & unseen-channel metrics
 │   └── unseen_eval.json               # Blind external-creator evaluation results
 └── REPORTS/
     ├── 01-kickoff-dataset.md          # Initial dataset audit and exploratory stylometry findings

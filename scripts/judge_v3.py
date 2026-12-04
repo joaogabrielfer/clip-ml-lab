@@ -155,7 +155,7 @@ def main() -> int:
     }
 
     model, tokenizer = load_qlora_judge(use_adapter=args.use_adapter)
-    model_tag = "clip-judge-v1.0-qlora-exp" if args.use_adapter else "clip-judge-v1.0"
+    model_tag = "prism-duel-1.0-qlora" if args.use_adapter else "prism-duel-1.0"
 
     if args.transcript_b or args.title_b:
         clip_b = {
