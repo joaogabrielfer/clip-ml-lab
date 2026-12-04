@@ -30,7 +30,7 @@ Built in **pure Python + NumPy** (`< 4 MB` total repository footprint, `5.7 KB` 
 | **Phase 1 — Tabular Pairwise Ranker & Pre-Screener** | Unified pre-publication stylometry (33 features), leak-free pairwise L2 ranker, OOF calibration (`0–100` score + Tiers A/B/C), long-transcript CPU scanner, anti-clickbait guardrails, and Champion-vs-Challenger auto-improvement loop | **Complete** (`models/ranker_v1.json`) |
 | **Phase 2 — Local LLM Hook Studio & Narrative Triage** | Local quantized 3B LLM (`qwen2.5:3b` via Ollama) paired with Phase 1 Reward Model for Best-of-N title/hook drafting, hard anti-reward-hacking factual gates, Stage-1.5 narrative & comment-spark triage (`<60s` and `>=60s`), and EN-export evaluation | **Complete** (`scripts/hook_studio.py`) |
 | **Milestone 1 & Wave 2 — Multi-Platform Scale, Ranker v2.2 & Weekly Harvest** | Expanded curated corpus to **1,811 clips across 108 channels** (`60.0%` `>=60s`, **`1,734` = `95.7%` transcribed** via zero-retention GPU ephemeral `/tmp` `faster-whisper`), upgraded **Ranker v2.2** (**`57.36%`** 5-Fold CV, **`62.72%`** `>=60s` CV, `60.0%` temporal `>=60s`, `30.8x` Tier A/B vs. Tier C view lift), and built automated weekly harvest + `1d`/`1w` prediction calibration | **Complete** (`models/ranker_v2.json`) |
-| **Phase 3 — Local 4-bit QLoRA vs. Zero-Shot Symmetric Logit Judge** | Trained 4-bit NF4 QLoRA on `Qwen2.5-3B-Instruct` (`1,800` leak-free pairs, `3.96 GB` peak VRAM) and benchmarked head-to-head against Zero-Shot Symmetric Logit `Qwen2.5-3B` and Ranker v2.2 on blind hold-out. **Gate discipline:** rejected overfit QLoRA v1 (`train 81.8%` vs `val 50.7%`); shipped **Zero-Shot Symmetric Logit Judge (`51.14%` blind / `60.0%` `>=60s` / `68.2%` unseen `<60s`)** + `1d`/`1w` calibration tracker for v2 | **Complete (v1 Evaluated)** (`scripts/judge_v3.py`) |
+| **Phase 3 & Model v2.0 — Frozen `Qwen3-4B` Probe + Stylometry Fusion** | Diagnosed `r=16` QLoRA v1 overfitting (`train 81.8%` vs `val 50.7%`) and built **`v2.0`** (frozen `Qwen3-4B-Instruct-2507` 2,560-dim embeddings + inside-fold PCA-24 + 11 comment-spark stylometry features in L2 Bradley–Terry). **New Champion:** **`60.27%`** 5-Fold GroupKFold (`rho_comments = +0.276`), **`76.14%`** `[67.1%, 85.2%]` blind temporal hold-out (`+29.0 pp` vs Ranker v2.2), **`54.0%–55.3%`** unseen creators, plus zero-retention acoustic hook features & `1d`/`1w` calibration | **Complete (New Champion)** (`models/v2_0_probe.json`) |
 
 ---
 
@@ -72,13 +72,17 @@ clip-ml-lab/
 │   ├── prediction_tracker.py          # 1-day (24h) & 1-week (168h) predicted-vs-actual calibration logger
 │   ├── build_phase3_dataset.py        # Leak-free source-disjoint & channel-disjoint pairwise builder
 │   ├── train_phase3_qlora.py          # Local 4-bit NF4 QLoRA trainer & symmetric logit evaluator
-│   └── judge_v3.py                    # Single-forward-pass symmetric logit judge + 1d/1w logging CLI
+│   ├── judge_v3.py                    # Single-forward-pass symmetric logit judge + 1d/1w logging CLI
+│   ├── train_v2_embedding_probe.py    # v2.0 frozen Qwen3-4B embedding extractor, L2 probe & ensemble trainer
+│   └── score_v2_0.py                  # v2.0 production scorer (0.25s/clip GPU) + 1d/1w logging CLI
 ├── models/
 │   ├── ranker_v1.json                 # Phase 1 calibrated model artifact (5.7 KB)
 │   ├── ranker_v1_eval.json            # Phase 1 GroupKFold and temporal hold-out benchmark metrics
 │   ├── ranker_v2.json                 # Ranker v2.2 comment-spark + 2,368-pair transfer artifact
 │   ├── ranker_v2_eval.json            # Full Ranker v2.2 vs. v1 & duration-only benchmark metrics
 │   ├── phase3_qlora_eval.json         # Phase 3 QLoRA v1 vs. Zero-Shot Symmetric LLM blind benchmark
+│   ├── v2_0_probe.json                # v2.0 Champion fused Qwen3-4B PCA-24 + Stylometry-11 artifact
+│   ├── v2_0_eval.json                 # Full v2.0 CV, blind temporal hold-out & unseen-channel metrics
 │   └── unseen_eval.json               # Blind external-creator evaluation results
 └── REPORTS/
     ├── 01-kickoff-dataset.md          # Initial dataset audit and exploratory stylometry findings
@@ -87,7 +91,8 @@ clip-ml-lab/
     ├── 04-phase2-local-llm-eval.md    # Phase 2 local 3B LLM Best-of-N, triage & comment-spark analysis
     ├── 05-milestone1-ranker-v2.md     # Milestone 1 705-clip corpus scale, ephemeral ASR & Ranker v2 benchmark
     ├── 06-wave2-1800-corpus-and-weekly-pipeline.md  # Wave 2 1,811-clip scale, Ranker v2.1 & weekly harvest pipeline
-    └── 07-phase3-qlora-vs-zeroshot-benchmark.md     # Phase 3 1,734-clip ASR, Ranker v2.2 & QLoRA vs Zero-Shot eval
+    ├── 07-phase3-qlora-vs-zeroshot-benchmark.md     # Phase 3 1,734-clip ASR, Ranker v2.2 & QLoRA vs Zero-Shot eval
+    └── 08-v2-0-frozen-qwen3-4b-probe.md             # Model v2.0 frozen Qwen3-4B probe breakthrough (60.3% CV / 76.1% blind)
 ```
 
 ---

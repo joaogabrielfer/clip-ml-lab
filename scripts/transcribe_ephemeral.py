@@ -109,6 +109,54 @@ def fetch_pcm_ephemeral(url: str, vid: str, work_dir: Path) -> np.ndarray:
                 pass
 
 
+def extract_acoustic_features(audio_pcm: np.ndarray, sample_rate: int = 16000) -> dict:
+    """Computes zero-retention acoustic delivery features directly from RAM PCM before deletion."""
+    if audio_pcm.size < sample_rate:
+        return {}
+    frame_len = int(sample_rate * 0.05)  # 50 ms frames
+    n_frames = audio_pcm.size // frame_len
+    if n_frames < 10:
+        return {}
+    frames = audio_pcm[: n_frames * frame_len].reshape(n_frames, frame_len)
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    db = 20.0 * np.log10(np.maximum(rms, 1e-6))
+
+    p10, p50, p90 = np.percentile(db, [10, 50, 90])
+    active_thresh = max(p10 + 6.0, p50 - 12.0, -45.0)
+    active_mask = db >= active_thresh
+
+    # Opening 0-3s window (60 frames @ 50ms)
+    open_frames = min(n_frames, int(3.0 / 0.05))
+    open_db = db[:open_frames]
+    open_active = active_mask[:open_frames]
+
+    # Count distinct high-energy vocal emphasis bursts (> p90 - 2 dB, separated by >= 0.4s)
+    burst_thresh = p90 - 2.0
+    bursts = 0
+    cooldown = 0
+    for val in db:
+        if cooldown > 0:
+            cooldown -= 1
+            continue
+        if val >= burst_thresh and val > active_thresh + 4.0:
+            bursts += 1
+            cooldown = 8  # 400 ms min spacing
+
+    dur_min = max((n_frames * 0.05) / 60.0, 1e-3)
+    overall_rms_db = float(np.mean(db[active_mask])) if np.any(active_mask) else float(p50)
+    opening_rms_db = float(np.mean(open_db[open_active])) if np.any(open_active) else float(np.mean(open_db))
+
+    return {
+        "opening_3s_silence_ratio": round(float(1.0 - np.mean(open_active)), 4),
+        "opening_3s_rms_db": round(opening_rms_db, 2),
+        "overall_rms_db": round(overall_rms_db, 2),
+        "opening_energy_boost_db": round(opening_rms_db - overall_rms_db, 2),
+        "energy_dynamic_range_db": round(float(p90 - p10), 2),
+        "peak_energy_bursts_per_min": round(bursts / dur_min, 2),
+        "speech_activity_ratio": round(float(np.mean(active_mask)), 4),
+    }
+
+
 def transcribe_pcm(audio_pcm: np.ndarray, whisper_model, lang: str | None) -> dict:
     if audio_pcm.size < 1600:
         return {"transcript": "", "first_3s_text": "", "first_5s_text": "", "srt_cues_count": 0, "first_cue_start_sec": None, "speech_duration_sec": 0.0}
@@ -222,6 +270,7 @@ def main() -> None:
                     continue
 
                 if len(parsed["transcript"].split()) >= 10:
+                    rec["acoustics"] = extract_acoustic_features(audio_pcm, sample_rate=16000)
                     rec["text"].update({
                         "transcript": parsed["transcript"],
                         "transcript_source": f"ephemeral_whisper_{args.model_size}",

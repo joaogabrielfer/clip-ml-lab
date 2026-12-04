@@ -35,6 +35,8 @@ venv/
 # Local private config, scraped datasets, and runtime logs (kept local; never pushed to public repo)
 .env
 data/*.jsonl
+data/*.json
+data/*.npz
 models/history/
 models/phase3_qlora_adapter/
 models/unseen_eval.json

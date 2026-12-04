@@ -1,0 +1,1039 @@
+{
+  "model_version": "v2.0",
+  "base_model": "Qwen/Qwen3-4B-Instruct-2507",
+  "dataset": {
+    "own_mature_n": 163,
+    "ext_transcribed_n": 1553,
+    "ext_train_pairs_3x_all": 1829,
+    "ext_train_pairs_10x_all": 1226,
+    "ext_train_pairs_10x_pt": 1024,
+    "blind_own_test_pairs": 88,
+    "unseen_ext_val_pairs": 150
+  },
+  "selected_probe": "fused_sty11_emb24_ext3x",
+  "selected_probe_tier_oof": {
+    "A": {
+      "n_clips": 49,
+      "median_views": 171,
+      "mean_views": 4082,
+      "mean_comments": 18.9,
+      "hit_rate_ge_1k": 0.1633
+    },
+    "B": {
+      "n_clips": 49,
+      "median_views": 145,
+      "mean_views": 7365,
+      "mean_comments": 20.8,
+      "hit_rate_ge_1k": 0.102
+    },
+    "C": {
+      "n_clips": 65,
+      "median_views": 82,
+      "mean_views": 208,
+      "mean_comments": 1.8,
+      "hit_rate_ge_1k": 0.0308
+    }
+  },
+  "zeroshot_qwen3_4b": {
+    "base_model": "Qwen/Qwen3-4B-Instruct-2507",
+    "blind_own_test": {
+      "elapsed_sec": 86.6,
+      "overall": {
+        "n_pairs": 88,
+        "pairwise_acc": 0.5114,
+        "ci95": [
+          0.4091,
+          0.6136
+        ],
+        "brier": 0.2652
+      },
+      "lt_60s": {
+        "n_pairs": 68,
+        "pairwise_acc": 0.4853,
+        "ci95": [
+          0.3676,
+          0.6029
+        ],
+        "brier": 0.2827
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.6,
+        "ci95": [
+          0.4,
+          0.8
+        ],
+        "brier": 0.2058
+      }
+    },
+    "val_external": {
+      "elapsed_sec": 140.9,
+      "overall": {
+        "n_pairs": 150,
+        "pairwise_acc": 0.5267,
+        "ci95": [
+          0.4467,
+          0.6067
+        ],
+        "brier": 0.3137
+      },
+      "lt_60s": {
+        "n_pairs": 22,
+        "pairwise_acc": 0.5455,
+        "ci95": [
+          0.3182,
+          0.7273
+        ],
+        "brier": 0.3876
+      },
+      "ge_60s": {
+        "n_pairs": 128,
+        "pairwise_acc": 0.5234,
+        "ci95": [
+          0.4375,
+          0.6094
+        ],
+        "brier": 0.301
+      }
+    }
+  },
+  "ensemble_50_50_probe_plus_zeroshot": {
+    "blind_own_test": {
+      "overall": {
+        "n_pairs": 88,
+        "pairwise_acc": 0.6932,
+        "ci95": [
+          0.5909,
+          0.7955
+        ],
+        "brier": 0.2104
+      },
+      "lt_60s": {
+        "n_pairs": 68,
+        "pairwise_acc": 0.7206,
+        "ci95": [
+          0.6029,
+          0.8235
+        ],
+        "brier": 0.2094
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.6,
+        "ci95": [
+          0.4,
+          0.8
+        ],
+        "brier": 0.2135
+      }
+    },
+    "val_external": {
+      "overall": {
+        "n_pairs": 150,
+        "pairwise_acc": 0.48,
+        "ci95": [
+          0.4,
+          0.5667
+        ],
+        "brier": 0.2813
+      },
+      "lt_60s": {
+        "n_pairs": 22,
+        "pairwise_acc": 0.5909,
+        "ci95": [
+          0.3636,
+          0.8182
+        ],
+        "brier": 0.2626
+      },
+      "ge_60s": {
+        "n_pairs": 128,
+        "pairwise_acc": 0.4609,
+        "ci95": [
+          0.375,
+          0.5547
+        ],
+        "brier": 0.2845
+      }
+    }
+  },
+  "group_5fold_cv": {
+    "stylometry11_only": {
+      "n_clips": 163,
+      "n_lt60": 96,
+      "n_ge60": 67,
+      "overall": {
+        "n_pairs": 1747,
+        "pairwise_acc": 0.5713,
+        "ci95": [
+          0.5484,
+          0.5942
+        ],
+        "brier": 0.2494
+      },
+      "lt_60s": {
+        "n_pairs": 1079,
+        "pairwise_acc": 0.5579,
+        "ci95": [
+          0.5292,
+          0.5876
+        ],
+        "brier": 0.2497,
+        "spearman": 0.0939,
+        "ndcg_5": 0.2625,
+        "ndcg_10": 0.3771
+      },
+      "ge_60s": {
+        "n_pairs": 668,
+        "pairwise_acc": 0.5928,
+        "ci95": [
+          0.5554,
+          0.6303
+        ],
+        "brier": 0.2488,
+        "spearman": 0.2733,
+        "ndcg_5": 0.2958,
+        "ndcg_10": 0.3623
+      },
+      "spearman_comments_oof": 0.2175
+    },
+    "emb_qwen3_4b_pca16_own": {
+      "n_clips": 163,
+      "n_lt60": 96,
+      "n_ge60": 67,
+      "overall": {
+        "n_pairs": 1747,
+        "pairwise_acc": 0.5976,
+        "ci95": [
+          0.5753,
+          0.6193
+        ],
+        "brier": 0.2489
+      },
+      "lt_60s": {
+        "n_pairs": 1079,
+        "pairwise_acc": 0.5551,
+        "ci95": [
+          0.5264,
+          0.5848
+        ],
+        "brier": 0.2494,
+        "spearman": 0.0957,
+        "ndcg_5": 0.2932,
+        "ndcg_10": 0.3348
+      },
+      "ge_60s": {
+        "n_pairs": 668,
+        "pairwise_acc": 0.6662,
+        "ci95": [
+          0.6287,
+          0.7006
+        ],
+        "brier": 0.2482,
+        "spearman": 0.2392,
+        "ndcg_5": 0.689,
+        "ndcg_10": 0.6368
+      },
+      "spearman_comments_oof": 0.1829
+    },
+    "emb_qwen3_4b_pca32_ext3x": {
+      "n_clips": 163,
+      "n_lt60": 96,
+      "n_ge60": 67,
+      "overall": {
+        "n_pairs": 1747,
+        "pairwise_acc": 0.5747,
+        "ci95": [
+          0.5512,
+          0.5982
+        ],
+        "brier": 0.2493
+      },
+      "lt_60s": {
+        "n_pairs": 1079,
+        "pairwise_acc": 0.5635,
+        "ci95": [
+          0.5348,
+          0.5941
+        ],
+        "brier": 0.2494,
+        "spearman": 0.1042,
+        "ndcg_5": 0.1879,
+        "ndcg_10": 0.3033
+      },
+      "ge_60s": {
+        "n_pairs": 668,
+        "pairwise_acc": 0.5928,
+        "ci95": [
+          0.5568,
+          0.6302
+        ],
+        "brier": 0.2492,
+        "spearman": 0.2087,
+        "ndcg_5": 0.4707,
+        "ndcg_10": 0.5717
+      },
+      "spearman_comments_oof": 0.2097
+    },
+    "emb_qwen3_4b_pca32_ext10x": {
+      "n_clips": 163,
+      "n_lt60": 96,
+      "n_ge60": 67,
+      "overall": {
+        "n_pairs": 1747,
+        "pairwise_acc": 0.5776,
+        "ci95": [
+          0.5529,
+          0.6005
+        ],
+        "brier": 0.2493
+      },
+      "lt_60s": {
+        "n_pairs": 1079,
+        "pairwise_acc": 0.569,
+        "ci95": [
+          0.5403,
+          0.6006
+        ],
+        "brier": 0.2494,
+        "spearman": 0.1077,
+        "ndcg_5": 0.1971,
+        "ndcg_10": 0.3035
+      },
+      "ge_60s": {
+        "n_pairs": 668,
+        "pairwise_acc": 0.5913,
+        "ci95": [
+          0.5554,
+          0.6272
+        ],
+        "brier": 0.2492,
+        "spearman": 0.1946,
+        "ndcg_5": 0.4616,
+        "ndcg_10": 0.5676
+      },
+      "spearman_comments_oof": 0.2079
+    },
+    "emb_qwen3_4b_pca32_ext10x_pt": {
+      "n_clips": 163,
+      "n_lt60": 96,
+      "n_ge60": 67,
+      "overall": {
+        "n_pairs": 1747,
+        "pairwise_acc": 0.5684,
+        "ci95": [
+          0.5449,
+          0.5902
+        ],
+        "brier": 0.2494
+      },
+      "lt_60s": {
+        "n_pairs": 1079,
+        "pairwise_acc": 0.5449,
+        "ci95": [
+          0.5171,
+          0.5746
+        ],
+        "brier": 0.2496,
+        "spearman": 0.0684,
+        "ndcg_5": 0.2109,
+        "ndcg_10": 0.309
+      },
+      "ge_60s": {
+        "n_pairs": 668,
+        "pairwise_acc": 0.6063,
+        "ci95": [
+          0.5704,
+          0.6422
+        ],
+        "brier": 0.2492,
+        "spearman": 0.2143,
+        "ndcg_5": 0.4544,
+        "ndcg_10": 0.5562
+      },
+      "spearman_comments_oof": 0.1681
+    },
+    "fused_sty11_emb24_ext3x": {
+      "n_clips": 163,
+      "n_lt60": 96,
+      "n_ge60": 67,
+      "overall": {
+        "n_pairs": 1747,
+        "pairwise_acc": 0.6027,
+        "ci95": [
+          0.5821,
+          0.6251
+        ],
+        "brier": 0.2485
+      },
+      "lt_60s": {
+        "n_pairs": 1079,
+        "pairwise_acc": 0.595,
+        "ci95": [
+          0.5672,
+          0.6228
+        ],
+        "brier": 0.2485,
+        "spearman": 0.1591,
+        "ndcg_5": 0.281,
+        "ndcg_10": 0.3562
+      },
+      "ge_60s": {
+        "n_pairs": 668,
+        "pairwise_acc": 0.6153,
+        "ci95": [
+          0.5778,
+          0.6527
+        ],
+        "brier": 0.2483,
+        "spearman": 0.2914,
+        "ndcg_5": 0.3052,
+        "ndcg_10": 0.4157
+      },
+      "spearman_comments_oof": 0.2759
+    },
+    "fused_sty11_emb24_ext10x": {
+      "n_clips": 163,
+      "n_lt60": 96,
+      "n_ge60": 67,
+      "overall": {
+        "n_pairs": 1747,
+        "pairwise_acc": 0.6005,
+        "ci95": [
+          0.5793,
+          0.6228
+        ],
+        "brier": 0.2485
+      },
+      "lt_60s": {
+        "n_pairs": 1079,
+        "pairwise_acc": 0.5922,
+        "ci95": [
+          0.5644,
+          0.62
+        ],
+        "brier": 0.2485,
+        "spearman": 0.156,
+        "ndcg_5": 0.281,
+        "ndcg_10": 0.3557
+      },
+      "ge_60s": {
+        "n_pairs": 668,
+        "pairwise_acc": 0.6138,
+        "ci95": [
+          0.5763,
+          0.6497
+        ],
+        "brier": 0.2484,
+        "spearman": 0.2874,
+        "ndcg_5": 0.2862,
+        "ndcg_10": 0.415
+      },
+      "spearman_comments_oof": 0.2743
+    },
+    "fused_sty11_emb24_ext10x_pt": {
+      "n_clips": 163,
+      "n_lt60": 96,
+      "n_ge60": 67,
+      "overall": {
+        "n_pairs": 1747,
+        "pairwise_acc": 0.5907,
+        "ci95": [
+          0.5678,
+          0.6142
+        ],
+        "brier": 0.2488
+      },
+      "lt_60s": {
+        "n_pairs": 1079,
+        "pairwise_acc": 0.5765,
+        "ci95": [
+          0.5486,
+          0.6052
+        ],
+        "brier": 0.249,
+        "spearman": 0.1296,
+        "ndcg_5": 0.281,
+        "ndcg_10": 0.3557
+      },
+      "ge_60s": {
+        "n_pairs": 668,
+        "pairwise_acc": 0.6138,
+        "ci95": [
+          0.5749,
+          0.6512
+        ],
+        "brier": 0.2485,
+        "spearman": 0.2807,
+        "ndcg_5": 0.2659,
+        "ndcg_10": 0.3934
+      },
+      "spearman_comments_oof": 0.2641
+    },
+    "fused_sty11_emb48_ext10x": {
+      "n_clips": 163,
+      "n_lt60": 96,
+      "n_ge60": 67,
+      "overall": {
+        "n_pairs": 1747,
+        "pairwise_acc": 0.5518,
+        "ci95": [
+          0.5301,
+          0.5747
+        ],
+        "brier": 0.2496
+      },
+      "lt_60s": {
+        "n_pairs": 1079,
+        "pairwise_acc": 0.5366,
+        "ci95": [
+          0.507,
+          0.5653
+        ],
+        "brier": 0.2496,
+        "spearman": 0.0633,
+        "ndcg_5": 0.281,
+        "ndcg_10": 0.3371
+      },
+      "ge_60s": {
+        "n_pairs": 668,
+        "pairwise_acc": 0.5763,
+        "ci95": [
+          0.5359,
+          0.6153
+        ],
+        "brier": 0.2495,
+        "spearman": 0.2309,
+        "ndcg_5": 0.3022,
+        "ndcg_10": 0.4216
+      },
+      "spearman_comments_oof": 0.2161
+    }
+  },
+  "blind_temporal_holdout": {
+    "stylometry11_only": {
+      "overall": {
+        "n_pairs": 88,
+        "pairwise_acc": 0.5,
+        "ci95": [
+          0.3977,
+          0.6023
+        ],
+        "brier": 0.3267
+      },
+      "lt_60s": {
+        "n_pairs": 68,
+        "pairwise_acc": 0.4706,
+        "ci95": [
+          0.3529,
+          0.5882
+        ],
+        "brier": 0.3389
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.6,
+        "ci95": [
+          0.4,
+          0.8
+        ],
+        "brier": 0.2851
+      }
+    },
+    "emb_qwen3_4b_pca16_own": {
+      "overall": {
+        "n_pairs": 88,
+        "pairwise_acc": 0.7045,
+        "ci95": [
+          0.6023,
+          0.7955
+        ],
+        "brier": 0.1767
+      },
+      "lt_60s": {
+        "n_pairs": 68,
+        "pairwise_acc": 0.7059,
+        "ci95": [
+          0.6029,
+          0.8088
+        ],
+        "brier": 0.1734
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.7,
+        "ci95": [
+          0.5,
+          0.9
+        ],
+        "brier": 0.1879
+      }
+    },
+    "emb_qwen3_4b_pca32_ext3x": {
+      "overall": {
+        "n_pairs": 88,
+        "pairwise_acc": 0.6932,
+        "ci95": [
+          0.5909,
+          0.7841
+        ],
+        "brier": 0.1924
+      },
+      "lt_60s": {
+        "n_pairs": 68,
+        "pairwise_acc": 0.7353,
+        "ci95": [
+          0.6176,
+          0.8382
+        ],
+        "brier": 0.1622
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.55,
+        "ci95": [
+          0.35,
+          0.75
+        ],
+        "brier": 0.2954
+      }
+    },
+    "emb_qwen3_4b_pca32_ext10x": {
+      "overall": {
+        "n_pairs": 88,
+        "pairwise_acc": 0.6705,
+        "ci95": [
+          0.5682,
+          0.7727
+        ],
+        "brier": 0.198
+      },
+      "lt_60s": {
+        "n_pairs": 68,
+        "pairwise_acc": 0.7353,
+        "ci95": [
+          0.6176,
+          0.8382
+        ],
+        "brier": 0.1707
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.45,
+        "ci95": [
+          0.25,
+          0.65
+        ],
+        "brier": 0.2907
+      }
+    },
+    "emb_qwen3_4b_pca32_ext10x_pt": {
+      "overall": {
+        "n_pairs": 88,
+        "pairwise_acc": 0.6477,
+        "ci95": [
+          0.5341,
+          0.75
+        ],
+        "brier": 0.1845
+      },
+      "lt_60s": {
+        "n_pairs": 68,
+        "pairwise_acc": 0.7059,
+        "ci95": [
+          0.5882,
+          0.8088
+        ],
+        "brier": 0.1557
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.45,
+        "ci95": [
+          0.25,
+          0.65
+        ],
+        "brier": 0.2821
+      }
+    },
+    "fused_sty11_emb24_ext3x": {
+      "overall": {
+        "n_pairs": 88,
+        "pairwise_acc": 0.7614,
+        "ci95": [
+          0.6705,
+          0.8523
+        ],
+        "brier": 0.207
+      },
+      "lt_60s": {
+        "n_pairs": 68,
+        "pairwise_acc": 0.8235,
+        "ci95": [
+          0.7206,
+          0.9118
+        ],
+        "brier": 0.1766
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.55,
+        "ci95": [
+          0.35,
+          0.75
+        ],
+        "brier": 0.3106
+      }
+    },
+    "fused_sty11_emb24_ext10x": {
+      "overall": {
+        "n_pairs": 88,
+        "pairwise_acc": 0.7614,
+        "ci95": [
+          0.6705,
+          0.8523
+        ],
+        "brier": 0.2098
+      },
+      "lt_60s": {
+        "n_pairs": 68,
+        "pairwise_acc": 0.8235,
+        "ci95": [
+          0.7206,
+          0.9118
+        ],
+        "brier": 0.1807
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.55,
+        "ci95": [
+          0.35,
+          0.75
+        ],
+        "brier": 0.3089
+      }
+    },
+    "fused_sty11_emb24_ext10x_pt": {
+      "overall": {
+        "n_pairs": 88,
+        "pairwise_acc": 0.7159,
+        "ci95": [
+          0.625,
+          0.8068
+        ],
+        "brier": 0.2231
+      },
+      "lt_60s": {
+        "n_pairs": 68,
+        "pairwise_acc": 0.7647,
+        "ci95": [
+          0.6471,
+          0.8529
+        ],
+        "brier": 0.1972
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.55,
+        "ci95": [
+          0.35,
+          0.75
+        ],
+        "brier": 0.3112
+      }
+    },
+    "fused_sty11_emb48_ext10x": {
+      "overall": {
+        "n_pairs": 88,
+        "pairwise_acc": 0.6136,
+        "ci95": [
+          0.5114,
+          0.7159
+        ],
+        "brier": 0.2498
+      },
+      "lt_60s": {
+        "n_pairs": 68,
+        "pairwise_acc": 0.6324,
+        "ci95": [
+          0.5,
+          0.75
+        ],
+        "brier": 0.228
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.55,
+        "ci95": [
+          0.35,
+          0.75
+        ],
+        "brier": 0.3239
+      }
+    }
+  },
+  "unseen_external_channels": {
+    "stylometry11_only": {
+      "overall": {
+        "n_pairs": 150,
+        "pairwise_acc": 0.4333,
+        "ci95": [
+          0.3533,
+          0.5133
+        ],
+        "brier": 0.3439
+      },
+      "lt_60s": {
+        "n_pairs": 22,
+        "pairwise_acc": 0.5,
+        "ci95": [
+          0.3182,
+          0.6818
+        ],
+        "brier": 0.2378
+      },
+      "ge_60s": {
+        "n_pairs": 128,
+        "pairwise_acc": 0.4219,
+        "ci95": [
+          0.3438,
+          0.5156
+        ],
+        "brier": 0.3621
+      }
+    },
+    "emb_qwen3_4b_pca16_own": {
+      "overall": {
+        "n_pairs": 150,
+        "pairwise_acc": 0.54,
+        "ci95": [
+          0.46,
+          0.62
+        ],
+        "brier": 0.2634
+      },
+      "lt_60s": {
+        "n_pairs": 22,
+        "pairwise_acc": 0.4545,
+        "ci95": [
+          0.2273,
+          0.6818
+        ],
+        "brier": 0.2606
+      },
+      "ge_60s": {
+        "n_pairs": 128,
+        "pairwise_acc": 0.5547,
+        "ci95": [
+          0.4688,
+          0.6406
+        ],
+        "brier": 0.2638
+      }
+    },
+    "emb_qwen3_4b_pca32_ext3x": {
+      "overall": {
+        "n_pairs": 150,
+        "pairwise_acc": 0.54,
+        "ci95": [
+          0.4667,
+          0.6267
+        ],
+        "brier": 0.2631
+      },
+      "lt_60s": {
+        "n_pairs": 22,
+        "pairwise_acc": 0.4091,
+        "ci95": [
+          0.2273,
+          0.6364
+        ],
+        "brier": 0.2505
+      },
+      "ge_60s": {
+        "n_pairs": 128,
+        "pairwise_acc": 0.5625,
+        "ci95": [
+          0.4766,
+          0.6562
+        ],
+        "brier": 0.2652
+      }
+    },
+    "emb_qwen3_4b_pca32_ext10x": {
+      "overall": {
+        "n_pairs": 150,
+        "pairwise_acc": 0.5533,
+        "ci95": [
+          0.4733,
+          0.64
+        ],
+        "brier": 0.2626
+      },
+      "lt_60s": {
+        "n_pairs": 22,
+        "pairwise_acc": 0.4545,
+        "ci95": [
+          0.2727,
+          0.6818
+        ],
+        "brier": 0.2535
+      },
+      "ge_60s": {
+        "n_pairs": 128,
+        "pairwise_acc": 0.5703,
+        "ci95": [
+          0.4844,
+          0.6562
+        ],
+        "brier": 0.2641
+      }
+    },
+    "emb_qwen3_4b_pca32_ext10x_pt": {
+      "overall": {
+        "n_pairs": 150,
+        "pairwise_acc": 0.5533,
+        "ci95": [
+          0.48,
+          0.64
+        ],
+        "brier": 0.2524
+      },
+      "lt_60s": {
+        "n_pairs": 22,
+        "pairwise_acc": 0.5455,
+        "ci95": [
+          0.3182,
+          0.7727
+        ],
+        "brier": 0.2281
+      },
+      "ge_60s": {
+        "n_pairs": 128,
+        "pairwise_acc": 0.5547,
+        "ci95": [
+          0.4688,
+          0.6406
+        ],
+        "brier": 0.2566
+      }
+    },
+    "fused_sty11_emb24_ext3x": {
+      "overall": {
+        "n_pairs": 150,
+        "pairwise_acc": 0.54,
+        "ci95": [
+          0.46,
+          0.6267
+        ],
+        "brier": 0.2991
+      },
+      "lt_60s": {
+        "n_pairs": 22,
+        "pairwise_acc": 0.6364,
+        "ci95": [
+          0.4545,
+          0.8182
+        ],
+        "brier": 0.2228
+      },
+      "ge_60s": {
+        "n_pairs": 128,
+        "pairwise_acc": 0.5234,
+        "ci95": [
+          0.4375,
+          0.6172
+        ],
+        "brier": 0.3122
+      }
+    },
+    "fused_sty11_emb24_ext10x": {
+      "overall": {
+        "n_pairs": 150,
+        "pairwise_acc": 0.54,
+        "ci95": [
+          0.46,
+          0.6267
+        ],
+        "brier": 0.2997
+      },
+      "lt_60s": {
+        "n_pairs": 22,
+        "pairwise_acc": 0.6818,
+        "ci95": [
+          0.5,
+          0.8636
+        ],
+        "brier": 0.2243
+      },
+      "ge_60s": {
+        "n_pairs": 128,
+        "pairwise_acc": 0.5156,
+        "ci95": [
+          0.4297,
+          0.6016
+        ],
+        "brier": 0.3126
+      }
+    },
+    "fused_sty11_emb24_ext10x_pt": {
+      "overall": {
+        "n_pairs": 150,
+        "pairwise_acc": 0.4933,
+        "ci95": [
+          0.4133,
+          0.58
+        ],
+        "brier": 0.2988
+      },
+      "lt_60s": {
+        "n_pairs": 22,
+        "pairwise_acc": 0.6818,
+        "ci95": [
+          0.5,
+          0.8636
+        ],
+        "brier": 0.2174
+      },
+      "ge_60s": {
+        "n_pairs": 128,
+        "pairwise_acc": 0.4609,
+        "ci95": [
+          0.375,
+          0.5469
+        ],
+        "brier": 0.3128
+      }
+    },
+    "fused_sty11_emb48_ext10x": {
+      "overall": {
+        "n_pairs": 150,
+        "pairwise_acc": 0.5067,
+        "ci95": [
+          0.4267,
+          0.5867
+        ],
+        "brier": 0.3003
+      },
+      "lt_60s": {
+        "n_pairs": 22,
+        "pairwise_acc": 0.6818,
+        "ci95": [
+          0.5,
+          0.8636
+        ],
+        "brier": 0.2359
+      },
+      "ge_60s": {
+        "n_pairs": 128,
+        "pairwise_acc": 0.4766,
+        "ci95": [
+          0.3906,
+          0.5703
+        ],
+        "brier": 0.3113
+      }
+    }
+  }
+}

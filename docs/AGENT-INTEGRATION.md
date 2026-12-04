@@ -11,8 +11,9 @@ Read this document first before running commands. All local paths (`CLIP_ML_ARCH
 | Component | Script / Artifact | Role in Workflow | Current Verified Status |
 | :--- | :--- | :--- | :--- |
 | **Fast Episode Scanner** | `scripts/scan_transcript.py` | Scans 1–3h raw transcripts in `<0.2s` on CPU to surface top `<60s` and `>=60s` windows | **Active** |
-| **Champion Tabular Pre-Screener (Ranker v2.2)** | `models/ranker_v2.json` via `scripts/score_candidates.py --model models/ranker_v2.json` | Pre-edit quality gate (**Tier A/B vs. Tier C = `30.8×` avg views, `13.3×` comments**); near-zero duration penalty (`-0.0003`) | **Active Champion** (`57.36%` 5-Fold CV, `62.72%` `>=60s` CV) |
-| **Semantic Tie-Breaker (Phase 3 Zero-Shot Logit Judge)** | `scripts/judge_v3.py` (run with `.venv/bin/python`) | Position-debiased single-forward-pass `Qwen2.5-3B` probability judge for A/B cuts & hook nuance (`51.14%` blind / `60.0%` `>=60s` / `68.2%` unseen `<60s`) | **Active** (defaults to zero-shot; experimental `phase3_qlora_v1` adapter gated off) |
+| **Fast CPU Pre-Filter (Ranker v2.2)** | `models/ranker_v2.json` via `scripts/score_candidates.py --model models/ranker_v2.json` | Zero-GPU pre-edit Tier C filter (**Tier A/B vs. Tier C = `30.8×` avg views**) | **Active Coarse Filter** (`57.36%` CV) |
+| **Champion Final Scorer (Model v2.0)** | `models/v2_0_probe.json` via `.venv/bin/python scripts/score_v2_0.py` | Fused `Stylometry-11` + frozen `Qwen3-4B-Instruct-2507` PCA-24 L2 probe (`~0.25s/clip` GPU, `0` overfitting) | **Active Production Champion** (`60.27%` CV, **`76.14%`** blind temporal, `54.0%` unseen) |
+| **Semantic Tie-Breaker (Zero-Shot Logit Judge)** | `scripts/judge_v3.py` (run with `.venv/bin/python`) | Position-debiased single-forward-pass A/B probability judge for close calls (`60.0%` blind `>=60s`) | **Active** (defaults to zero-shot; `phase3_qlora_v1` adapter gated off) |
 | **Hook & Triage Studio (Phase 2)** | `scripts/hook_studio.py` | Local Ollama (`qwen2.5:3b`) Best-of-N grounded title/hook rewrites + Stage-1.5 `comment_spark` triage + EN-export advisor | **Active** (hard factual-overlap anti-clickbait gate) |
 | **1-Day / 1-Week Calibration Tracker** | `scripts/prediction_tracker.py` | Logs pre-publication predictions (`data/prediction_calibration_log.jsonl`) and grades real outcomes at **`1d` (`>=24h`)** and **`1w` (`>=168h`)** | **Active — Mandatory for v2 Training** |
 | **Weekly Multi-Platform Harvest** | `scripts/weekly_harvest.py` | Refreshes primary channel metrics + weekly cohort snapshots, harvests new PT-BR/EN YouTube Shorts & TikTok clips, runs ephemeral GPU Whisper ASR, audits zero residual media | **Active** (runs weekly via scheduled agent task) |
@@ -21,7 +22,37 @@ Read this document first before running commands. All local paths (`CLIP_ML_ARCH
 
 ---
 
-## 2. Standard 4-Stage Clip Production Workflow (Copy-Paste Commands)
+## 2. Recommended Multi-Agent Editorial Organization (1 Editor + 2 Scouts)
+
+For a multi-agent workflow (one high-reasoning **Editor-in-Chief** agent coordinating two lightweight **Scout** subagents) producing **6–9 clips/day**:
+
+### Step 0 — Source Discovery & Daily Episode Mix (Beyond Podcasts)
+Do **not** source exclusively from podcasts. Have **Scout #1 (Radar Scout)** run a fast sweep (`yt-dlp --flat-playlist --skip-download`, checking `USED-WINDOWS.txt`) across three content lanes and present a compact 6–8 video **Source Menu** to the Editor-in-Chief:
+
+1. **Timely News, Lives & Reactions (~40%):** Recent uploads, livestreams, and commentary on trending political/economic/cultural controversies (highest comment-spark velocity).
+2. **Personal, Informal & Deep Catalog (~35%):** Q&As, casual livestreams, older high-energy talks, humorous or pop-culture remarks (historically the strongest viral outliers).
+3. **Debates & External Podcast Appearances (~25%):** Guest interviews, panels, and debate exchanges (high conversational energy + visual variety).
+
+The **Editor-in-Chief** picks **2–3 diverse sources** for the day so daily uploads vary visually and topically rather than repeating one studio background.
+
+### Step 1 — Specialized Parallel Clip Extraction
+After `scan_transcript.py` pre-scores the chosen sources (`<0.2s` CPU, 0 LLM tokens), specialize the two lightweight scouts:
+* **Scout #1 (`<60s` Viral & Comment-Spark Scout):** Mines punchy 20–55s takes, irony, pop-culture anchors, and relatable remarks from the top `--window 40` hits.
+* **Scout #2 (`>=60s` Monetizable Narrative Scout):** Mines self-contained 60–95s arcs (clear 0–5s thesis → concrete everyday example → clean closing payoff) from the top `--window 70` hits.
+
+### Step 2 — Automated Pre-Filter Before Editor Review
+Run **Ranker v2.2** on the scouts' combined `proposals.md` **before** waking the Editor-in-Chief:
+* Auto-reject or bounce **Tier C (`<40`)** proposals back to the scouts for a tighter `0–3s` opening cut.
+* Pass only **Tier A / Tier B finalists (`8–12` cuts)** to the Editor-in-Chief.
+
+### Step 3 — Editor-in-Chief Final Daily Slate Rules
+* **Daily volume ceiling:** Target **6–9 clips/day** (avoid exceeding 9/day to prevent self-cannibalization in feed distribution and noisy ML labels).
+* **Format & source diversity:** Maintain **~40–50% monetizable `>=60s`** clips; publish at most **2–3 clips from the same source video per day**, staggered across morning, afternoon, and evening.
+* **Mandatory pre-publication logging:** Log every selected clip via `prediction_tracker.py --log` (both `ranker_v2.2` and `judge_v3.py`) **before publishing** so the twice-weekly calibration loop tracks `1d` (`24h`) and `1w` (`168h`) real outcomes automatically.
+
+---
+
+## 3. Standard 4-Stage Clip Production Commands (Copy-Paste)
 
 Run all commands from the `clip-ml-lab` repository root.
 
@@ -79,7 +110,15 @@ python3 scripts/score_candidates.py --model models/ranker_v2.json \
 **CRITICAL ID RULE:** Use the exact `folder` / `clip_id` name that will exist in the production archive (and add `--remote-id` once published if known) so automatic matching against `data/own_channel.jsonl` succeeds 100%.
 
 ```bash
-# Option A — Log Ranker v2.2 pre-publication score directly
+# Option A — Score AND log automatically with the v2.0 Champion (Recommended, ~0.25s GPU)
+.venv/bin/python scripts/score_v2_0.py \
+  --clip-id "post-178-example-slug" \
+  --title "FINAL PUBLISHED TITLE" \
+  --transcript-file path/to/clip.txt \
+  --duration 68.0 \
+  --log-prediction
+
+# Option B — Also log Ranker v2.2 or Zero-Shot Judge for head-to-head prospective tracking
 python3 scripts/prediction_tracker.py --log \
   --clip-id "post-178-example-slug" \
   --folder "post-178-example-slug" \
@@ -88,14 +127,6 @@ python3 scripts/prediction_tracker.py --log \
   --tier A \
   --title "FINAL PUBLISHED TITLE" \
   --duration 68.0
-
-# Option B — Score AND log automatically with Zero-Shot Symmetric Logit Judge (GPU)
-.venv/bin/python scripts/judge_v3.py \
-  --clip-id "post-178-example-slug" \
-  --title "FINAL PUBLISHED TITLE" \
-  --transcript-file path/to/clip.txt \
-  --duration 68.0 \
-  --log-prediction
 ```
 
 *(Best practice: log BOTH `ranker_v2.2` and `phase3_zeroshot_logit_qwen25_3b` for the same `clip_id` — `prediction_tracker.py` keys by `(clip_id, model_version)`, enabling clean head-to-head prospective grading on real future posts!)*
