@@ -84,7 +84,23 @@ TIME_RE = re.compile(
 )
 TAG_RE = re.compile(r"<[^>]+>|\{\\[^}]+\}")
 WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:-[A-Za-zÀ-ÖØ-öø-ÿ0-9]+)?")
-MONEY_RE = re.compile(r"(?:r\$|us\$|\$|reais|milhão|milhões|milhao|milhoes|bilhão|bilhões|bilhao|bilhoes|mil\s+reais)", re.I)
+# Currency/financial regex (v2 tightened: avoids matching adjective "reais" in "pessoas reais" or bare "milhão de km/h")
+MONEY_RE = re.compile(
+    r"(?:r\$|us\$|\$\s*\d|\b\d+(?:[.,]\d+)?\s*(?:mil\s+|milh[õo]es\s+de\s+|bilh[õo]es\s+de\s+)?(?:reais|d[óo]lares|euros)\b"
+    r"|\b(?:milh[ãa]o|milh[õo]es|bilh[ãa]o|bilh[õo]es)\s+de\s+(?:reais|d[óo]lares)\b"
+    r"|\b(?:sal[áa]rio\s+m[íi]nimo|imposto\s+de\s+renda|or[çc]amento\s+p[úu]blico)\b)",
+    re.I,
+)
+OPINION_STANCE_RE = re.compile(
+    r"\b(?:melhor\s+de\s+tod[oa]s|pior\s+de\s+tod[oa]s|melhor\s+filme|eu\s+prefiro|eu\s+escolho|eu\s+odeio|eu\s+adoro"
+    r"|ningu[ée]m\s+gosta|todo\s+mundo\s+(?:acha|diz|fala)|[ée]\s+mentira|[ée]\s+mito|absurdo|hip[óo]crita|farsa"
+    r"|verdade\s+inc[ôo]moda|ningu[ée]m\s+admite|eu\s+acho\s+que\s+n[ãa]o|n[ãa]o\s+existe\s+livre\s+mercado)\b",
+    re.I,
+)
+BINARY_DEBATE_RE = re.compile(
+    r"(?:\bvs\.?\b|\bversus\b|\bcontra\b|\bou\b[^.!?\n]{1,35}\?|\bpor\s+cima\s+ou\s+por\s+baixo\b|\bprefere\b)",
+    re.I,
+)
 NUM_RE = re.compile(r"\b\d+(?:[.,]\d+)?%?\b")
 HASHTAG_RE = re.compile(r"#[A-Za-zÀ-ÖØ-öø-ÿ0-9_]+")
 
@@ -312,6 +328,16 @@ def extract_stylometry(
     everyday_hits = sum(1 for term in EVERYDAY_CONCRETE_TERMS if term in full_word_set)
     pop_hits = sum(1 for term in POP_CULTURE_TERMS if term in full_word_set)
     jargon_hits = sum(1 for term in DRY_JARGON_TERMS if (term in full_word_set if " " not in term else term in full_low))
+    opinion_stance_hits = len(OPINION_STANCE_RE.findall(full_low))
+    binary_debate_marker = bool(BINARY_DEBATE_RE.search(f"{title_s} {f5_str}"))
+    title_has_q = "?" in title_s
+    title_has_contrast = any(m in title_low for m in CONTRAST_MARKERS)
+    comment_spark_proxy = (
+        opinion_stance_hits
+        + (1 if binary_debate_marker else 0)
+        + (1 if title_has_q else 0)
+        + (1 if title_has_contrast else 0)
+    )
 
     # Ritmo e densidade verbal
     word_count = len(t_words)
@@ -368,8 +394,11 @@ def extract_stylometry(
         "title_word_count": len(title_words),
         "title_char_len": len(title_s),
         "title_all_caps_ratio": title_all_caps_ratio,
-        "title_has_question": "?" in title_s,
-        "title_has_contrast_marker": any(m in title_low for m in CONTRAST_MARKERS),
+        "title_has_question": title_has_q,
+        "title_has_contrast_marker": title_has_contrast,
+        "opinion_stance_hits": opinion_stance_hits,
+        "binary_debate_marker": binary_debate_marker,
+        "comment_spark_proxy": comment_spark_proxy,
         "title_transcript_overlap": title_transcript_overlap,
         "caption_char_len": len(caption_s),
         "hashtag_count": len(hashtags),

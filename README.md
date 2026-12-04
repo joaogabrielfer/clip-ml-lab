@@ -29,7 +29,8 @@ Built in **pure Python + NumPy** (`< 4 MB` total repository footprint, `5.7 KB` 
 | :--- | :--- | :--- |
 | **Phase 1 — Tabular Pairwise Ranker & Pre-Screener** | Unified pre-publication stylometry (33 features), leak-free pairwise L2 ranker, OOF calibration (`0–100` score + Tiers A/B/C), long-transcript CPU scanner, anti-clickbait guardrails, and Champion-vs-Challenger auto-improvement loop | **Complete** (`models/ranker_v1.json`) |
 | **Phase 2 — Local LLM Hook Studio & Narrative Triage** | Local quantized 3B LLM (`qwen2.5:3b` via Ollama) paired with Phase 1 Reward Model for Best-of-N title/hook drafting, hard anti-reward-hacking factual gates, Stage-1.5 narrative & comment-spark triage (`<60s` and `>=60s`), and EN-export evaluation | **Complete** (`scripts/hook_studio.py`) |
-| **Phase 3 — Fine-Tuning / LoRA Views Judge** | Domain-adapted LoRA judge/rewriter once clean mature labeled volume reaches `>= 400–500` clips, validated head-to-head against Phase 1 on blind hold-out splits | Planned (data scaling active) |
+| **Milestone 1 — Multi-Platform Scale & Ranker v2** | Expanded curated corpus to **705 clips across 81 channels** (`56.9%` `>=60s`, `364` transcribed via zero-retention ephemeral `/tmp` `faster-whisper`), tightened currency regex + pre-publication comment-spark features, and trained **Ranker v2** (zero duration penalty, `54.53%` 5-Fold CV, `62.5%` temporal `>=60s`, **`25.2x`** Tier A/B vs. Tier C view lift) | **Complete** (`models/ranker_v2.json`) |
+| **Phase 3 — Local 4-bit QLoRA Views & Comment-Spark Judge** | Domain-adapted LoRA pairwise judge trained on `1,000+` transcribed multi-platform clips, validated head-to-head against Ranker v1 & v2 on blind hold-out splits | Next (Wave 2 ASR & scaling) |
 
 ---
 
@@ -55,8 +56,12 @@ clip-ml-lab/
 │   ├── refresh_own_tiktok_metrics.py  # Public metadata metric refresh (--skip-download, zero cookies)
 │   ├── collect_viral_public.py        # Stratified within-channel PT-BR Shorts collector & sub backfill
 │   ├── collect_viral_en_public.py     # Separate EN viral Shorts reference collector
+│   ├── collect_tiktok_public.py       # Public TikTok metadata collector (--skip-download, zero cookies)
+│   ├── transcribe_ephemeral.py        # Zero-retention ephemeral /tmp faster-whisper ASR pipeline
+│   ├── refresh_stylometry.py          # In-place stylometry & comment-spark feature recomputation
 │   ├── analyze_kickoff.py             # Comparative stylometry statistics and pair generation
-│   ├── train_ranker_v1.py             # GroupKFold + temporal hold-out trainer & OOF calibrator
+│   ├── train_ranker_v1.py             # Phase 1 GroupKFold + temporal hold-out trainer & OOF calibrator
+│   ├── train_ranker_v2.py             # Milestone 1 comment-spark + within-channel transfer Ranker v2 trainer
 │   ├── evaluate_unseen.py             # Blind zero-shot evaluation on external unseen creators
 │   ├── score_candidates.py            # Calibrated scorer (0–100, Tier A/B/C, A/B title compare, logging)
 │   ├── scan_transcript.py             # <0.2s CPU sliding-window scanner for 1–3h transcripts
@@ -64,13 +69,17 @@ clip-ml-lab/
 │   ├── benchmark_phase2.py            # Reproducible local Phase 2 latency & factual-anchoring benchmark
 │   └── auto_improve.py                # Champion-vs-Challenger continuous retraining & tracking loop
 ├── models/
-│   ├── ranker_v1.json                 # Production calibrated model artifact (5.7 KB)
-│   ├── ranker_v1_eval.json            # Full GroupKFold and temporal hold-out benchmark metrics
+│   ├── ranker_v1.json                 # Phase 1 calibrated model artifact (5.7 KB)
+│   ├── ranker_v1_eval.json            # Phase 1 GroupKFold and temporal hold-out benchmark metrics
+│   ├── ranker_v2.json                 # Milestone 1 comment-spark Ranker v2 artifact (zero duration penalty)
+│   ├── ranker_v2_eval.json            # Full Ranker v2 vs. v1 & duration-only benchmark metrics
 │   └── unseen_eval.json               # Blind external-creator evaluation results
 └── REPORTS/
     ├── 01-kickoff-dataset.md          # Initial dataset audit and exploratory stylometry findings
     ├── 02-ranker-v1-benchmark.md      # Full benchmark report, error analysis, and unseen-channel test
-    └── 04-phase2-local-llm-eval.md    # Phase 2 local 3B LLM Best-of-N, triage & comment-spark analysis
+    ├── 03-data-curation-v2.md         # Multi-platform corpus QA, relevance audit & channel expansion
+    ├── 04-phase2-local-llm-eval.md    # Phase 2 local 3B LLM Best-of-N, triage & comment-spark analysis
+    └── 05-milestone1-ranker-v2.md     # Milestone 1 705-clip corpus scale, ephemeral ASR & Ranker v2 benchmark
 ```
 
 ---
