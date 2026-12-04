@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+
+# Mídia bruta / temporária (regra permanente: nunca versionar nem acumular)
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+*.flv
+*.ts
+*.m4v
+*.m4a
+*.mp3
+*.wav
+*.opus
+*.ogg
+*.flac
+*.part
+*.ytdl
+
+# Modelos pesados / checkpoints (>50 MB não devem entrar no Git)
+*.bin
+*.pt
+*.pth
+*.safetensors
+*.gguf
+*.onnx
+
+# Local private config, scraped datasets, and runtime logs (kept local; never pushed to public repo)
+.env
+data/*.jsonl
+models/history/
+models/unseen_eval.json
+REPORTS/auto_improve_log.jsonl
+REPORTS/prediction_tracking.json
+
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/
+*.swp

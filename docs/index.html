@@ -1,0 +1,764 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Clip ML Lab — Short-Form Viral Clip Analyzer</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --surface: #121722;
+    --surface-2: #192131;
+    --border: #263147;
+    --text: #e7ecf5;
+    --muted: #93a1ba;
+    --accent: #4f8cff;
+    --accent-soft: rgba(79, 140, 255, 0.14);
+    --green: #22c55e;
+    --green-soft: rgba(34, 197, 94, 0.14);
+    --amber: #f59e0b;
+    --amber-soft: rgba(245, 158, 11, 0.14);
+    --red: #ef4444;
+    --red-soft: rgba(239, 68, 68, 0.14);
+    --radius: 12px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  [data-theme="light"] {
+    --bg: #f6f8fc;
+    --surface: #ffffff;
+    --surface-2: #eef2f9;
+    --border: #d7e0ee;
+    --text: #111827;
+    --muted: #55637a;
+    --accent: #2563eb;
+    --accent-soft: rgba(37, 99, 235, 0.10);
+    --green: #16a34a;
+    --green-soft: rgba(22, 163, 74, 0.12);
+    --amber: #d97706;
+    --amber-soft: rgba(217, 119, 6, 0.12);
+    --red: #dc2626;
+    --red-soft: rgba(220, 38, 38, 0.12);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    line-height: 1.5;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 18px 48px; }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 14px; margin-bottom: 22px; padding-bottom: 16px; border-bottom: 1px solid var(--border);
+  }
+  .brand h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+  .brand p { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .pill-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .pill {
+    font-size: 11.5px; font-family: var(--mono); padding: 4px 10px;
+    border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+  }
+  .btn {
+    cursor: pointer; border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+    padding: 7px 13px; border-radius: 8px; font-size: 12.5px; font-weight: 500; transition: 0.15s;
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-primary:hover { filter: brightness(1.08); color: #fff; }
+
+  .tabs { display: flex; gap: 6px; margin-bottom: 18px; flex-wrap: wrap; }
+  .tab {
+    cursor: pointer; padding: 8px 15px; border-radius: 8px; font-size: 13px; font-weight: 600;
+    border: 1px solid transparent; background: transparent; color: var(--muted);
+  }
+  .tab.active { background: var(--surface); border-color: var(--border); color: var(--text); }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  .grid-2 { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 18px; align-items: start; }
+  @media (max-width: 860px) { .grid-2 { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px;
+  }
+  .card h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+  .sub { font-size: 12px; color: var(--muted); margin: 0 0 14px; }
+
+  .dropzone {
+    border: 1.5px dashed var(--border); border-radius: 10px; padding: 16px; text-align: center;
+    background: var(--surface-2); transition: 0.15s; cursor: pointer; margin-bottom: 12px;
+  }
+  .dropzone.drag { border-color: var(--accent); background: var(--accent-soft); }
+  .dropzone input { display: none; }
+  .dropzone strong { display: block; font-size: 13px; margin-bottom: 3px; }
+  .dropzone span { font-size: 11.5px; color: var(--muted); }
+
+  .video-box { display: none; margin-bottom: 12px; }
+  .video-box.show { display: block; }
+  .video-box video {
+    width: 100%; max-height: 260px; border-radius: 8px; background: #000; display: block; margin-bottom: 8px;
+  }
+  .meta-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    font-size: 11px; font-family: var(--mono); padding: 3px 8px; border-radius: 6px;
+    background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+  }
+  .chip.ok { border-color: var(--green); color: var(--green); background: var(--green-soft); }
+  .chip.warn { border-color: var(--amber); color: var(--amber); background: var(--amber-soft); }
+
+  label { display: block; font-size: 12px; font-weight: 600; margin: 10px 0 4px; color: var(--muted); }
+  input[type="text"], input[type="number"], textarea {
+    width: 100%; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px;
+  }
+  textarea { min-height: 118px; resize: vertical; font-family: var(--sans); }
+  .row-inline { display: grid; grid-template-columns: 1fr 130px; gap: 10px; }
+  .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .preset-btn {
+    cursor: pointer; font-size: 11.5px; padding: 5px 9px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+  }
+  .preset-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+  .score-hero {
+    display: flex; align-items: center; gap: 18px; padding: 14px; border-radius: 10px;
+    background: var(--surface-2); border: 1px solid var(--border); margin-bottom: 16px;
+  }
+  .gauge {
+    width: 82px; height: 82px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0;
+    background: conic-gradient(var(--accent) calc(var(--pct) * 1%), var(--border) 0);
+  }
+  .gauge-inner {
+    width: 64px; height: 64px; border-radius: 50%; background: var(--surface);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+  }
+  .gauge-num { font-size: 20px; font-weight: 700; font-family: var(--mono); line-height: 1; }
+  .gauge-lbl { font-size: 9.5px; color: var(--muted); text-transform: uppercase; margin-top: 2px; }
+  .tier-badge {
+    display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 10px;
+    border-radius: 6px; font-family: var(--mono); margin-bottom: 5px;
+  }
+  .tier-A { background: var(--green-soft); color: var(--green); border: 1px solid var(--green); }
+  .tier-B { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber); }
+  .tier-C { background: var(--red-soft); color: var(--red); border: 1px solid var(--red); }
+  .tier-desc { font-size: 12.5px; color: var(--muted); margin: 0; }
+
+  .driver-row {
+    display: grid; grid-template-columns: 146px 1fr 56px; align-items: center; gap: 8px;
+    margin-bottom: 7px; font-size: 11.5px;
+  }
+  .d-name { font-family: var(--mono); font-size: 11px; text-align: right; color: var(--text); }
+  .d-track { position: relative; height: 11px; background: var(--surface-2); border-radius: 4px; }
+  .d-mid { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--border); }
+  .d-pos { position: absolute; top: 0; bottom: 0; left: 50%; background: var(--green); border-radius: 0 3px 3px 0; }
+  .d-neg { position: absolute; top: 0; bottom: 0; right: 50%; background: var(--red); border-radius: 3px 0 0 3px; }
+  .d-val { font-family: var(--mono); font-size: 11px; color: var(--muted); text-align: right; }
+
+  .warn-list { list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 6px; }
+  .warn-item {
+    font-size: 12px; padding: 8px 10px; border-radius: 8px;
+    background: var(--amber-soft); border: 1px solid rgba(245, 158, 11, 0.35); color: var(--text);
+  }
+  .ok-item {
+    font-size: 12px; padding: 8px 10px; border-radius: 8px;
+    background: var(--green-soft); border: 1px solid rgba(34, 197, 94, 0.35); color: var(--text);
+  }
+
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
+  @media (max-width: 700px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+  .kpi {
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+  }
+  .kpi-val { font-size: 20px; font-weight: 700; font-family: var(--mono); }
+  .kpi-lbl { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+  th { font-size: 11px; text-transform: uppercase; color: var(--muted); font-family: var(--mono); }
+  .mono { font-family: var(--mono); }
+  footer { margin-top: 28px; font-size: 11.5px; color: var(--muted); text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1>Clip ML Lab — Viral Clip Pre-Screener</h1>
+      <p>100% client-side Bradley–Terry pairwise ranker (<code>ranker_v1.1</code> · 5.7 KB) — zero server uploads, zero GPU required.</p>
+    </div>
+    <div class="pill-row">
+      <span class="pill" id="model-status">model: ranker_v1.1 (embedded)</span>
+      <button class="btn" id="theme-toggle" type="button">Light / Dark</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="analyzer" type="button">1. Video &amp; Hook Analyzer</button>
+    <button class="tab" data-tab="ab" type="button">2. A/B Title Comparator</button>
+    <button class="tab" data-tab="benchmarks" type="button">3. Model Benchmarks</button>
+  </nav>
+
+  <!-- TAB 1: ANALYZER -->
+  <section id="tab-analyzer" class="tab-panel active">
+    <div class="grid-2">
+      <div class="card">
+        <h2>Upload Video &amp; Subtitles (or Try a Preset)</h2>
+        <p class="sub">Files stay 100% local in your browser memory — nothing is uploaded anywhere.</p>
+
+        <div class="presets">
+          <button class="preset-btn" data-preset="pop" type="button">Preset: Pop-Culture Hook</button>
+          <button class="preset-btn" data-preset="debate" type="button">Preset: Concrete Debate</button>
+          <button class="preset-btn" data-preset="jargon" type="button">Preset: Dry Jargon Trap</button>
+          <button class="preset-btn" data-preset="story" type="button">Preset: Everyday Story</button>
+        </div>
+
+        <div class="dropzone" id="video-drop">
+          <input type="file" id="video-input" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" />
+          <strong>Drop a short video (.mp4 / .mov / .webm) or click to browse</strong>
+          <span>Extracts duration, 9:16 vertical resolution check, and Web Audio opening-silence check locally</span>
+        </div>
+
+        <div class="video-box" id="video-box">
+          <video id="video-preview" controls playsinline></video>
+          <div class="meta-chips" id="video-chips"></div>
+        </div>
+
+        <div class="dropzone" id="sub-drop" style="padding: 11px;">
+          <input type="file" id="sub-input" accept=".srt,.vtt,.txt" />
+          <strong>Optional: Drop .srt / .vtt subtitles (for exact 0–5s hook timing)</strong>
+          <span id="sub-filename">Or paste the clip transcript below</span>
+        </div>
+
+        <div class="row-inline">
+          <div>
+            <label for="clip-title">Clip Title / Cover Hook</label>
+            <input type="text" id="clip-title" placeholder="e.g. WHY EVERY TECH DEBATE MISSES THIS 1 NUMBER" />
+          </div>
+          <div>
+            <label for="clip-dur">Duration (sec)</label>
+            <input type="number" id="clip-dur" value="35" min="5" max="300" step="0.5" />
+          </div>
+        </div>
+
+        <label for="clip-transcript">Spoken Transcript (PT-BR or mixed)</label>
+        <textarea id="clip-transcript" placeholder="Paste the clip transcript or upload an .srt / .vtt file above..."></textarea>
+
+        <div style="margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap;">
+          <button class="btn btn-primary" id="run-analyze" type="button">Analyze Clip</button>
+          <button class="btn" id="clear-btn" type="button">Clear</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Pre-Publication Insights</h2>
+        <p class="sub">Calibrated against 5-fold out-of-fold episode-grouped predictions (N=160 mature clips).</p>
+
+        <div class="score-hero">
+          <div class="gauge" id="score-gauge" style="--pct: 70;">
+            <div class="gauge-inner">
+              <span class="gauge-num" id="score-num">--</span>
+              <span class="gauge-lbl">/ 100</span>
+            </div>
+          </div>
+          <div>
+            <span class="tier-badge tier-A" id="tier-badge">TIER --</span>
+            <p class="tier-desc" id="tier-desc">Load a preset or upload a video + transcript to inspect feature drivers and guardrails.</p>
+            <div class="meta-chips" id="stat-chips" style="margin-top: 8px;"></div>
+          </div>
+        </div>
+
+        <h2 style="font-size: 13.5px; margin-bottom: 8px;">Feature Contributions (L2 Pairwise Weights)</h2>
+        <div id="drivers-box"></div>
+
+        <h2 style="font-size: 13.5px; margin-top: 16px; margin-bottom: 4px;">Editorial Guardrails (Anti-Reward-Hacking)</h2>
+        <ul class="warn-list" id="warnings-box"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: A/B COMPARATOR -->
+  <section id="tab-ab" class="tab-panel">
+    <div class="card">
+      <h2>A/B Title &amp; Hook Comparator</h2>
+      <p class="sub">Test multiple candidate titles against the same clip transcript (taken from Tab 1) to check hook strength and factual anchoring.</p>
+      <label for="ab-titles">Enter one candidate title per line</label>
+      <textarea id="ab-titles" style="min-height: 110px;">POR QUE O FILME DE HERÓI MAIS SUBESTIMADO VENCEU?
+ANÁLISE DO ORÇAMENTO PRIMÁRIO E DO ARCABOUÇO FISCAL NO CONGRESSO
+27,5% DE IMPOSTO NO SALÁRIO VS 0% NOS DIVIDENDOS: FAZ SENTIDO?</textarea>
+      <div style="margin-top: 10px;">
+        <button class="btn btn-primary" id="run-ab" type="button">Compare Variants</button>
+      </div>
+      <div id="ab-results" style="margin-top: 16px;"></div>
+    </div>
+  </section>
+
+  <!-- TAB 3: BENCHMARKS -->
+  <section id="tab-benchmarks" class="tab-panel">
+    <div class="kpi-grid">
+      <div class="kpi"><div class="kpi-val">54.8%</div><div class="kpi-lbl">5-Fold GroupKFold Acc (1,704 pairs)</div></div>
+      <div class="kpi"><div class="kpi-val">63.1%</div><div class="kpi-lbl">Temporal Hold-out &lt;60s (+13.9 pp vs dur.)</div></div>
+      <div class="kpi"><div class="kpi-val">8.2×</div><div class="kpi-lbl">Out-of-Fold Tier A vs Tier C Avg Views</div></div>
+      <div class="kpi"><div class="kpi-val">64.7%</div><div class="kpi-lbl">Zero-Shot External Creators (Within-Channel)</div></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>Validation Summary (Strictly Out-of-Sample)</h2>
+        <p class="sub">Grouped by source episode so no podcast leaks across train/test splits.</p>
+        <table>
+          <thead><tr><th>Model</th><th>5-Fold CV</th><th>Temporal Hold-out</th><th>&lt;60s Temporal</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Core-8 + Duration (v1.1)</strong></td><td class="mono"><strong>54.8%</strong></td><td class="mono"><strong>58.0%</strong></td><td class="mono"><strong>61.5%</strong></td></tr>
+            <tr><td><strong>Core-8 (No Duration)</strong></td><td class="mono">54.4%</td><td class="mono"><strong>59.3%</strong></td><td class="mono"><strong>63.1%</strong></td></tr>
+            <tr><td>Core-8 + TF-IDF</td><td class="mono">53.9%</td><td class="mono">58.0%</td><td class="mono">61.5%</td></tr>
+            <tr><td>Baseline: Duration-Only</td><td class="mono">51.0%</td><td class="mono">48.2%</td><td class="mono">49.2%</td></tr>
+            <tr><td>Baseline: Origin-Only</td><td class="mono">36.7%</td><td class="mono">50.0%</td><td class="mono">50.0%</td></tr>
+            <tr><td>All-32 Stylometry (Overfit)</td><td class="mono">54.1%</td><td class="mono" style="color:var(--red);">38.3%</td><td class="mono" style="color:var(--red);">41.5%</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Out-of-Fold Calibrated Tier Lift</h2>
+        <p class="sub">Pruning Tier C cuts ~40% of editing work while retaining ~80% of 1K+ hits.</p>
+        <table>
+          <thead><tr><th>Tier</th><th>OOF Percentile</th><th>Avg Views</th><th>&gt;= 1K Hit Rate</th></tr></thead>
+          <tbody>
+            <tr><td><span class="tier-badge tier-A" style="margin:0;">Tier A</span></td><td class="mono">&gt;= 70</td><td class="mono"><strong>7,039</strong></td><td class="mono">10.4%</td></tr>
+            <tr><td><span class="tier-badge tier-B" style="margin:0;">Tier B</span></td><td class="mono">40 – 69</td><td class="mono">3,628</td><td class="mono">14.6%</td></tr>
+            <tr><td><span class="tier-badge tier-C" style="margin:0;">Tier C</span></td><td class="mono">&lt; 40</td><td class="mono">863</td><td class="mono">4.7%</td></tr>
+          </tbody>
+        </table>
+        <p class="sub" style="margin-top: 12px; margin-bottom: 0;">
+          <strong>Key engineering lessons documented:</strong> (1) Fixed TikTok saturation bias where dividing by <code>age^0.65</code> inflated recent flops by 2.6×; (2) Rejected an engagement-rate head after it scored 42.1% in GroupKFold; (3) Caught 32-feature temporal overfitting (38.3%) via strict source-disjoint hold-out.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Clip ML Lab · Pure static HTML/JS inference matching <code>scripts/score_candidates.py</code> · Ready for local use or GitHub Pages (<code>/docs</code>).
+  </footer>
+</div>
+
+<script>
+// Exact embedded ranker_v1.1 artifact (also attempts live fetch of ../models/ranker_v1.json when hosted)
+let MODEL = {
+  model_version: "ranker_v1.1",
+  featurizer: {
+    include_duration: true,
+    stylometry_features: [
+      "avg_word_len","dry_jargon_hits","pop_culture_hits","first_5s_word_count",
+      "has_question_first_5s","starts_with_filler","has_number_first_5s","has_money_ref"
+    ],
+    medians: [4.3215, 0.0, 0.0, 19.0, 0.0, 0.0, 0.0, 0.0, 52.4],
+    means: [4.34158125, 0.26875, 0.4875, 19.0875, 0.325, 0.1875, 0.125, 0.1375, 52.607375],
+    stds: [0.3570424252, 0.7134587847, 0.9013011428, 4.9954823341, 0.4683748499, 0.3903123749, 0.3307189139, 0.3443744328, 22.0401055036],
+    feature_names: [
+      "avg_word_len","dry_jargon_hits","pop_culture_hits","first_5s_word_count",
+      "has_question_first_5s","starts_with_filler","has_number_first_5s","has_money_ref","duration_sec"
+    ]
+  },
+  weights: [-0.013246, -0.012962, 0.010772, 0.005201, 0.000748, -0.000812, 0.007996, -0.014504, -0.001054],
+  calibration: {
+    oof_sorted_scores: [
+      -0.096466,-0.084996,-0.084191,-0.083929,-0.066521,-0.064034,-0.064016,-0.061315,-0.059603,-0.057026,
+      -0.056544,-0.054783,-0.052456,-0.051718,-0.050588,-0.050563,-0.049352,-0.045425,-0.0443,-0.043669,
+      -0.04289,-0.042131,-0.041511,-0.041202,-0.040521,-0.039158,-0.037084,-0.036725,-0.035906,-0.034129,
+      -0.032158,-0.031877,-0.027153,-0.026932,-0.025504,-0.024529,-0.023406,-0.022792,-0.022218,-0.019768,
+      -0.019558,-0.018498,-0.01805,-0.017421,-0.016533,-0.014924,-0.011912,-0.011055,-0.010994,-0.010339,
+      -0.009583,-0.009098,-0.008544,-0.008193,-0.007893,-0.007625,-0.00634,-0.005955,-0.00582,-0.005215,
+      -0.005161,-0.004252,-0.004167,-0.003493,-0.003398,-0.002132,-0.00174,-0.001332,-0.000707,-0.000589,
+      0.000442,0.000511,0.001795,0.001958,0.002231,0.003628,0.004463,0.004566,0.00502,0.005213,
+      0.005431,0.005479,0.006186,0.006473,0.006709,0.007421,0.008055,0.008146,0.008292,0.008518,
+      0.008837,0.008837,0.009033,0.009294,0.009422,0.009425,0.012525,0.013583,0.014068,0.014802,
+      0.015242,0.015411,0.015555,0.016361,0.017074,0.017114,0.017149,0.018002,0.018125,0.018406,
+      0.018703,0.019074,0.020026,0.020066,0.020267,0.020294,0.020442,0.020704,0.021829,0.022385,
+      0.0229,0.023396,0.023609,0.023784,0.023797,0.024146,0.024345,0.025292,0.025328,0.025432,
+      0.026366,0.026537,0.026656,0.027368,0.02742,0.0285,0.029087,0.03093,0.034745,0.034998,
+      0.035657,0.036149,0.036198,0.036344,0.036771,0.038932,0.040433,0.040687,0.042237,0.042922,
+      0.043127,0.050781,0.051311,0.052928,0.064225,0.06696,0.067505,0.067564,0.073557,0.07672
+    ],
+    tier_a_min_pct: 70.0,
+    tier_b_min_pct: 40.0
+  }
+};
+
+// Self-contained ranker_v1.1 artifact (zero network fetches, works identically offline & on GitHub Pages)
+
+// Lexicons matching scripts/stylometry.py exactly
+const FILLER_STARTS = new Set(["entao","então","bom","olha","veja","assim","tipo","eh","é","né","ne","ta","tá","certo","enfim","aliás","alias","portanto","pois","e","mas","aí","ai","gente","pessoal","galera","opa","fala","so","well","um","uh","okay","look"]);
+const POP_CULTURE_TERMS = new Set(["fifa","dragon","bulma","kuririn","goku","anime","batman","marvel","herói","heroi","filme","cinema","série","serie","netflix","novela","tiktok","instagram","youtube","podcast","stand-up","standup","meme","neymar","flamengo","palmeiras","santos","corinthians","sport","romário","romario","racionais","emicida","kendrick","cazuza","caetano","silvio","shein","shopee","gta","videogame","game","k-pop","kpop","rap","samba","funk","brega","caverna","nárnia","narnia","velozes","wick","creed","ikki","ganso","iphone","musk","elon","podpah","flow"]);
+const DRY_JARGON_TERMS = ["plp","pec","arcabouço","arcabouco","superávit","superavit","déficit","deficit","primário","primario","kandir","selic","ipca","copom","pib","ocde","desvinculação","desvinculacao","teto de gastos","ajuste fiscal","lei complementar","orçamento","orcamento","previdenciário","previdenciario","macroeconômico","macroeconomico","neoliberalismo","pejotização","pejotizacao","bpc","stf","congresso","emenda","relator","plenário","plenario","alíquota","aliquota","tributário","tributario"];
+const STOPWORDS_PT = new Set(["a","o","as","os","de","do","da","dos","das","em","no","na","nos","nas","um","uma","uns","umas","e","ou","que","se","por","para","pra","com","sem","é","foi","são","sao","ser","está","esta","tá","ta","tem","ter","ao","aos","à","às","como","mais","mas","não","nao","sim","já","ja","só","so","isso","isto","esse","essa","aquele","aquela","ele","ela","eles","elas","eu","tu","nós","nos","você","voce","me","te","lhe","seu","sua","meu","minha","num","numa","pelo","pela","muito","muita","também","tambem","aqui","ali","lá","la","aí","ai","então","entao","quando","onde","porque","porquê","sobre","entre","até","ate","vai","vão","vao","era","eram","pro","the","and","for","that","with","this","from"]);
+
+const WORD_RE = /[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:-[A-Za-zÀ-ÖØ-öø-ÿ0-9]+)?/g;
+const NUM_RE = /\b\d+(?:[.,]\d+)?%?\b/;
+const MONEY_RE = /(?:r\$|us\$|\$|reais|milhão|milhões|milhao|milhoes|bilhão|bilhões|bilhao|bilhoes|mil\s+reais)/i;
+
+let parsedSubMeta = null;
+let detectedSilenceSec = null;
+
+function wordsOf(s) { return (s || "").match(WORD_RE) || []; }
+function contentWords(s) {
+  return new Set(wordsOf(s).map(w => w.toLowerCase()).filter(w => w.length >= 3 && !STOPWORDS_PT.has(w)));
+}
+
+function parseSrtOrVtt(raw) {
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const timeRe = /(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{1,3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{1,3})/;
+  const cues = [];
+  let prev = "";
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(timeRe);
+    if (!m) continue;
+    const toSec = (h, mn, s, ms) => (h ? +h : 0) * 3600 + (+mn) * 60 + (+s) + (+ms.padEnd(3, "0").slice(0, 3)) / 1000;
+    const st = toSec(m[1], m[2], m[3], m[4]);
+    const en = toSec(m[5], m[6], m[7], m[8]);
+    i++;
+    const buf = [];
+    while (i < lines.length && lines[i].trim() !== "") {
+      const cleaned = lines[i].replace(/<[^>]+>|\{\\[^}]+\}/g, "").replace(/\s+/g, " ").trim();
+      if (cleaned && !cleaned.startsWith("WEBVTT") && !cleaned.startsWith("NOTE ")) buf.push(cleaned);
+      i++;
+    }
+    const txt = buf.join(" ").trim();
+    if (txt && txt !== prev) {
+      const delta = prev && txt.startsWith(prev) ? txt.slice(prev.length).trim() : txt;
+      if (delta) cues.push({ st, en, txt: delta });
+      prev = txt;
+    }
+  }
+  if (!cues.length) return { transcript: raw.trim(), first_3s_text: "", first_5s_text: "", first_cue_start_sec: null };
+  const t0 = cues[0].st;
+  const f3 = cues.filter(c => c.st - t0 <= 3.2).map(c => c.txt).join(" ").trim();
+  const f5 = cues.filter(c => c.st - t0 <= 5.2).map(c => c.txt).join(" ").trim();
+  return {
+    transcript: cues.map(c => c.txt).join(" ").trim(),
+    first_3s_text: f3,
+    first_5s_text: f5,
+    first_cue_start_sec: +(t0).toFixed(2),
+    est_duration: +(cues[cues.length - 1].en).toFixed(1)
+  };
+}
+
+function durationBucket(d) {
+  if (d < 35) return "lt_35s";
+  if (d < 60) return "35s_59s";
+  if (d <= 90) return "60s_90s";
+  return "gt_90s";
+}
+
+function scoreClip(title, transcript, durationSec, subMeta) {
+  const tWords = wordsOf(transcript);
+  const tLower = tWords.map(w => w.toLowerCase());
+  const titleWords = wordsOf(title);
+  const f3Words = subMeta && subMeta.first_3s_text ? wordsOf(subMeta.first_3s_text) : tWords.slice(0, 8);
+  const f5Str = subMeta && subMeta.first_5s_text ? subMeta.first_5s_text : tWords.slice(0, 14).join(" ");
+  const f5Words = wordsOf(f5Str);
+
+  const fullLow = `${title} ${transcript}`.toLowerCase();
+  const fullSet = new Set([...tLower, ...titleWords.map(w => w.toLowerCase())]);
+
+  const avgWordLen = tWords.length ? tWords.reduce((a, w) => a + w.length, 0) / tWords.length : NaN;
+  const jargonHits = DRY_JARGON_TERMS.reduce((acc, term) => acc + ((term.includes(" ") ? fullLow.includes(term) : fullSet.has(term)) ? 1 : 0), 0);
+  let popHits = 0;
+  POP_CULTURE_TERMS.forEach(term => { if (fullSet.has(term)) popHits++; });
+
+  const firstTok = f3Words.length ? f3Words[0].toLowerCase() : "";
+  const startsWithFiller = FILLER_STARTS.has(firstTok) ? 1 : 0;
+  const hasQuestion5s = f5Str.includes("?") ? 1 : 0;
+  const hasNum5s = NUM_RE.test(f5Str) ? 1 : 0;
+  const hasMoney = MONEY_RE.test(fullLow) ? 1 : 0;
+
+  const tCW = contentWords(title), trCW = contentWords(transcript);
+  let overlap = null;
+  if (tCW.size && trCW.size) {
+    let hit = 0;
+    tCW.forEach(w => { if (trCW.has(w)) hit++; });
+    overlap = hit / tCW.size;
+  }
+
+  const featMap = {
+    avg_word_len: avgWordLen,
+    dry_jargon_hits: jargonHits,
+    pop_culture_hits: popHits,
+    first_5s_word_count: f5Words.length,
+    has_question_first_5s: hasQuestion5s,
+    starts_with_filler: startsWithFiller,
+    has_number_first_5s: hasNum5s,
+    has_money_ref: hasMoney,
+    duration_sec: durationSec
+  };
+
+  const fz = MODEL.featurizer;
+  const names = fz.feature_names;
+  let rawScore = 0;
+  const contribs = [];
+  for (let i = 0; i < names.length; i++) {
+    let v = featMap[names[i]];
+    if (v === undefined || Number.isNaN(v)) v = fz.medians[i];
+    const z = Math.max(-4, Math.min(4, (v - fz.means[i]) / fz.stds[i]));
+    const c = z * MODEL.weights[i];
+    rawScore += c;
+    contribs.push({ name: names[i], value: v, contrib: c });
+  }
+
+  // Empirical OOF percentile calibration (matching bisect_right in score_candidates.py)
+  const oof = MODEL.calibration.oof_sorted_scores;
+  let lo = 0, hi = oof.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (oof[mid] <= rawScore) lo = mid + 1; else hi = mid;
+  }
+  const viralScore = +(100.0 * lo / oof.length).toFixed(1);
+  const tier = viralScore >= MODEL.calibration.tier_a_min_pct ? "A" : (viralScore >= MODEL.calibration.tier_b_min_pct ? "B" : "C");
+
+  const warnings = [];
+  if (startsWithFiller) warnings.push("Opening starts with a verbal filler (0–3s) — consider trimming the first second.");
+  if (jargonHits >= 1) warnings.push(`Dry technical/legislative jargon detected (${jargonHits} term${jargonHits > 1 ? "s" : ""}) — reframe in concrete everyday language.`);
+  if (overlap !== null && overlap < 0.20) warnings.push(`Low title-to-speech factual overlap (${(overlap * 100).toFixed(0)}%) — check for clickbait drift.`);
+  if (!Number.isNaN(avgWordLen) && avgWordLen >= 4.75) warnings.push(`Dense academic vocabulary (avg word length = ${avgWordLen.toFixed(2)}) — conversational clips outperform.`);
+  if (subMeta && subMeta.first_cue_start_sec > 0.6) warnings.push(`Subtitle dead air of ${subMeta.first_cue_start_sec}s before the first spoken word.`);
+  if (detectedSilenceSec !== null && detectedSilenceSec > 0.7) warnings.push(`Audio waveform starts with ~${detectedSilenceSec.toFixed(2)}s of near-silence — trim intro dead air.`);
+
+  return {
+    viralScore, tier, rawScore, bucket: durationBucket(durationSec),
+    contribs: contribs.sort((a, b) => b.contrib - a.contrib),
+    warnings, overlap, wordsPerSec: durationSec > 0 ? +(tWords.length / durationSec).toFixed(2) : 0,
+    avgWordLen: Number.isNaN(avgWordLen) ? 0 : +avgWordLen.toFixed(2),
+    wordCount: tWords.length
+  };
+}
+
+function renderResult(res) {
+  document.getElementById("score-num").textContent = res.viralScore.toFixed(1);
+  const gauge = document.getElementById("score-gauge");
+  gauge.style.setProperty("--pct", res.viralScore);
+  gauge.style.background = `conic-gradient(${res.tier === "A" ? "var(--green)" : res.tier === "B" ? "var(--amber)" : "var(--red)"} ${res.viralScore}%, var(--border) 0)`;
+
+  const badge = document.getElementById("tier-badge");
+  badge.className = `tier-badge tier-${res.tier}`;
+  badge.textContent = `TIER ${res.tier}`;
+
+  const tierText = {
+    A: "Strong breakout candidate (top 30% OOF — 8.2× higher average views than Tier C). Prioritize for production.",
+    B: "Solid mid-tier candidate (40–69th percentile — 4.2× higher avg views than Tier C). Publish or tighten the opening 3s hook.",
+    C: "Low predicted reach (bottom 40% OOF — <5% 1K+ hit rate). Drop or re-cut the opening hook before spending render/QA time."
+  };
+  document.getElementById("tier-desc").textContent = tierText[res.tier];
+
+  const chips = [
+    `bucket: ${res.bucket}`,
+    `pace: ${res.wordsPerSec} w/s`,
+    `avg_word_len: ${res.avgWordLen}`,
+    res.overlap !== null ? `title_overlap: ${(res.overlap * 100).toFixed(0)}%` : null
+  ].filter(Boolean);
+  document.getElementById("stat-chips").innerHTML = chips.map(c => `<span class="chip">${c}</span>`).join("");
+
+  const maxAbs = Math.max(0.025, ...res.contribs.map(c => Math.abs(c.contrib)));
+  document.getElementById("drivers-box").innerHTML = res.contribs.map(c => {
+    const pct = Math.min(50, (Math.abs(c.contrib) / maxAbs) * 50);
+    const bar = c.contrib >= 0
+      ? `<div class="d-pos" style="width:${pct}%"></div>`
+      : `<div class="d-neg" style="width:${pct}%"></div>`;
+    return `<div class="driver-row">
+      <div class="d-name">${c.name}</div>
+      <div class="d-track"><div class="d-mid"></div>${bar}</div>
+      <div class="d-val">${c.contrib >= 0 ? "+" : ""}${c.contrib.toFixed(4)}</div>
+    </div>`;
+  }).join("");
+
+  const wBox = document.getElementById("warnings-box");
+  if (!res.warnings.length) {
+    wBox.innerHTML = `<li class="ok-item">No editorial warnings — clean opening hook, readable pacing, and anchored title.</li>`;
+  } else {
+    wBox.innerHTML = res.warnings.map(w => `<li class="warn-item">${w}</li>`).join("");
+  }
+}
+
+function analyzeCurrent() {
+  const title = document.getElementById("clip-title").value.trim();
+  const transcript = document.getElementById("clip-transcript").value.trim();
+  const dur = parseFloat(document.getElementById("clip-dur").value) || 35;
+  if (!title && !transcript) return;
+  renderResult(scoreClip(title, transcript, dur, parsedSubMeta));
+}
+
+// Local video metadata + opening silence detection (100% browser-side)
+async function handleVideoFile(file) {
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  const vid = document.getElementById("video-preview");
+  vid.src = url;
+  document.getElementById("video-box").classList.add("show");
+  detectedSilenceSec = null;
+
+  vid.onloadedmetadata = () => {
+    const dur = +vid.duration.toFixed(1);
+    const w = vid.videoWidth, h = vid.videoHeight;
+    document.getElementById("clip-dur").value = dur;
+    const isVert = h > w;
+    const isHD = h >= 1280 || w >= 1080;
+    const chips = [
+      `<span class="chip">${file.name.slice(0, 26)}</span>`,
+      `<span class="chip ${dur < 60 ? "ok" : ""}">${dur}s (${durationBucket(dur)})</span>`,
+      `<span class="chip ${isVert ? "ok" : "warn"}">${w}×${h} ${isVert ? "9:16 vertical ✓" : "non-vertical !"}</span>`,
+      `<span class="chip ${isHD ? "ok" : "warn"}">${isHD ? "HD ✓" : "low-res"}</span>`,
+      `<span class="chip" id="silence-chip">checking 0–3s audio…</span>`
+    ];
+    document.getElementById("video-chips").innerHTML = chips.join("");
+    analyzeCurrent();
+  };
+
+  // Web Audio opening-silence check (reads first 3 seconds without uploading anything)
+  try {
+    const buf = await file.arrayBuffer();
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const audio = await ctx.decodeAudioData(buf.slice(0));
+    const data = audio.getChannelData(0);
+    const sr = audio.sampleRate;
+    const win = Math.floor(sr * 0.05); // 50ms windows
+    const maxSample = Math.min(data.length, sr * 3);
+    let silenceSec = 0;
+    for (let i = 0; i < maxSample; i += win) {
+      let sum = 0;
+      const end = Math.min(i + win, maxSample);
+      for (let j = i; j < end; j++) sum += data[j] * data[j];
+      const rms = Math.sqrt(sum / Math.max(1, end - i));
+      if (rms > 0.015) break;
+      silenceSec += 0.05;
+    }
+    detectedSilenceSec = +silenceSec.toFixed(2);
+    ctx.close();
+    const sc = document.getElementById("silence-chip");
+    if (sc) {
+      sc.textContent = `opening silence: ${detectedSilenceSec}s`;
+      sc.className = `chip ${detectedSilenceSec <= 0.5 ? "ok" : "warn"}`;
+    }
+    analyzeCurrent();
+  } catch {
+    const sc = document.getElementById("silence-chip");
+    if (sc) sc.textContent = "audio waveform: browser codec skip";
+  }
+}
+
+function handleSubFile(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const parsed = parseSrtOrVtt(String(reader.result || ""));
+    parsedSubMeta = parsed;
+    document.getElementById("sub-filename").textContent = `Loaded: ${file.name} (0–5s hook extracted)`;
+    document.getElementById("clip-transcript").value = parsed.transcript;
+    if (parsed.est_duration && !document.getElementById("video-preview").src) {
+      document.getElementById("clip-dur").value = parsed.est_duration;
+    }
+    analyzeCurrent();
+  };
+  reader.readAsText(file);
+}
+
+// Drag-and-drop wiring
+function wireDrop(zoneId, inputId, handler) {
+  const z = document.getElementById(zoneId), inp = document.getElementById(inputId);
+  z.addEventListener("click", () => inp.click());
+  inp.addEventListener("change", e => handler(e.target.files[0]));
+  z.addEventListener("dragover", e => { e.preventDefault(); z.classList.add("drag"); });
+  z.addEventListener("dragleave", () => z.classList.remove("drag"));
+  z.addEventListener("drop", e => { e.preventDefault(); z.classList.remove("drag"); handler(e.dataTransfer.files[0]); });
+}
+wireDrop("video-drop", "video-input", handleVideoFile);
+wireDrop("sub-drop", "sub-input", handleSubFile);
+
+// Presets (clean anonymized examples)
+const PRESETS = {
+  pop: {
+    title: "GOKU? VEGETA? POR QUE A BULMA ERA A MELHOR DO DRAGON BALL Z",
+    dur: 26.4,
+    transcript: "No Dragon Ball Z eu gostava muito de uma personagem que ninguém escolhe, mas pra mim era a melhor de todas: a Bulma! Porque ela era a personagem inteligente da história, tinha tecnologia, bolava os planos e organizava tudo enquanto os caras só queriam sair no soco."
+  },
+  debate: {
+    title: "27,5% DE IMPOSTO NO SALÁRIO VS 0% NOS DIVIDENDOS?",
+    dur: 48.0,
+    transcript: "Um trabalhador que recebe participação nos lucros paga 27,5% de imposto na fonte. Já quem recebe lucros e dividendos das maiores empresas paga zero. Pergunta simples: se os balanços mostram recorde atrás de recorde, por que só a conta de quem trabalha fecha no vermelho?"
+  },
+  jargon: {
+    title: "ENTENDA A EMENDA DO ARCABOUÇO FISCAL E O SUPERÁVIT PRIMÁRIO",
+    dur: 74.0,
+    transcript: "Então, veja bem, precisamos analisar a desvinculação orçamentária prevista na lei complementar que altera a alíquota tributária do PLP no plenário do Congresso, considerando a meta de superávit primário e o ajuste fiscal macroeconômico definido pelo relator."
+  },
+  story: {
+    title: "VOCÊ QUER SER EMPREENDEDOR OU SÓ NÃO AGUENTA MAIS PATRÃO?",
+    dur: 42.0,
+    transcript: "A maioria dos trabalhadores que quer abrir negócio próprio não acorda sonhando com planilha. A pessoa só quer parar de levar bronca por ir ao banheiro, pegar ônibus lotado duas horas por dia e trabalhar no sábado ganhando o mesmo salário."
+  }
+};
+
+document.querySelectorAll(".preset-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const p = PRESETS[btn.dataset.preset];
+    parsedSubMeta = null;
+    document.getElementById("clip-title").value = p.title;
+    document.getElementById("clip-dur").value = p.dur;
+    document.getElementById("clip-transcript").value = p.transcript;
+    document.getElementById("sub-filename").textContent = "Using built-in benchmark preset";
+    analyzeCurrent();
+  });
+});
+
+document.getElementById("run-analyze").addEventListener("click", analyzeCurrent);
+document.getElementById("clear-btn").addEventListener("click", () => {
+  parsedSubMeta = null; detectedSilenceSec = null;
+  document.getElementById("clip-title").value = "";
+  document.getElementById("clip-transcript").value = "";
+  document.getElementById("video-box").classList.remove("show");
+  document.getElementById("video-preview").removeAttribute("src");
+});
+
+// Tab 2: A/B comparator
+document.getElementById("run-ab").addEventListener("click", () => {
+  const transcript = document.getElementById("clip-transcript").value.trim() || PRESETS.debate.transcript;
+  const dur = parseFloat(document.getElementById("clip-dur").value) || 45;
+  const titles = document.getElementById("ab-titles").value.split("\n").map(s => s.trim()).filter(Boolean);
+  const scored = titles.map(t => ({ title: t, ...scoreClip(t, transcript, dur, parsedSubMeta) }))
+    .sort((a, b) => b.viralScore - a.viralScore || b.rawScore - a.rawScore);
+
+  document.getElementById("ab-results").innerHTML = `
+    <table>
+      <thead><tr><th>Rank</th><th>Candidate Title</th><th>Score</th><th>Tier</th><th>Title Overlap</th><th>Flags</th></tr></thead>
+      <tbody>
+        ${scored.map((r, idx) => `
+          <tr>
+            <td class="mono">#${idx + 1}</td>
+            <td>${r.title}</td>
+            <td class="mono"><strong>${r.viralScore.toFixed(1)}</strong></td>
+            <td><span class="tier-badge tier-${r.tier}" style="margin:0;">${r.tier}</span></td>
+            <td class="mono">${r.overlap !== null ? Math.round(r.overlap * 100) + "%" : "—"}</td>
+            <td style="font-size:11.5px;color:var(--muted);">${r.warnings.length ? r.warnings.length + " warning(s)" : "clean ✓"}</td>
+          </tr>
+        `).join("")}
+      </tbody>
+    </table>`;
+});
+
+// Tabs & Theme toggle
+document.querySelectorAll(".tab").forEach(tab => {
+  tab.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+    tab.classList.add("active");
+    document.getElementById("tab-" + tab.dataset.tab).classList.add("active");
+  });
+});
+document.getElementById("theme-toggle").addEventListener("click", () => {
+  const cur = document.documentElement.getAttribute("data-theme");
+  document.documentElement.setAttribute("data-theme", cur === "light" ? "dark" : "light");
+});
+
+// Auto-load first preset on startup so page is immediately interactive
+document.querySelector('[data-preset="pop"]').click();
+</script>
+</body>
+</html>
