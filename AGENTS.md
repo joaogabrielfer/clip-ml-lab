@@ -1,0 +1,72 @@
+# AGENTS.md — Clip ML Lab Project Context & Operating Rules
+
+Read this file first before modifying code, running models, or integrating this repository with an external production workflow. For full step-by-step editorial commands, multi-agent scouting roles, and SQLite telemetry protocols, see [`docs/AGENT-INTEGRATION.md`](docs/AGENT-INTEGRATION.md).
+
+---
+
+## 1. Project Purpose
+
+**Clip ML Lab** is a local-first machine learning ecosystem for pre-screening, ranking, packaging, post-edit auditing, and longitudinally tracking short-form video clips (political commentary, debates, economics, history/science explainers, and podcast cuts) across TikTok and YouTube Shorts.
+
+It operates on a **1,811-clip multi-platform corpus** (`108` channels, `60.0%` monetizable `>=60s`, **`1,734` clips = `95.7%` transcribed** via zero-retention ephemeral GPU Whisper) paired with a local SQLite telemetry database (`data/clip_telemetry.db`) and a strict zero-leakage validation harness.
+
+---
+
+## 2. The `Prism` Model Family (`models/registry.json`)
+
+All models share the **`Prism`** family using **`Prism <Archetype> <MAJOR>.<MINOR>`** (machine ID: `prism-<archetype>-<MAJOR>.<MINOR>`, no `"v"` prefix). Always treat [`models/registry.json`](models/registry.json) as the authoritative registry.
+
+| Model Name (`id`) | Role | CLI / Artifact | Status |
+| :--- | :--- | :--- | :--- |
+| **Prism Oracle 2.0** (`prism-oracle-2.0`) | **Primary pre-edit scorer** — forecasts viral views & comment spark (`0–100`, Tier A/B/C) | `.venv/bin/python scripts/score_v2_0.py` (`models/v2_0_probe.json`) | **Champion** (`60.27%` 5-Fold CV, **`76.14%`** blind temporal, `54.0%` unseen creators, `~0.25s` GPU) |
+| **Prism Sieve 1.2** (`prism-sieve-1.2`) | Fast CPU coarse filter — sifts out Tier C noise (`<1 ms`, no GPU) | `python3 scripts/score_candidates.py --model models/ranker_v2.json` | **Active Filter** (`57.36%` CV, `30.8×` Tier A/B vs. Tier C view lift) |
+| **Prism Duel 1.0** (`prism-duel-1.0`) | Head-to-head A-vs-B semantic tie-breaker (zero-shot symmetric logit) | `.venv/bin/python scripts/judge_v3.py` | **Active Tie-Breaker** (`60.0%` blind `>=60s`; `prism-duel-1.0-qlora` rejected & gated off) |
+| **Prism Quill 1.0** (`prism-quill-1.0`) | Grounded Best-of-N hook/title writer, Stage-1.5 triage & EN-export advisor | `python3 scripts/hook_studio.py` (local Ollama `qwen2.5:3b`) | **Active Studio** (`92%` factual-overlap gate pass rate) |
+| **Prism Cutter 1.0** (`prism-cutter-1.0`) | Post-edit `.mp4` QA critic (dead air, loudness, jump-cuts, static shots, UI safe zones + optional `--vision`) | `python3 scripts/analyze_edit.py` (`models/edit_policy.json`) | **Active Post-Edit Critic** (`~2s` CPU; auto-adapts into `Prism Cutter 1.1` once `>=30` edit-tracked clips mature) |
+
+---
+
+## 3. Runtime Environments & Local Configuration
+
+* **System Python (`python3`):** Pure stdlib + NumPy — used for fast CPU scripts (`scan_transcript.py`, `score_candidates.py`, `analyze_edit.py`, `telemetry_db.py`, `prediction_tracker.py`, `weekly_harvest.py`, `cleanup_media.py`, `storage_guard.py`, `hook_studio.py`).
+* **Local Virtualenv (`.venv/bin/python`):** PyTorch CUDA + `transformers` + `peft` + `bitsandbytes` + `faster-whisper` — required for GPU inference/training (`score_v2_0.py`, `judge_v3.py`, `train_v2_embedding_probe.py`, `train_phase3_qlora.py`, `transcribe_ephemeral.py`, and `analyze_edit.py --vision`).
+* **Private local config (`.env`, gitignored):** Defines `CLIP_ML_ARCHIVE_DIR` (read-only external archive) and `CLIP_ML_TIKTOK_PROFILE_URL`. See `.env.example`.
+
+---
+
+## 4. Core Scientific & Engineering Lessons (Do Not Regress)
+
+1. **Frozen LLM representation probing (`Prism Oracle 2.0`) beat full `r=16` QLoRA (`prism-duel-1.0-qlora`) by `+27.3 pp` blind (`76.1%` vs `48.9%`) and `~18×` speed (`7 min` vs `2.1h`):** Updating 30M LoRA parameters on `~1,800` noisy pairs caused severe memorization (`81.8%` train vs `50.7%` unseen). Freezing `Qwen/Qwen3-4B-Instruct-2507` + inside-fold PCA-24 + 11 comment-spark stylometry features fits only `35` regularized weights with zero overfitting. Do **not** repeat naive full-rank QLoRA on small N.
+2. **Mature TikTok targets must NOT divide by `age_days^0.65`:** Age-rate normalization introduced `-0.151` negative age confounding on mature (`>=24h`) clips. Always rank mature clips within duration strata using `log1p(views)` (+ `0.20 * log1p(comments)` for training).
+3. **Preserve monetizable `>=60s` balance:** Never bias models toward `<30s`-only clips. Keep intra-duration-bucket stratification and zero/negligible duration penalty.
+4. **Comment velocity is a primary viral signal:** Pre-publication comment-spark features (`pop_culture_hits`, `comment_spark_proxy`, `binary_debate_marker`, `opinion_stance_hits`) consistently rank among the top positive drivers.
+5. **All rejected experiments & full benchmarks are documented in `REPORTS/01`–`08`:** Read `REPORTS/08-v2-0-frozen-qwen3-4b-probe.md` and `REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md` before proposing new model architectures.
+
+---
+
+## 5. Non-Negotiable Safety & Repository Invariants
+
+1. **External archive is strictly READ-ONLY:** Never create, edit, rename, or delete any file inside `CLIP_ML_ARCHIVE_DIR`.
+2. **Zero retained media files:** Never leave `.mp4`, `.mov`, `.mkv`, `.webm`, `.mp3`, `.m4a`, `.wav`, or `.opus` in this repo or `/tmp/clip-ml-tmp/`. Always run `python3 scripts/storage_guard.py` before collection/ASR and verify `python3 scripts/cleanup_media.py` returns `found_count == 0`.
+3. **Zero cookies, zero anti-bot bypasses, zero paid scraping APIs:** Use public metadata (`--skip-download`) and local ephemeral `/tmp` audio decoding only.
+4. **Zero data leakage:** Every model evaluation must use source-episode-grouped 5-Fold CV (`source_group`), untouched source-disjoint temporal hold-out, and channel-disjoint unseen creators, with all scaling/PCA/imputation fit strictly inside each training fold. Never promote a challenger that fails blind anti-regression gates.
+5. **Strict public-repo sterilization:** Never commit `.env`, `data/*.jsonl`, `data/*.json`, `data/*.npz`, `data/*.db`, heavy model weights (`*.safetensors`, `*.bin`, `*.pt`), runtime logs, personal names, private channel handles, personal filesystem paths, or unnecessary personal hardware specs into any tracked file.
+6. **Keep documentation in sync on EVERY change:** Whenever a model, script, registry entry, or telemetry schema changes, update [`models/registry.json`](models/registry.json), [`docs/AGENT-INTEGRATION.md`](docs/AGENT-INTEGRATION.md), [`AGENTS.md`](AGENTS.md), and [`README.md`](README.md) in the same commit.
+
+---
+
+## 6. Daily & Scheduled Data-Gathering Checklist
+
+* **Before publishing each clip:** Run `.venv/bin/python scripts/score_v2_0.py --clip-id <id> --title "..." --transcript-file clip.txt --duration <sec> --log-prediction` (logs `prism-oracle-2.0` pre-pub score for `1d`/`1w` grading).
+* **After rendering `.mp4` & BEFORE uploading/deleting:** Run `python3 scripts/analyze_edit.py clip.mp4 --clip-id <id> --log-db` (`Prism Cutter 1.0` catches dead air, loudness, static shots, and TikTok UI collisions, persisting `edit_metrics` into SQLite before `.mp4` deletion).
+* **Right after publishing:** Run `python3 scripts/telemetry_db.py --link-post --clip-id <id> --remote-id <id> --source-lane <timely_news|personal_catalog|debate_podcast>`.
+* **Once per day (~15s, 0 tokens):** Run `python3 scripts/telemetry_db.py --daily-snapshot` to record daily view/comment trajectories and lock `1d` (`>=24h`) and `1w` (`>=168h`) calibration grades.
+* **Twice per week (scheduled):** Run `python3 scripts/weekly_harvest.py` + `python3 scripts/prediction_tracker.py --grade` + `python3 scripts/cleanup_media.py`.
+
+---
+
+## 7. Planned Evolution
+
+* **Prism Cutter 1.1 (`~Dec 12–18`):** Auto-learn `models/edit_policy.json` thresholds once `>=30` edit-tracked clips mature in SQLite.
+* **Prism Oracle 2.1 (`~Dec 18–21`):** Retrain fused probe with acoustic delivery features, `>=10×` contrast pairs, and `>=60` locked `1d`/`1w` prospective surprises.
+* **Prism Oracle 2.2 (`~Jan 2–5`):** Full multimodal-lite ensemble (text + acoustics + vision) + short cloud GPU bake-off comparing a larger backbone (`Qwen3.5-9B` / `Qwen4-35B-A3B`) against local `Qwen3-4B` on blind hold-out.

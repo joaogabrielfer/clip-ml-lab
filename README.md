@@ -1,36 +1,48 @@
-# Clip ML Lab — Lightweight Pairwise Ranking & Pre-Screening for Short-Form Video Clips
+# Clip ML Lab — The `Prism` Model Family for Short-Form Video Intelligence
 
-A lightweight, CPU-first machine learning system for pre-screening, ranking, and diagnosing short-form video clips (political commentary, debates, podcast cuts, and educational explainers) on TikTok and YouTube Shorts using strictly pre-publication text, timing, and stylometric signals.
+A local-first, leak-free machine learning ecosystem for **pre-screening, ranking, hook drafting, post-edit auditing, and longitudinal tracking** of short-form video clips (political commentary, debates, economics, history/science explainers, and podcast cuts) across TikTok and YouTube Shorts.
 
-Built in **pure Python + NumPy** (`< 4 MB` total repository footprint, `5.7 KB` trained model artifact, `< 0.15s` full-episode transcript scanning, zero GPU requirement, zero media storage).
+Built around a **1,811-clip multi-platform corpus** (`108` public channels, `60.0%` monetizable `>=60s`, **`1,734` clips = `95.7%` transcribed** via zero-retention ephemeral GPU Whisper), a local SQLite daily telemetry engine, and strict Champion-vs-Challenger blind hold-out governance — with **zero raw media retained on disk**.
+
+---
+
+## The `Prism` Model Family ([`models/registry.json`](models/registry.json))
+
+All models follow **`Prism <Archetype> <MAJOR>.<MINOR>`** (`prism-<archetype>-<MAJOR>.<MINOR>`), where each archetype reflects its role in the video production pipeline:
+
+| Model | Role & Symbolism | Architecture | Verified Performance | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **Prism Oracle 2.0** (`prism-oracle-2.0`) | **Flagship pre-edit predictor** — forecasts viral views & comment spark (`0–100`, Tier A/B/C) | Frozen `Qwen3-4B-Instruct-2507` (`PCA-24` inside fold) + `Stylometry-11` L2 Bradley–Terry (`~0.25s` GPU) | **`60.27%`** 5-Fold CV (`ρ_comments = +0.276`) · **`76.14%`** `[67.1%, 85.2%]` blind temporal · **`54.0%–55.3%`** unseen creators | **Champion** ([`score_v2_0.py`](scripts/score_v2_0.py)) |
+| **Prism Sieve 1.2** (`prism-sieve-1.2`) | **Fast CPU sifter** — rejects obvious Tier C duds in `<1 ms` before GPU or editor review | `Stylometry-11` comment-spark L2 Bradley–Terry + `2,368` same-channel PT-BR transfer pairs (`5.7 KB` class) | **`57.36%`** 5-Fold CV (`>=60s: 62.72%`) · **`30.8×`** Tier A/B vs. Tier C avg views · **`13.3×`** comments | **Active Fast Filter** ([`score_candidates.py`](scripts/score_candidates.py)) |
+| **Prism Duel 1.0** (`prism-duel-1.0`) | **Head-to-head tie-breaker** — compares Clip A vs. Clip B symmetrically | Zero-Shot position-debiased single-forward-pass logit probability (no text generation) | **`51.14%`** blind (`>=60s: 60.0%`) · **`52.7%`** unseen creators (`<60s: 68.2%` on `Qwen2.5-3B`) | **Active Tie-Breaker** ([`judge_v3.py`](scripts/judge_v3.py)) |
+| **Prism Quill 1.0** (`prism-quill-1.0`) | **Grounded writer** — Best-of-N title/hook rewriter, Stage-1.5 narrative triage & EN-export advisor | Local Ollama `qwen2.5:3b` + hard factual-overlap anti-reward-hacking gate | **`92.0%`** factual-gate pass rate · **`0.0`** title-only score inflation | **Active Studio** ([`hook_studio.py`](scripts/hook_studio.py)) |
+| **Prism Cutter 1.0** (`prism-cutter-1.0`) | **Post-edit film critic** — audits rendered `.mp4` pacing, audio & UI safe zones before upload | Deterministic `ffprobe`/`ffmpeg` + NumPy (`~2s` CPU) + adaptive SQLite `edit_policy.json` + optional `--vision` VL | Actionable timestamped fixes (`PASS`/`WARN`/`FAIL`); auto-adapts into **Prism Cutter 1.1** at `>=30` mature edits | **Active Critic** ([`analyze_edit.py`](scripts/analyze_edit.py)) |
+
+*Archived / Legacy:* `Prism Sieve 1.0` (`models/ranker_v1.json`, Phase 1 baseline) · `Prism Duel 1.0-qlora` (experimental `r=16` QLoRA fine-tune — **rejected by blind promotion gate** after overfitting `81.8%` train vs `50.7%` unseen).
 
 ---
 
 ## Key Engineering Highlights
 
-* **Leak-Free Pairwise Learning-to-Rank:** Regularized L2 pairwise logistic regression (Bradley–Terry / RankNet linear formulation solved via exact damped Newton-Raphson / IRLS in NumPy) trained strictly on intra-duration-bucket pairs (`>= 3×` view separation) with all imputation, scaling, and TF-IDF fitting confined inside each training fold.
-* **Rigorous Out-of-Sample Validation:**
-  * **5-Fold GroupKFold by source episode** (preventing episode/speaker leakage across splits) + **strictly source-disjoint temporal hold-out** (newest 25% of mature posts frozen as an untouched future test set).
-  * Benchmarked against three mandatory baselines: Random (`50.0%`), Duration-Only (`-duration_sec`), and Origin/Production-Metadata-Only.
-  * **Out-of-fold results (v1.1):**
-    * **5-Fold GroupKFold (`N=160` mature clips, `1,704` pairs, `52` source episodes):** **`54.8%`** overall (`95% CI: [52.5%, 57.0%]`, vs `51.0%` duration-only), **`59.6%`** in `>=60s` (`Spearman ρ = +0.226`, `NDCG@10 = 0.467` vs `0.344` duration-only).
-    * **Untouched Source-Disjoint Temporal Hold-out (`N=40` newest clips, `81` pairs):** **`58.0%–59.3%`** overall and **`61.5%–63.1%`** in `<60s` (`+12 to +14 pp` over duration-only), while an unconstrained 32-feature model collapsed to `38.3%` — demonstrating disciplined bias-variance control.
-    * **Out-of-Fold Tier Lift:** Tier A predicted clips achieved **`8.2×` higher average views** than Tier C (`7,039` vs `863` avg views; `10.4%–14.6%` `>=1K` hit rate in Tiers A/B vs `4.7%` in Tier C).
-    * **Blind Generalization on External Unseen Creators:** Evaluated zero-shot on `34` external YouTube Shorts from `14` unseen creators (never seen during training), achieving **`64.7%` within-channel intra-bucket pairwise accuracy** (vs `55.9%` duration-only).
-* **Diagnosed & Fixed Target Confounding:** Discovered that standard sublinear age-normalization ($\alpha = 0.65$) over-penalizes mature TikTok posts (`Spearman(age, vpd) = -0.151`), inflating recent low-view clips by `2.6×` over older clips with higher actual reach. Switching mature (`>=24h`) pairs to intra-bucket `log1p(views)` eliminated recency leakage and lifted held-out accuracy from `37%` to `54.8%–59.3%`.
-* **Closed-Loop Auto-Improvement (Champion vs. Challenger):** Automated continuous-learning pipeline (`scripts/auto_improve.py`) that refreshes public metrics (`--skip-download`, zero cookies), grades logged pre-publication predictions once clips mature, retrains a challenger model, and only promotes it if strict anti-regression gates pass.
-* **Storage-Safe, Zero-Media Architecture:** Strict metadata- and subtitle-only ingestion with automatic ephemeral `/tmp` cleanup (`storage_guard.py` + `cleanup_media.py`) and zero raw video/audio retention.
+* **Frozen LLM Probing Beat Naive QLoRA by `+27.3 pp` Blind and `~18×` Speed:** Fine-tuning `~30M` LoRA parameters (`r=16`) on `1,800` noisy pairs memorized specific clips (`81.8%` train vs `50.7%` unseen, `2.1 hours`). Freezing **`Qwen/Qwen3-4B-Instruct-2507`** (`O(N)` single forward pass per clip, `~7 min` for `1,716` clips) and fitting **35 L2-regularized weights** (`24` inside-fold PCA semantic directions + `11` comment-spark stylometry features) jumped blind temporal accuracy from `47.1%` → **`76.14%`** (`[67.1%, 85.2%]`) and 5-Fold GroupKFold to **`60.27%`** (`66.62%` `>=60s` with pure PCA-16 probe).
+* **Strict Zero-Leakage Validation:** Every model is evaluated on **5-Fold Source-Episode GroupKFold** (`source_group`), an **untouched source-disjoint temporal hold-out** (`id_overlap = 0`, `source_overlap = 0`), and **channel-disjoint unseen external creators** (`13` held-out channels), with all PCA, imputation, and z-scaling strictly inside training folds.
+* **Diagnosed & Fixed Target Confounding:** Discovered that standard sublinear age-normalization ($\alpha = 0.65$) over-penalized mature TikTok posts (`Spearman(age, vpd) = -0.151`), inflating recent low-view clips by `2.6×`. Switching mature (`>=24h`) pairs to intra-bucket `log1p(views)` eliminated recency leakage and lifted held-out accuracy across every generation.
+* **Monetizable `>=60s` Balance & Comment-Spark Modeling:** Curated corpus maintains `60.0%` `>=60s` representation with zero/negligible duration penalty, while pre-publication comment-spark features (`pop_culture_hits`, `comment_spark_proxy`, `binary_debate_marker`, `opinion_stance_hits`) drive strong comment correlation (`ρ = +0.276`).
+* **Local SQLite Telemetry + `1d` / `1w` Prospective Calibration:** [`telemetry_db.py`](scripts/telemetry_db.py) (`data/clip_telemetry.db`) tracks daily view/comment growth curves (`clips`, `daily_metrics`, `predictions`, `edit_metrics`), while [`prediction_tracker.py`](scripts/prediction_tracker.py) grades pre-publication predictions at **1 day (`>=24h`)** and **1 week (`>=168h`)**, flagging high-surprise clips (`|error| >= 30 pct`) for `Prism Oracle 2.1` & `2.2`.
+* **Zero-Retention Ephemeral Pipeline:** Strict `--skip-download` metadata harvesting, in-RAM `ffmpeg` audio/frame decoding, immediate `finally:` deletion of `/tmp` audio, zero-retention acoustic delivery extraction, and automated `cleanup_media.py` audits guaranteeing `0` residual media files.
 
 ---
 
 ## Project Roadmap
 
-| Phase | Scope | Status |
+| Milestone | Scope | Status |
 | :--- | :--- | :--- |
-| **Phase 1 — Tabular Pairwise Ranker & Pre-Screener** | Unified pre-publication stylometry (33 features), leak-free pairwise L2 ranker, OOF calibration (`0–100` score + Tiers A/B/C), long-transcript CPU scanner, anti-clickbait guardrails, and Champion-vs-Challenger auto-improvement loop | **Complete** (`models/ranker_v1.json`) |
-| **Phase 2 — Local LLM Hook Studio & Narrative Triage** | Local quantized 3B LLM (`qwen2.5:3b` via Ollama) paired with Phase 1 Reward Model for Best-of-N title/hook drafting, hard anti-reward-hacking factual gates, Stage-1.5 narrative & comment-spark triage (`<60s` and `>=60s`), and EN-export evaluation | **Complete** (`scripts/hook_studio.py`) |
-| **Milestone 1 & Wave 2 — Multi-Platform Scale, Ranker v2.2 & Weekly Harvest** | Expanded curated corpus to **1,811 clips across 108 channels** (`60.0%` `>=60s`, **`1,734` = `95.7%` transcribed** via zero-retention GPU ephemeral `/tmp` `faster-whisper`), upgraded **Ranker v2.2** (**`57.36%`** 5-Fold CV, **`62.72%`** `>=60s` CV, `60.0%` temporal `>=60s`, `30.8x` Tier A/B vs. Tier C view lift), and built automated weekly harvest + `1d`/`1w` prediction calibration | **Complete** (`models/ranker_v2.json`) |
-| **Phase 3 & Model v2.0 — Frozen `Qwen3-4B` Probe + Stylometry Fusion** | Diagnosed `r=16` QLoRA v1 overfitting (`train 81.8%` vs `val 50.7%`) and built **`v2.0`** (frozen `Qwen3-4B-Instruct-2507` 2,560-dim embeddings + inside-fold PCA-24 + 11 comment-spark stylometry features in L2 Bradley–Terry). **New Champion:** **`60.27%`** 5-Fold GroupKFold (`rho_comments = +0.276`), **`76.14%`** `[67.1%, 85.2%]` blind temporal hold-out (`+29.0 pp` vs Ranker v2.2), **`54.0%–55.3%`** unseen creators, plus zero-retention acoustic hook features & `1d`/`1w` calibration | **Complete (New Champion)** (`models/v2_0_probe.json`) |
+| **Phase 1 — `Prism Sieve 1.0`** | Unified pre-publication stylometry (33 features), leak-free pairwise L2 ranker, OOF calibration, `<0.2s` CPU transcript scanner, static GitHub Pages demo | **Complete** ([Report 02](REPORTS/02-ranker-v1-benchmark.md)) |
+| **Phase 2 — `Prism Quill 1.0`** | Local Ollama `qwen2.5:3b` Best-of-N hook studio, factual-overlap anti-reward-hacking gates, Stage-1.5 narrative & comment-spark triage, EN-export advisor | **Complete** ([Report 04](REPORTS/04-phase2-local-llm-eval.md)) |
+| **Wave 1 & 2 — Corpus Scale & `Prism Sieve 1.2`** | Expanded corpus to **1,811 clips across 108 channels** (`60.0%` `>=60s`, `1,734` = `95.7%` GPU-transcribed), comment-spark stylometry, `2,368` transfer pairs (`57.36%` CV, `30.8×` Tier lift), automated harvest & SQLite telemetry | **Complete** ([Report 05](REPORTS/05-milestone1-ranker-v2.md), [Report 06](REPORTS/06-wave2-1800-corpus-and-weekly-pipeline.md)) |
+| **Phase 3 & `Prism Oracle 2.0` + `Prism Cutter 1.0`** | Diagnosed `Prism Duel 1.0-qlora` overfitting, shipped **Prism Duel 1.0**, promoted **Prism Oracle 2.0** (`60.27%` CV / `76.14%` blind), wired zero-retention acoustic hooks, and shipped **Prism Cutter 1.0** post-edit QA critic | **Complete** ([Report 07](REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md), [Report 08](REPORTS/08-v2-0-frozen-qwen3-4b-probe.md)) |
+| **`Prism Cutter 1.1` & `Prism Oracle 2.1`** *(~Dec 12–21)* | Data-driven `edit_policy.json` from `>=30` edit-tracked posts; retrain `Oracle` with acoustic delivery features, `>=10×` pairs, and `>=60` locked `1d`/`1w` prospective surprises | Scheduled (2×/week harvest active) |
+| **`Prism Oracle 2.2`** *(~Jan 2–5)* | Full multimodal-lite ensemble (text + acoustics + vision) + optional cloud GPU bake-off comparing a larger backbone (`Qwen3.5-9B` / `Qwen4-35B-A3B`) against local `Qwen3-4B` | Planned |
 
 ---
 
@@ -38,106 +50,109 @@ Built in **pure Python + NumPy** (`< 4 MB` total repository footprint, `5.7 KB` 
 
 ```text
 clip-ml-lab/
-├── README.md                          # Project overview, benchmark highlights, and quick start
+├── AGENTS.md                          # Concise context & operating invariants for autonomous agents
+├── README.md                          # Project overview, Prism family benchmarks, and quick start
 ├── ARCHITECTURE.md                    # Data schemas, normalization, validation protocol, and guardrails
+├── .env.example                       # Template for local private archive/profile paths (.env is gitignored)
 ├── docs/
 │   ├── index.html                     # Static GitHub Pages / local interactive web demo (video + SRT analyzer)
-│   └── AGENT-INTEGRATION.md           # 2-stage workflow integration & continuous learning specification
-├── data/
-│   ├── own_channel.jsonl              # Track A: primary short-form channel archive (160 mature labeled clips)
-│   ├── viral_public.jsonl             # Track B (PT-BR): 148 public politics, podcast & educational Shorts
-│   ├── viral_en_public.jsonl          # Track B (EN): 35 high-view English reference Shorts (separate lane)
-│   └── pairs.jsonl                    # 2,844 comparable intra-stratum pairs
+│   └── AGENT-INTEGRATION.md           # Full multi-agent workflow, SQLite telemetry & 1d/1w tracking playbook
 ├── scripts/
-│   ├── storage_guard.py               # Disk/RAM safety gates and ephemeral temp directory manager
+│   ├── storage_guard.py               # Disk/RAM safety gates and ephemeral /tmp directory manager
 │   ├── cleanup_media.py               # Zero-residual media scanner and cleanup audit
-│   ├── stylometry.py                  # Unified pre-publication hook, pacing, and readability extractor
-│   ├── ingest_own_channel.py          # Read-only Track A ingestion pipeline
+│   ├── stylometry.py                  # Unified pre-publication hook, pacing, readability & comment-spark extractor
+│   ├── ingest_own_channel.py          # Read-only primary channel ingestion pipeline
 │   ├── refresh_own_tiktok_metrics.py  # Public metadata metric refresh (--skip-download, zero cookies)
-│   ├── collect_viral_public.py        # Stratified within-channel PT-BR Shorts collector & sub backfill
+│   ├── collect_viral_public.py        # Stratified within-channel PT-BR Shorts collector
 │   ├── collect_viral_en_public.py     # Separate EN viral Shorts reference collector
-│   ├── collect_tiktok_public.py       # Public TikTok metadata collector (--skip-download, zero cookies)
-│   ├── transcribe_ephemeral.py        # Zero-retention ephemeral /tmp faster-whisper ASR pipeline
+│   ├── collect_tiktok_public.py       # Public TikTok metadata collector (38 verified active handles)
+│   ├── transcribe_ephemeral.py        # Zero-retention GPU faster-whisper ASR + in-RAM acoustic hook extractor
 │   ├── refresh_stylometry.py          # In-place stylometry & comment-spark feature recomputation
-│   ├── analyze_kickoff.py             # Comparative stylometry statistics and pair generation
-│   ├── train_ranker_v1.py             # Phase 1 GroupKFold + temporal hold-out trainer & OOF calibrator
-│   ├── train_ranker_v2.py             # Milestone 1 comment-spark + within-channel transfer Ranker v2 trainer
-│   ├── evaluate_unseen.py             # Blind zero-shot evaluation on external unseen creators
-│   ├── score_candidates.py            # Calibrated scorer (0–100, Tier A/B/C, A/B title compare, logging)
 │   ├── scan_transcript.py             # <0.2s CPU sliding-window scanner for 1–3h transcripts
-│   ├── hook_studio.py                 # Phase 2 local Ollama Best-of-N hook studio, triage & EN-export advisor
-│   ├── benchmark_phase2.py            # Reproducible local Phase 2 latency & factual-anchoring benchmark
-│   ├── auto_improve.py                # Champion-vs-Challenger continuous retraining & tracking loop
-│   ├── weekly_harvest.py              # Weekly multi-platform harvest, ephemeral ASR & behavior tracker
-│   ├── prediction_tracker.py          # 1-day (24h) & 1-week (168h) predicted-vs-actual calibration logger
-│   ├── telemetry_db.py                # Local SQLite daily views/comments trajectory & predictions DB manager
+│   ├── score_candidates.py            # Prism Sieve 1.2 fast CPU scorer (Markdown proposals, SRT, A/B titles)
+│   ├── score_v2_0.py                  # Prism Oracle 2.0 Champion scorer (~0.25s/clip GPU) + 1d/1w logging
+│   ├── judge_v3.py                    # Prism Duel 1.0 symmetric logit A/B tie-breaker
+│   ├── hook_studio.py                 # Prism Quill 1.0 local Ollama hook rewriter, triage & EN-export advisor
+│   ├── analyze_edit.py                # Prism Cutter 1.0 post-edit .mp4 critic & adaptive edit_policy learner
+│   ├── prediction_tracker.py          # 1-day (24h) & 1-week (168h) predicted-vs-actual calibration tracker
+│   ├── telemetry_db.py                # Local SQLite daily views/comments, predictions & edit_metrics DB manager
+│   ├── weekly_harvest.py              # Automated harvest, ephemeral ASR, SQLite sync & edit policy update
+│   ├── train_ranker_v1.py             # Prism Sieve 1.0 trainer & OOF calibrator
+│   ├── train_ranker_v2.py             # Prism Sieve 1.2 comment-spark + transfer trainer
 │   ├── build_phase3_dataset.py        # Leak-free source-disjoint & channel-disjoint pairwise builder
 │   ├── train_phase3_qlora.py          # Local 4-bit NF4 QLoRA trainer & symmetric logit evaluator
-│   ├── judge_v3.py                    # Single-forward-pass symmetric logit judge + 1d/1w logging CLI
 │   ├── train_v2_embedding_probe.py    # Prism Oracle 2.0 frozen Qwen3-4B embedding probe & ensemble trainer
-│   ├── score_v2_0.py                  # Prism Oracle 2.0 production scorer (0.25s/clip GPU) + 1d/1w logging CLI
-│   └── analyze_edit.py                # Prism Cutter 1.0 post-edit video/audio QA critic & adaptive policy learner
+│   ├── evaluate_unseen.py             # Blind zero-shot evaluation on external unseen creators
+│   ├── benchmark_phase2.py            # Reproducible local Prism Quill 1.0 latency & factual-anchoring benchmark
+│   └── auto_improve.py                # Champion-vs-Challenger continuous retraining & tracking loop
 ├── models/
-│   ├── registry.json                  # Prism model family registry (Oracle, Sieve, Duel, Quill, Cutter)
-│   ├── edit_policy.json               # Prism Cutter living post-edit QA thresholds (adapts from SQLite)
-│   ├── ranker_v1.json                 # Prism Sieve 1.0 Phase 1 calibrated baseline (5.7 KB)
-│   ├── ranker_v1_eval.json            # Prism Sieve 1.0 GroupKFold and temporal hold-out benchmark metrics
-│   ├── ranker_v2.json                 # Prism Sieve 1.2 comment-spark + 2,368-pair transfer artifact
-│   ├── ranker_v2_eval.json            # Full Prism Sieve 1.2 benchmark metrics
-│   ├── phase3_qlora_eval.json         # Prism Duel 1.0 vs. Prism Duel 1.0-qlora blind benchmark
-│   ├── v2_0_probe.json                # Prism Oracle 2.0 Champion fused Qwen3-4B PCA-24 + Stylometry-11 artifact
-│   ├── v2_0_eval.json                 # Full Prism Oracle 2.0 CV, blind temporal hold-out & unseen-channel metrics
-│   └── unseen_eval.json               # Blind external-creator evaluation results
+│   ├── registry.json                  # Authoritative Prism model family registry
+│   ├── edit_policy.json               # Living Prism Cutter post-edit QA thresholds
+│   ├── v2_0_probe.json                # Prism Oracle 2.0 Champion artifact (Qwen3-4B PCA-24 + Stylometry-11)
+│   ├── v2_0_eval.json                 # Full Prism Oracle 2.0 CV, blind hold-out & unseen-channel metrics
+│   ├── ranker_v2.json                 # Prism Sieve 1.2 artifact
+│   ├── ranker_v2_eval.json            # Prism Sieve 1.2 benchmark metrics
+│   ├── ranker_v1.json                 # Prism Sieve 1.0 legacy baseline (5.7 KB)
+│   ├── ranker_v1_eval.json            # Prism Sieve 1.0 benchmark metrics
+│   └── phase3_qlora_eval.json         # Prism Duel 1.0 vs. Prism Duel 1.0-qlora blind benchmark
 └── REPORTS/
     ├── 01-kickoff-dataset.md          # Initial dataset audit and exploratory stylometry findings
-    ├── 02-ranker-v1-benchmark.md      # Full benchmark report, error analysis, and unseen-channel test
+    ├── 02-ranker-v1-benchmark.md      # Target confounding fix & Prism Sieve 1.0 benchmark
     ├── 03-data-curation-v2.md         # Multi-platform corpus QA, relevance audit & channel expansion
-    ├── 04-phase2-local-llm-eval.md    # Phase 2 local 3B LLM Best-of-N, triage & comment-spark analysis
-    ├── 05-milestone1-ranker-v2.md     # Milestone 1 705-clip corpus scale, ephemeral ASR & Ranker v2 benchmark
-    ├── 06-wave2-1800-corpus-and-weekly-pipeline.md  # Wave 2 1,811-clip scale, Ranker v2.1 & weekly harvest pipeline
-    ├── 07-phase3-qlora-vs-zeroshot-benchmark.md     # Phase 3 1,734-clip ASR, Ranker v2.2 & QLoRA vs Zero-Shot eval
-    └── 08-v2-0-frozen-qwen3-4b-probe.md             # Model v2.0 frozen Qwen3-4B probe breakthrough (60.3% CV / 76.1% blind)
+    ├── 04-phase2-local-llm-eval.md    # Prism Quill 1.0 local 3B LLM Best-of-N & comment-spark triage
+    ├── 05-milestone1-ranker-v2.md     # Comment-spark stylometry, ephemeral ASR & Ranker v2 benchmark
+    ├── 06-wave2-1800-corpus-and-weekly-pipeline.md  # Wave 2 1,811-clip scale & automated harvest pipeline
+    ├── 07-phase3-qlora-vs-zeroshot-benchmark.md     # 1,734-clip GPU ASR & Prism Duel 1.0 vs QLoRA overfit eval
+    └── 08-v2-0-frozen-qwen3-4b-probe.md             # Prism Oracle 2.0 breakthrough (60.3% CV / 76.1% blind)
 ```
 
 ---
 
-## Interactive Demo (Local & GitHub Pages Ready)
+## Interactive Web Demo (Local & GitHub Pages Ready)
 
 Open [`docs/index.html`](docs/index.html) directly in any browser — or serve locally with `python3 -m http.server 8000` and visit `http://localhost:8000/docs/` (or enable GitHub Pages from the `/docs` folder).
 
-* **100% client-side inference:** Runs the exact `ranker_v1.1` weights and OOF calibration curve in browser JavaScript with zero server uploads.
-* **Video & subtitle checks:** Drop any `.mp4`/`.mov`/`.webm` to inspect duration bucket, 9:16 vertical resolution, and opening audio dead air (via Web Audio API), plus `.srt`/`.vtt` subtitles or pasted transcripts for live feature drivers, editorial guardrails, and A/B title comparison.
+* **100% client-side inference:** Runs browser JavaScript scoring with zero server uploads.
+* **Video & subtitle checks:** Drop any `.mp4`/`.mov`/`.webm` to inspect duration bucket, 9:16 vertical resolution, and opening audio dead air (Web Audio API), plus `.srt`/`.vtt` subtitles or pasted transcripts for live feature drivers and A/B title comparison.
 
 ---
 
 ## Quick Start
 
 ```bash
-# 1. Scan a long interview/podcast transcript (.clean.txt, .vtt, or .srt) in <0.2s on CPU
-python3 scripts/scan_transcript.py path/to/episode.clean.txt --window 35 --top 10
+# 1. Pre-scan a 1–3h transcript in <0.2s on CPU (both <60s discovery & >=60s monetizable)
+python3 scripts/scan_transcript.py path/to/episode.clean.txt --window 40 --top 8
+python3 scripts/scan_transcript.py path/to/episode.clean.txt --window 70 --top 8
 
-# 2. Score and rank curated clip proposals (supports Markdown proposals, JSONL, folders, or CLI text)
-python3 scripts/score_candidates.py --scouting-md path/to/proposals.md --log-prediction
+# 2. Prism Sieve 1.2 — Fast CPU Tier C pre-filter on scouting proposals
+python3 scripts/score_candidates.py --model models/ranker_v2.json --scouting-md path/to/proposals.md
 
-# 3. A/B compare title/hook variants for the same clip before editing
-python3 scripts/score_candidates.py --srt path/to/clip.srt --duration 40 --compare "TITLE A" "TITLE B"
+# 3. Prism Oracle 2.0 — Champion pre-edit scorer (~0.25s GPU) + mandatory 1d/1w prediction log
+.venv/bin/python scripts/score_v2_0.py \
+  --clip-id "post-178-slug" --title "FINAL TITLE" \
+  --transcript-file path/to/clip.txt --duration 68 --log-prediction
 
-# 4. Run the full Champion-vs-Challenger auto-improvement and metric-refresh loop
-python3 scripts/auto_improve.py --collect-v2 --backfill-limit 15
+# 4. Prism Duel 1.0 — Symmetric A/B semantic tie-breaker on close calls
+.venv/bin/python scripts/judge_v3.py \
+  --title "TITLE A" --transcript "SPEECH A..." --duration 68 \
+  --title-b "TITLE B" --transcript-b "SPEECH B..." --duration-b 72
 
-# 5. Evaluate zero-shot generalization on unseen external creators
-python3 scripts/evaluate_unseen.py
-
-# 6. Phase 2 — Local Ollama Best-of-N hook rewriter & Stage-1.5 monetizable (>=60s) narrative triage
-python3 scripts/hook_studio.py --mode rewrite --srt path/to/clip.srt --duration 45
+# 5. Prism Quill 1.0 — Grounded title/hook rewriter & Stage-1.5 narrative triage
+python3 scripts/hook_studio.py --mode rewrite --srt path/to/clip.srt --duration 68
 python3 scripts/hook_studio.py --mode triage --transcript-file path/to/episode.clean.txt --window 70 --top-scan 5
-python3 scripts/hook_studio.py --mode en-export --srt path/to/clip.srt --duration 45
+
+# 6. Prism Cutter 1.0 — Post-edit .mp4 QA critic (before upload/deletion) & adaptive edit policy
+python3 scripts/analyze_edit.py path/to/rendered.mp4 --clip-id "post-178-slug" --log-db
+python3 scripts/analyze_edit.py --learn-policy
+
+# 7. Daily SQLite telemetry snapshot & 1d/1w calibration grading (~15s, 0 LLM tokens)
+python3 scripts/telemetry_db.py --daily-snapshot
 ```
 
 ---
 
 ## Methodological Principles
 
-* **Zero data leakage:** Source-episode grouping (`GroupKFold`), source-disjoint temporal hold-out, and strictly inside-fold feature scaling/imputation.
-* **Honest reporting:** Sample sizes, bootstrap 95% confidence intervals, rejected experiments (e.g., engagement-rate head, 32-feature overfitting), and collection rate limits are documented explicitly in `REPORTS/`.
-* **Ethical, lightweight collection:** Public metadata and subtitles only (`--skip-download`), no authentication cookies or anti-bot bypasses, no third-party media redistribution, and automated zero-media disk audits.
+* **Zero data leakage:** Source-episode grouping (`GroupKFold`), untouched source-disjoint temporal hold-out, channel-disjoint unseen creators, and strictly inside-fold PCA/scaling/imputation.
+* **Honest reporting:** Sample sizes, bootstrap 95% confidence intervals, Brier calibration, and rejected experiments (e.g., engagement-rate head, 32-feature overfitting, `r=16` QLoRA memorization) are documented transparently in `REPORTS/`.
+* **Ethical, zero-media collection:** Public metadata (`--skip-download`) and ephemeral local `/tmp` audio decoding only — no authentication cookies, no anti-bot bypasses, no third-party media redistribution, and automated `cleanup_media.py` disk audits.
