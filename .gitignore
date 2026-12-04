@@ -37,6 +37,7 @@ venv/
 data/*.jsonl
 models/history/
 models/unseen_eval.json
+models/phase2_benchmark.json
 REPORTS/auto_improve_log.jsonl
 REPORTS/prediction_tracking.json
 

@@ -28,7 +28,7 @@ Built in **pure Python + NumPy** (`< 4 MB` total repository footprint, `5.7 KB` 
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
 | **Phase 1 — Tabular Pairwise Ranker & Pre-Screener** | Unified pre-publication stylometry (33 features), leak-free pairwise L2 ranker, OOF calibration (`0–100` score + Tiers A/B/C), long-transcript CPU scanner, anti-clickbait guardrails, and Champion-vs-Challenger auto-improvement loop | **Complete** (`models/ranker_v1.json`) |
-| **Phase 2 — Local LLM Pre-Filter & Hook Rewriter** | Lightweight quantized 3B–4B local model (e.g., via Ollama) grounded in Phase 1 signals to draft/refine opening hooks and title variants with factual anchoring checks | Planned |
+| **Phase 2 — Local LLM Hook Studio & Narrative Triage** | Local quantized 3B LLM (`qwen2.5:3b` via Ollama) paired with Phase 1 Reward Model for Best-of-N title/hook drafting, hard anti-reward-hacking factual gates, Stage-1.5 narrative & comment-spark triage (`<60s` and `>=60s`), and EN-export evaluation | **Complete** (`scripts/hook_studio.py`) |
 | **Phase 3 — Fine-Tuning / LoRA Views Judge** | Domain-adapted LoRA judge/rewriter once clean mature labeled volume reaches `>= 400–500` clips, validated head-to-head against Phase 1 on blind hold-out splits | Planned (data scaling active) |
 
 ---
@@ -60,6 +60,8 @@ clip-ml-lab/
 │   ├── evaluate_unseen.py             # Blind zero-shot evaluation on external unseen creators
 │   ├── score_candidates.py            # Calibrated scorer (0–100, Tier A/B/C, A/B title compare, logging)
 │   ├── scan_transcript.py             # <0.2s CPU sliding-window scanner for 1–3h transcripts
+│   ├── hook_studio.py                 # Phase 2 local Ollama Best-of-N hook studio, triage & EN-export advisor
+│   ├── benchmark_phase2.py            # Reproducible local Phase 2 latency & factual-anchoring benchmark
 │   └── auto_improve.py                # Champion-vs-Challenger continuous retraining & tracking loop
 ├── models/
 │   ├── ranker_v1.json                 # Production calibrated model artifact (5.7 KB)
@@ -67,7 +69,8 @@ clip-ml-lab/
 │   └── unseen_eval.json               # Blind external-creator evaluation results
 └── REPORTS/
     ├── 01-kickoff-dataset.md          # Initial dataset audit and exploratory stylometry findings
-    └── 02-ranker-v1-benchmark.md      # Full benchmark report, error analysis, and unseen-channel test
+    ├── 02-ranker-v1-benchmark.md      # Full benchmark report, error analysis, and unseen-channel test
+    └── 04-phase2-local-llm-eval.md    # Phase 2 local 3B LLM Best-of-N, triage & comment-spark analysis
 ```
 
 ---
@@ -98,6 +101,11 @@ python3 scripts/auto_improve.py --collect-v2 --backfill-limit 15
 
 # 5. Evaluate zero-shot generalization on unseen external creators
 python3 scripts/evaluate_unseen.py
+
+# 6. Phase 2 — Local Ollama Best-of-N hook rewriter & Stage-1.5 monetizable (>=60s) narrative triage
+python3 scripts/hook_studio.py --mode rewrite --srt path/to/clip.srt --duration 45
+python3 scripts/hook_studio.py --mode triage --transcript-file path/to/episode.clean.txt --window 70 --top-scan 5
+python3 scripts/hook_studio.py --mode en-export --srt path/to/clip.srt --duration 45
 ```
 
 ---
