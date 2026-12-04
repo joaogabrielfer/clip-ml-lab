@@ -232,8 +232,9 @@ def main() -> int:
                 timeout=1800,
             )
 
-    # 5. Recompute stylometry & zero-media cleanup audit
+    # 5. Recompute stylometry, sync SQLite telemetry DB & zero-media cleanup audit
     steps["refresh_stylometry"] = _run_step([py, "scripts/refresh_stylometry.py"], timeout=180)
+    steps["sync_telemetry_db"] = _run_step([py, "scripts/telemetry_db.py", "--sync"], timeout=60)
     cleanup_audit = purge_forbidden_media(dry_run=False)
     after_stats = _corpus_stats()
 

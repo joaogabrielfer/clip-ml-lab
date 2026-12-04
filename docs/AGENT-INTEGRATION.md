@@ -15,8 +15,9 @@ Read this document first before running commands. All local paths (`CLIP_ML_ARCH
 | **Champion Final Scorer (Model v2.0)** | `models/v2_0_probe.json` via `.venv/bin/python scripts/score_v2_0.py` | Fused `Stylometry-11` + frozen `Qwen3-4B-Instruct-2507` PCA-24 L2 probe (`~0.25s/clip` GPU, `0` overfitting) | **Active Production Champion** (`60.27%` CV, **`76.14%`** blind temporal, `54.0%` unseen) |
 | **Semantic Tie-Breaker (Zero-Shot Logit Judge)** | `scripts/judge_v3.py` (run with `.venv/bin/python`) | Position-debiased single-forward-pass A/B probability judge for close calls (`60.0%` blind `>=60s`) | **Active** (defaults to zero-shot; `phase3_qlora_v1` adapter gated off) |
 | **Hook & Triage Studio (Phase 2)** | `scripts/hook_studio.py` | Local Ollama (`qwen2.5:3b`) Best-of-N grounded title/hook rewrites + Stage-1.5 `comment_spark` triage + EN-export advisor | **Active** (hard factual-overlap anti-clickbait gate) |
-| **1-Day / 1-Week Calibration Tracker** | `scripts/prediction_tracker.py` | Logs pre-publication predictions (`data/prediction_calibration_log.jsonl`) and grades real outcomes at **`1d` (`>=24h`)** and **`1w` (`>=168h`)** | **Active — Mandatory for v2 Training** |
-| **Weekly Multi-Platform Harvest** | `scripts/weekly_harvest.py` | Refreshes primary channel metrics + weekly cohort snapshots, harvests new PT-BR/EN YouTube Shorts & TikTok clips, runs ephemeral GPU Whisper ASR, audits zero residual media | **Active** (runs weekly via scheduled agent task) |
+| **1-Day / 1-Week Calibration Tracker** | `scripts/prediction_tracker.py` | Logs pre-publication predictions (`data/prediction_calibration_log.jsonl`) and grades real outcomes at **`1d` (`>=24h`)** and **`1w` (`>=168h`)** | **Active — Mandatory for v2.1/v2.2** |
+| **SQLite Daily Telemetry Database** | `scripts/telemetry_db.py` (`data/clip_telemetry.db`) | Stores normalized `clips`, `daily_metrics` (Day 0/1/2/3/7/14/30 view & comment trajectories), and `predictions` tables in local SQLite | **Active — Daily Snapshot** |
+| **Twice-Weekly Multi-Platform Harvest** | `scripts/weekly_harvest.py` | Refreshes primary channel metrics + cohort snapshots, harvests new PT-BR/EN YouTube Shorts & TikTok clips, runs GPU ephemeral Whisper ASR + acoustic extraction, syncs SQLite, audits zero media | **Active** (runs 2×/week via scheduled task) |
 
 > **Why `phase3_qlora_v1` is NOT default:** On blind evaluation ([REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md)), `r=16` LoRA overfit noisy `3.2×` external pairs (`train 81.8%` vs. `val 50.7%`). Do **not** pass `--use-adapter` to `judge_v3.py` in production until a v2 challenger beats both Zero-Shot Symmetric Logit and Ranker v2.2 on blind hold-out.
 
@@ -104,13 +105,14 @@ python3 scripts/score_candidates.py --model models/ranker_v2.json \
   --srt path/to/clip.srt --duration 68 --compare "TITLE A" "TITLE B"
 ```
 
-### Stage 3 — MANDATORY Pre-Publication Prediction Logging (`1d` / `1w` Feedback Loop)
-**Every clip selected for publishing MUST have its pre-publication prediction logged BEFORE it goes live.** This is what builds the clean prospective `1d` (`24h`) and `1w` (`168h`) calibration dataset for v2 retraining.
+### Stage 3 — MANDATORY Data-Gathering Protocol (Per-Clip + Daily SQLite Telemetry)
+To ensure **`v2.1`** and **`v2.2`** have clean growth trajectories (`1d → 3d → 7d → 30d`), source-lane attribution, and prospective predicted-vs-actual labels, the production agent MUST follow these three checkpoints:
 
-**CRITICAL ID RULE:** Use the exact `folder` / `clip_id` name that will exist in the production archive (and add `--remote-id` once published if known) so automatic matching against `data/own_channel.jsonl` succeeds 100%.
+**CRITICAL ID RULE:** Use the exact `folder` / `clip_id` name that will exist in the production archive so automatic matching across `own_channel.jsonl`, `prediction_calibration_log.jsonl`, and `data/clip_telemetry.db` succeeds 100%.
 
+#### Checkpoint A — Before Publishing Each Selected Clip (Log Pre-Publication Predictions)
 ```bash
-# Option A — Score AND log automatically with the v2.0 Champion (Recommended, ~0.25s GPU)
+# 1. Score AND log automatically with the v2.0 Champion (~0.25s GPU)
 .venv/bin/python scripts/score_v2_0.py \
   --clip-id "post-178-example-slug" \
   --title "FINAL PUBLISHED TITLE" \
@@ -118,7 +120,7 @@ python3 scripts/score_candidates.py --model models/ranker_v2.json \
   --duration 68.0 \
   --log-prediction
 
-# Option B — Also log Ranker v2.2 or Zero-Shot Judge for head-to-head prospective tracking
+# 2. Also log Ranker v2.2 for head-to-head prospective grading (optional, recommended)
 python3 scripts/prediction_tracker.py --log \
   --clip-id "post-178-example-slug" \
   --folder "post-178-example-slug" \
@@ -129,7 +131,31 @@ python3 scripts/prediction_tracker.py --log \
   --duration 68.0
 ```
 
-*(Best practice: log BOTH `v2.0_fused_qwen3_4b_probe` and `ranker_v2.2` for the same `clip_id` — `prediction_tracker.py` keys by `(clip_id, model_version)`, enabling clean head-to-head prospective grading on real future posts!)*
+#### Checkpoint B — Right After Publishing Each Clip (Tag Source Lane & Remote ID in SQLite)
+Record the published platform ID/URL and which content lane the clip came from (`timely_news`, `personal_catalog`, or `debate_podcast`):
+```bash
+python3 scripts/telemetry_db.py --link-post \
+  --clip-id "post-178-example-slug" \
+  --remote-id "7591234567890123456" \
+  --remote-url "https://www.tiktok.com/@handle/video/7591234567890123456" \
+  --source-lane "personal_catalog" \
+  --source-group "episode-2026-12-04" \
+  --title "FINAL PUBLISHED TITLE" \
+  --duration 68.0
+```
+
+#### Checkpoint C — Once Per Day (Capture Daily Views/Comments Curve in SQLite)
+Run once every 24h (zero LLM tokens, `--skip-download`, ~15s) to log that day's exact views, likes, comments, and shares for every active clip into `data/clip_telemetry.db` AND lock any `1d` (`>=24h`) or `1w` (`>=168h`) prediction grades:
+```bash
+python3 scripts/telemetry_db.py --daily-snapshot
+```
+
+**SQLite Schema (`data/clip_telemetry.db`, local & gitignored):**
+* `clips` — `clip_id`, `folder`, `remote_id`, `remote_url`, `source_group`, `source_lane`, `title`, `duration_sec`, `duration_bucket`, `published_at`, `comment_spark_proxy`, acoustic hook fields.
+* `daily_metrics` — `(clip_id, observed_date)` primary key with `age_hours`, `views`, `likes`, `comments`, `shares`, `saves`, `avg_watch_sec`, `completion_pct`, `new_followers` (enables full Day-1 vs Day-3 vs Day-7 growth-curve analysis).
+* `predictions` — `(clip_id, model_version)` primary key with `predicted_score_0_100`, `predicted_tier`, locked `d1_*` / `w1_*` actuals, residual errors (`d1_error_pct`, `w1_error_pct`), and `growth_1d_to_1w`.
+
+*(Note: Keep this playbook updated in sync on every future model or pipeline change.)*
 
 ---
 

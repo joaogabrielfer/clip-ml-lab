@@ -37,6 +37,8 @@ venv/
 data/*.jsonl
 data/*.json
 data/*.npz
+data/*.db
+data/*.sqlite*
 models/history/
 models/phase3_qlora_adapter/
 models/unseen_eval.json

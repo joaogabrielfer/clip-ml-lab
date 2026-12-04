@@ -70,6 +70,7 @@ clip-ml-lab/
 │   ├── auto_improve.py                # Champion-vs-Challenger continuous retraining & tracking loop
 │   ├── weekly_harvest.py              # Weekly multi-platform harvest, ephemeral ASR & behavior tracker
 │   ├── prediction_tracker.py          # 1-day (24h) & 1-week (168h) predicted-vs-actual calibration logger
+│   ├── telemetry_db.py                # Local SQLite daily views/comments trajectory & predictions DB manager
 │   ├── build_phase3_dataset.py        # Leak-free source-disjoint & channel-disjoint pairwise builder
 │   ├── train_phase3_qlora.py          # Local 4-bit NF4 QLoRA trainer & symmetric logit evaluator
 │   ├── judge_v3.py                    # Single-forward-pass symmetric logit judge + 1d/1w logging CLI
