@@ -40,19 +40,36 @@ OUT_PATH = PROJECT_ROOT / "data" / "viral_public.jsonl"
 TZ_RECIFE = timezone(timedelta(hours=-3))
 
 CHANNEL_SHORTS_SOURCES: list[tuple[str, str]] = [
-    # Politics, debate, sociology, and commentary (PT-BR)
+    # Core Pillar 1: Political commentary, debate, sociology, and geopolitics (PT-BR)
     ("politica_debate", "https://www.youtube.com/@ICLNoticias/shorts"),
     ("politica_debate", "https://www.youtube.com/@MeteoroBrasil/shorts"),
     ("politica_debate", "https://www.youtube.com/@TemperoDrag/shorts"),
     ("politica_debate", "https://www.youtube.com/@ChavosodaUSP/shorts"),
     ("politica_debate", "https://www.youtube.com/@GalasFeios/shorts"),
     ("politica_debate", "https://www.youtube.com/@CortesdoLuide/shorts"),
-    # Política, economia e jornalismo explicativo
+    ("politica_debate", "https://www.youtube.com/@ProfessorHOC/shorts"),
+    ("politica_debate", "https://www.youtube.com/@normose_/shorts"),
+    # Core Pillar 2: Economics, public policy, labor/consumer law, and analytical news
+    ("politica_economia", "https://www.youtube.com/@InvestidorSardinha/shorts"),
+    ("politica_economia", "https://www.youtube.com/@PrimoRico/shorts"),
+    ("politica_economia", "https://www.youtube.com/@brunoperini/shorts"),
+    ("politica_economia", "https://www.youtube.com/@doutorfran/shorts"),
+    ("politica_economia", "https://www.youtube.com/@EconomistaSincero/shorts"),
+    ("politica_economia", "https://www.youtube.com/@AndreRoncaglia/shorts"),
     ("politica_economia", "https://www.youtube.com/@bbcnewsbrasil/shorts"),
     ("politica_economia", "https://www.youtube.com/@uol/shorts"),
     ("politica_economia", "https://www.youtube.com/@BandJornalismo/shorts"),
-    ("politica_economia", "https://www.youtube.com/@CNNbrasil/shorts"),
-    # Cortes de podcast, entrevistas e conversa de mesa
+    # Core Pillar 3: History, philosophy, and narrative cultural essays (>=60s storytelling)
+    ("educativo_historia", "https://www.youtube.com/@BuenasIdeias/shorts"),
+    ("educativo_historia", "https://www.youtube.com/@nostalgia/shorts"),
+    ("educativo_historia", "https://www.youtube.com/@EpifaniaExperiencia/shorts"),
+    ("educativo_historia", "https://www.youtube.com/@Nerdologia/shorts"),
+    ("educativo_historia", "https://www.youtube.com/@VogalizandoaHistoria/shorts"),
+    ("educativo_historia", "https://www.youtube.com/@QuadrinhosnaSarjeta/shorts"),
+    ("educativo_historia", "https://www.youtube.com/@LudoViajante/shorts"),
+    # Core Pillar 4: Podcast interviews, debates, and talking-head humor cuts
+    ("podcast_entrevista", "https://www.youtube.com/@CortesdoInteligencia/shorts"),
+    ("podcast_entrevista", "https://www.youtube.com/@ossocios/shorts"),
     ("podcast_entrevista", "https://www.youtube.com/@Podpah/shorts"),
     ("podcast_entrevista", "https://www.youtube.com/@CortesPodpahOFICIAL/shorts"),
     ("podcast_entrevista", "https://www.youtube.com/@FlowPodcast/shorts"),
@@ -62,15 +79,10 @@ CHANNEL_SHORTS_SOURCES: list[tuple[str, str]] = [
     ("podcast_entrevista", "https://www.youtube.com/@AchismosTV/shorts"),
     ("podcast_humor", "https://www.youtube.com/@broxadasinistra/shorts"),
     ("podcast_humor", "https://www.youtube.com/@CortesdoCasimitoOFICIAL/shorts"),
-    # Educação, ciência, história e ensaio falado
+    # Adjacent Pillar (<40% cap): Spoken science & analytical explainers (no DIY crafts)
     ("educativo_ciencia", "https://www.youtube.com/@CienciaTodoDia/shorts"),
     ("educativo_ciencia", "https://www.youtube.com/@AtilaIamarino/shorts"),
     ("educativo_ciencia", "https://www.youtube.com/@PontoEmComum/shorts"),
-    ("educativo_ciencia", "https://www.youtube.com/@ManualdoMundo/shorts"),
-    ("educativo_historia", "https://www.youtube.com/@Nerdologia/shorts"),
-    ("educativo_historia", "https://www.youtube.com/@VogalizandoaHistoria/shorts"),
-    ("educativo_historia", "https://www.youtube.com/@QuadrinhosnaSarjeta/shorts"),
-    ("educativo_historia", "https://www.youtube.com/@LudoViajante/shorts"),
 ]
 
 SHORT_SEARCH_QUERIES: list[tuple[str, str]] = [
@@ -86,10 +98,17 @@ OFF_FORMAT_TITLE_MARKERS = (
     "ao vivo agora",
     "live hoje",
     "live por aqui",
+    "pré-venda",
+    "pre-venda",
+    "#funkopop",
+    "#boneco",
+    "squishy",
     "miraculous",
     "pinkfong",
     "galinha pintadinha",
     "mundo gloob",
+    "pede #justiça",
+    "pede #justica",
 )
 
 OFF_FORMAT_CHANNELS = {
@@ -307,6 +326,8 @@ def main() -> None:
                         help="Limite máximo de novos vídeos adicionados nesta execução (0 = sem limite além de --target).")
     parser.add_argument("--sleep-subs", type=float, default=2.2,
                         help="Pausa (s) entre pedidos de legenda para evitar HTTP 429.")
+    parser.add_argument("--niches", type=str, default="",
+                        help="Optional comma-separated niche_tag filter for targeted collection passes.")
     args = parser.parse_args()
 
     assert_storage_ok()
@@ -383,8 +404,11 @@ def main() -> None:
         save_records(records)
 
     # Fase 1: descoberta rápida via --flat-playlist
+    allowed_niches = {n.strip() for n in args.niches.split(",") if n.strip()}
     candidates: list[dict] = []
     for niche_tag, url in CHANNEL_SHORTS_SOURCES:
+        if allowed_niches and niche_tag not in allowed_niches:
+            continue
         flat_items = run_ytdlp_flat(url, playlist_end=args.per_source)
         for it in flat_items:
             vid = it.get("id")

@@ -36,21 +36,52 @@ OUT_PATH = PROJECT_ROOT / "data" / "viral_en_public.jsonl"
 TZ_RECIFE = timezone(timedelta(hours=-3))
 
 EN_CHANNEL_SHORTS_SOURCES: list[tuple[str, str]] = [
-    # Politics / Economics / Debate (English short-form commentary reference)
-    ("en_econ_politics", "https://www.youtube.com/@garyseconomics/shorts"),
+    # Core Pillar 1: Political commentary, debate, and policy critique (English)
+    ("en_politics_debate", "https://www.youtube.com/@LastWeekTonight/shorts"),
+    ("en_politics_debate", "https://www.youtube.com/@TheDailyShow/shorts"),
+    ("en_politics_debate", "https://www.youtube.com/@HasanAbi/shorts"),
+    ("en_politics_debate", "https://www.youtube.com/@SecularTalk/shorts"),
     ("en_politics_debate", "https://www.youtube.com/@zeteo/shorts"),
     ("en_politics_debate", "https://www.youtube.com/@NovaraMedia/shorts"),
-    ("en_econ_politics", "https://www.youtube.com/@SecondThought/shorts"),
-    ("en_politics_debate", "https://www.youtube.com/@SenatorSanders/shorts"),
-    ("en_econ_politics", "https://www.youtube.com/@MorePerfectUnion/shorts"),
     ("en_politics_debate", "https://www.youtube.com/@BreakingPoints/shorts"),
-    # Education / Explainers / Essay (high-retention hooks)
+    # Core Pillar 2: Economics, inequality, labor, and market explainers
+    ("en_econ_politics", "https://www.youtube.com/@GoodWorkMB/shorts"),
+    ("en_econ_politics", "https://www.youtube.com/@garyseconomics/shorts"),
+    ("en_econ_politics", "https://www.youtube.com/@RBReich/shorts"),
+    ("en_econ_politics", "https://www.youtube.com/@MorePerfectUnion/shorts"),
+    ("en_econ_politics", "https://www.youtube.com/@EconomicsExplained/shorts"),
+    ("en_econ_politics", "https://www.youtube.com/@HowMoneyWorks/shorts"),
+    ("en_econ_politics", "https://www.youtube.com/@TheEconomist/shorts"),
+    ("en_econ_politics", "https://www.youtube.com/@SecondThought/shorts"),
+    # Core Pillar 3: History and geopolitics storytelling (>=60s explainers)
+    ("en_history_geo", "https://www.youtube.com/@RealLifeLore/shorts"),
+    ("en_history_geo", "https://www.youtube.com/@Knowledgia/shorts"),
+    # Core Pillar 4: Long-form podcast interview cuts
+    ("en_podcast_cuts", "https://www.youtube.com/@TheDiaryOfACEO/shorts"),
+    ("en_podcast_cuts", "https://www.youtube.com/@lexfridman/shorts"),
+    # Adjacent Pillar (<40% cap): High-retention analytical explainers
     ("en_edu_explainer", "https://www.youtube.com/@veritasium/shorts"),
     ("en_edu_explainer", "https://www.youtube.com/@johnnyharris/shorts"),
     ("en_edu_explainer", "https://www.youtube.com/@Vox/shorts"),
     ("en_edu_explainer", "https://www.youtube.com/@kurzgesagt/shorts"),
     ("en_edu_explainer", "https://www.youtube.com/@CleoAbram/shorts"),
 ]
+
+EN_OFF_FORMAT_TITLE_MARKERS = (
+    "live now",
+    "livestream",
+    "going live",
+    "giveaway",
+    "merch drop",
+    "unboxing",
+    "dog's food",
+    "dog’s food",
+)
+
+
+def is_en_off_format(title: str) -> bool:
+    tl = (title or "").lower()
+    return any(m in tl for m in EN_OFF_FORMAT_TITLE_MARKERS)
 
 EN_FILLER_STARTS = {"so", "well", "um", "uh", "okay", "ok", "look", "basically", "actually", "hey", "guys", "alright"}
 EN_CONTRAST_MARKERS = [" vs ", " versus ", " but ", " or ", " not ", " never ", " instead ", " while ", " yet "]
@@ -223,6 +254,8 @@ def main() -> None:
     parser.add_argument("--backfill-limit", type=int, default=0)
     parser.add_argument("--max-new", type=int, default=0)
     parser.add_argument("--sleep-subs", type=float, default=2.2)
+    parser.add_argument("--niches", type=str, default="",
+                        help="Optional comma-separated niche_tag filter for targeted collection passes.")
     args = parser.parse_args()
 
     assert_storage_ok()
@@ -282,11 +315,16 @@ def main() -> None:
                 time.sleep(args.sleep_subs)
         save_records(records)
 
+    allowed_niches = {n.strip() for n in args.niches.split(",") if n.strip()}
     candidates: list[dict] = []
     for niche_tag, url in EN_CHANNEL_SHORTS_SOURCES:
+        if allowed_niches and niche_tag not in allowed_niches:
+            continue
         for it in run_ytdlp_flat(url, playlist_end=args.per_source):
             vid = it.get("id")
             if not vid or vid in seen_ids or len(vid) != 11:
+                continue
+            if is_en_off_format(it.get("title") or ""):
                 continue
             vc = it.get("view_count")
             dur = it.get("duration")
