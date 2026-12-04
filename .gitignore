@@ -36,11 +36,13 @@ venv/
 .env
 data/*.jsonl
 models/history/
+models/phase3_qlora_adapter/
 models/unseen_eval.json
 models/phase2_benchmark.json
 REPORTS/auto_improve_log.jsonl
 REPORTS/weekly_harvest_log.jsonl
 REPORTS/prediction_tracking.json
+REPORTS/prediction_calibration_summary.json
 
 # Editor / OS
 .DS_Store

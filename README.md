@@ -29,8 +29,8 @@ Built in **pure Python + NumPy** (`< 4 MB` total repository footprint, `5.7 KB` 
 | :--- | :--- | :--- |
 | **Phase 1 — Tabular Pairwise Ranker & Pre-Screener** | Unified pre-publication stylometry (33 features), leak-free pairwise L2 ranker, OOF calibration (`0–100` score + Tiers A/B/C), long-transcript CPU scanner, anti-clickbait guardrails, and Champion-vs-Challenger auto-improvement loop | **Complete** (`models/ranker_v1.json`) |
 | **Phase 2 — Local LLM Hook Studio & Narrative Triage** | Local quantized 3B LLM (`qwen2.5:3b` via Ollama) paired with Phase 1 Reward Model for Best-of-N title/hook drafting, hard anti-reward-hacking factual gates, Stage-1.5 narrative & comment-spark triage (`<60s` and `>=60s`), and EN-export evaluation | **Complete** (`scripts/hook_studio.py`) |
-| **Milestone 1 & Wave 2 — Multi-Platform Scale, Ranker v2.1 & Weekly Harvest** | Expanded curated corpus to **1,811 clips across 108 channels** (`60.0%` `>=60s`, `449` transcribed via zero-retention ephemeral `/tmp` `faster-whisper`), upgraded **Ranker v2.1** (`56.84%` 5-Fold CV, `60.0%` temporal `>=60s`, **`30.8x`** Tier A/B vs. Tier C view lift), and deployed zero-token weekly automated harvesting (`scripts/weekly_harvest.py`) | **Complete** (`models/ranker_v2.json`) |
-| **Phase 3 — Local 4-bit QLoRA Views & Comment-Spark Judge** | Domain-adapted LoRA pairwise judge trained on `1,000+` transcribed multi-platform clips, validated head-to-head against Ranker v1 & v2 on blind hold-out splits | Next (Wave 2 ASR & scaling) |
+| **Milestone 1 & Wave 2 — Multi-Platform Scale, Ranker v2.2 & Weekly Harvest** | Expanded curated corpus to **1,811 clips across 108 channels** (`60.0%` `>=60s`, **`1,734` = `95.7%` transcribed** via zero-retention GPU ephemeral `/tmp` `faster-whisper`), upgraded **Ranker v2.2** (**`57.36%`** 5-Fold CV, **`62.72%`** `>=60s` CV, `60.0%` temporal `>=60s`, `30.8x` Tier A/B vs. Tier C view lift), and built automated weekly harvest + `1d`/`1w` prediction calibration | **Complete** (`models/ranker_v2.json`) |
+| **Phase 3 — Local 4-bit QLoRA vs. Zero-Shot Symmetric Logit Judge** | Trained 4-bit NF4 QLoRA on `Qwen2.5-3B-Instruct` (`1,800` leak-free pairs, `3.96 GB` peak VRAM) and benchmarked head-to-head against Zero-Shot Symmetric Logit `Qwen2.5-3B` and Ranker v2.2 on blind hold-out. **Gate discipline:** rejected overfit QLoRA v1 (`train 81.8%` vs `val 50.7%`); shipped **Zero-Shot Symmetric Logit Judge (`51.14%` blind / `60.0%` `>=60s` / `68.2%` unseen `<60s`)** + `1d`/`1w` calibration tracker for v2 | **Complete (v1 Evaluated)** (`scripts/judge_v3.py`) |
 
 ---
 
@@ -68,12 +68,17 @@ clip-ml-lab/
 │   ├── hook_studio.py                 # Phase 2 local Ollama Best-of-N hook studio, triage & EN-export advisor
 │   ├── benchmark_phase2.py            # Reproducible local Phase 2 latency & factual-anchoring benchmark
 │   ├── auto_improve.py                # Champion-vs-Challenger continuous retraining & tracking loop
-│   └── weekly_harvest.py              # Zero-token weekly multi-platform harvest, ASR & channel behavior tracker
+│   ├── weekly_harvest.py              # Weekly multi-platform harvest, ephemeral ASR & behavior tracker
+│   ├── prediction_tracker.py          # 1-day (24h) & 1-week (168h) predicted-vs-actual calibration logger
+│   ├── build_phase3_dataset.py        # Leak-free source-disjoint & channel-disjoint pairwise builder
+│   ├── train_phase3_qlora.py          # Local 4-bit NF4 QLoRA trainer & symmetric logit evaluator
+│   └── judge_v3.py                    # Single-forward-pass symmetric logit judge + 1d/1w logging CLI
 ├── models/
 │   ├── ranker_v1.json                 # Phase 1 calibrated model artifact (5.7 KB)
 │   ├── ranker_v1_eval.json            # Phase 1 GroupKFold and temporal hold-out benchmark metrics
-│   ├── ranker_v2.json                 # Milestone 1 comment-spark Ranker v2 artifact (zero duration penalty)
-│   ├── ranker_v2_eval.json            # Full Ranker v2 vs. v1 & duration-only benchmark metrics
+│   ├── ranker_v2.json                 # Ranker v2.2 comment-spark + 2,368-pair transfer artifact
+│   ├── ranker_v2_eval.json            # Full Ranker v2.2 vs. v1 & duration-only benchmark metrics
+│   ├── phase3_qlora_eval.json         # Phase 3 QLoRA v1 vs. Zero-Shot Symmetric LLM blind benchmark
 │   └── unseen_eval.json               # Blind external-creator evaluation results
 └── REPORTS/
     ├── 01-kickoff-dataset.md          # Initial dataset audit and exploratory stylometry findings
@@ -81,7 +86,8 @@ clip-ml-lab/
     ├── 03-data-curation-v2.md         # Multi-platform corpus QA, relevance audit & channel expansion
     ├── 04-phase2-local-llm-eval.md    # Phase 2 local 3B LLM Best-of-N, triage & comment-spark analysis
     ├── 05-milestone1-ranker-v2.md     # Milestone 1 705-clip corpus scale, ephemeral ASR & Ranker v2 benchmark
-    └── 06-wave2-1800-corpus-and-weekly-pipeline.md  # Wave 2 1,811-clip scale, Ranker v2.1 & weekly harvest pipeline
+    ├── 06-wave2-1800-corpus-and-weekly-pipeline.md  # Wave 2 1,811-clip scale, Ranker v2.1 & weekly harvest pipeline
+    └── 07-phase3-qlora-vs-zeroshot-benchmark.md     # Phase 3 1,734-clip ASR, Ranker v2.2 & QLoRA vs Zero-Shot eval
 ```
 
 ---

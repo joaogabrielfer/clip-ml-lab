@@ -1,0 +1,291 @@
+{
+  "model_version": "phase3_qlora_v1",
+  "base_model": "Qwen/Qwen2.5-3B-Instruct",
+  "lora_config": {
+    "r": 16,
+    "alpha": 32,
+    "epochs": 2,
+    "lr": 0.00015
+  },
+  "dataset": {
+    "train_pairs_used": 1800,
+    "val_external_pairs": 150,
+    "blind_own_test_pairs": 88
+  },
+  "zeroshot_base_llm": {
+    "val_external": {
+      "overall": {
+        "n_pairs": 150,
+        "pairwise_acc": 0.52,
+        "brier": 0.2766
+      },
+      "lt_60s": {
+        "n_pairs": 22,
+        "pairwise_acc": 0.6818,
+        "brier": 0.221
+      },
+      "ge_60s": {
+        "n_pairs": 128,
+        "pairwise_acc": 0.4922,
+        "brier": 0.2861
+      }
+    },
+    "blind_own_test": {
+      "overall": {
+        "n_pairs": 88,
+        "pairwise_acc": 0.5114,
+        "brier": 0.3125
+      },
+      "lt_60s": {
+        "n_pairs": 68,
+        "pairwise_acc": 0.4853,
+        "brier": 0.3163
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.6,
+        "brier": 0.2995
+      }
+    }
+  },
+  "best_qlora_epoch": {
+    "epoch": 1,
+    "train_loss": 0.7643,
+    "train_acc": 0.5628,
+    "val_external": {
+      "overall": {
+        "n_pairs": 150,
+        "pairwise_acc": 0.5067,
+        "brier": 0.2655
+      },
+      "lt_60s": {
+        "n_pairs": 22,
+        "pairwise_acc": 0.5455,
+        "brier": 0.2568
+      },
+      "ge_60s": {
+        "n_pairs": 128,
+        "pairwise_acc": 0.5,
+        "brier": 0.267
+      }
+    },
+    "blind_own_test": {
+      "overall": {
+        "n_pairs": 88,
+        "pairwise_acc": 0.4659,
+        "brier": 0.3004
+      },
+      "lt_60s": {
+        "n_pairs": 68,
+        "pairwise_acc": 0.4853,
+        "brier": 0.3068
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.4,
+        "brier": 0.2785
+      }
+    },
+    "elapsed_sec": 3882.8
+  },
+  "training_history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.7643,
+      "train_acc": 0.5628,
+      "val_external": {
+        "overall": {
+          "n_pairs": 150,
+          "pairwise_acc": 0.5067,
+          "brier": 0.2655
+        },
+        "lt_60s": {
+          "n_pairs": 22,
+          "pairwise_acc": 0.5455,
+          "brier": 0.2568
+        },
+        "ge_60s": {
+          "n_pairs": 128,
+          "pairwise_acc": 0.5,
+          "brier": 0.267
+        }
+      },
+      "blind_own_test": {
+        "overall": {
+          "n_pairs": 88,
+          "pairwise_acc": 0.4659,
+          "brier": 0.3004
+        },
+        "lt_60s": {
+          "n_pairs": 68,
+          "pairwise_acc": 0.4853,
+          "brier": 0.3068
+        },
+        "ge_60s": {
+          "n_pairs": 20,
+          "pairwise_acc": 0.4,
+          "brier": 0.2785
+        }
+      },
+      "elapsed_sec": 3882.8
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.3924,
+      "train_acc": 0.8178,
+      "val_external": {
+        "overall": {
+          "n_pairs": 150,
+          "pairwise_acc": 0.5067,
+          "brier": 0.3148
+        },
+        "lt_60s": {
+          "n_pairs": 22,
+          "pairwise_acc": 0.5,
+          "brier": 0.3113
+        },
+        "ge_60s": {
+          "n_pairs": 128,
+          "pairwise_acc": 0.5078,
+          "brier": 0.3154
+        }
+      },
+      "blind_own_test": {
+        "overall": {
+          "n_pairs": 88,
+          "pairwise_acc": 0.4886,
+          "brier": 0.3022
+        },
+        "lt_60s": {
+          "n_pairs": 68,
+          "pairwise_acc": 0.5,
+          "brier": 0.3119
+        },
+        "ge_60s": {
+          "n_pairs": 20,
+          "pairwise_acc": 0.45,
+          "brier": 0.269
+        }
+      },
+      "elapsed_sec": 7737.7
+    }
+  ],
+  "peak_vram_mb": 3958.7,
+  "total_train_sec": 7739.4,
+  "baselines_on_same_own_holdout": {
+    "ranker_v2_temporal_holdout": {
+      "n_clips": 41,
+      "n_lt60": 29,
+      "n_ge60": 12,
+      "overall": {
+        "n_pairs": 87,
+        "pairwise_acc": 0.4713,
+        "ci95": [
+          0.3678,
+          0.5747
+        ],
+        "brier": 0.2506
+      },
+      "lt_60s": {
+        "n_pairs": 67,
+        "pairwise_acc": 0.4328,
+        "ci95": [
+          0.328,
+          0.5672
+        ],
+        "brier": 0.2516,
+        "spearman": -0.1079,
+        "ndcg_5": 0.4185,
+        "ndcg_10": 0.5229
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.6,
+        "ci95": [
+          0.4,
+          0.8
+        ],
+        "brier": 0.2472,
+        "spearman": 0.063,
+        "ndcg_5": 0.6292,
+        "ndcg_10": 0.7985
+      }
+    },
+    "ranker_v1_temporal_holdout": {
+      "n_clips": 41,
+      "n_lt60": 29,
+      "n_ge60": 12,
+      "overall": {
+        "n_pairs": 87,
+        "pairwise_acc": 0.4713,
+        "ci95": [
+          0.3678,
+          0.5635
+        ],
+        "brier": 0.2508
+      },
+      "lt_60s": {
+        "n_pairs": 67,
+        "pairwise_acc": 0.4478,
+        "ci95": [
+          0.3284,
+          0.5821
+        ],
+        "brier": 0.2513,
+        "spearman": -0.0764,
+        "ndcg_5": 0.4404,
+        "ndcg_10": 0.5373
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.55,
+        "ci95": [
+          0.3488,
+          0.8
+        ],
+        "brier": 0.2492,
+        "spearman": -0.0806,
+        "ndcg_5": 0.5363,
+        "ndcg_10": 0.7183
+      }
+    },
+    "duration_only_temporal_holdout": {
+      "n_clips": 41,
+      "n_lt60": 29,
+      "n_ge60": 12,
+      "overall": {
+        "n_pairs": 87,
+        "pairwise_acc": 0.4713,
+        "ci95": [
+          0.3678,
+          0.5747
+        ],
+        "brier": 0.4769
+      },
+      "lt_60s": {
+        "n_pairs": 67,
+        "pairwise_acc": 0.4776,
+        "ci95": [
+          0.3582,
+          0.597
+        ],
+        "brier": 0.455,
+        "spearman": 0.0542,
+        "ndcg_5": 0.4498,
+        "ndcg_10": 0.5788
+      },
+      "ge_60s": {
+        "n_pairs": 20,
+        "pairwise_acc": 0.45,
+        "ci95": [
+          0.25,
+          0.65
+        ],
+        "brier": 0.5504,
+        "spearman": -0.021,
+        "ndcg_5": 0.5837,
+        "ndcg_10": 0.6827
+      }
+    }
+  }
+}

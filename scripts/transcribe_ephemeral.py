@@ -4,18 +4,21 @@
 Storage & safety policy (strictly enforced):
 - Runs storage_guard.assert_storage_ok() before starting.
 - Downloads ONLY tiny low-bitrate audio (`-f worstaudio`, ~250-500 KB per 60s clip) into `/tmp/clip-ml-tmp/<run_id>/` (RAM).
-- Transcribes locally with faster-whisper (zero cloud API spend, zero YouTube timedtext 429).
-- Deletes the temporary audio file IMMEDIATELY inside a `finally:` block after each clip, then runs
-  `cleanup_media.py` audit guaranteeing 0 residual media files on disk or /tmp.
+- Decodes to 16 kHz mono float32 PCM in RAM via ffmpeg and deletes the temporary audio file IMMEDIATELY inside a `finally:` block.
+- Prefetches audio concurrently across worker threads while the GPU/CPU Whisper model transcribes continuously.
+- Runs `cleanup_media.py` audit at exit guaranteeing 0 residual media files on disk or /tmp.
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import glob
 import json
 import subprocess
+import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -24,8 +27,33 @@ from storage_guard import PROJECT_ROOT, assert_storage_ok, managed_tmp_dir, purg
 from stylometry import extract_stylometry
 
 
+def preload_venv_cuda_libs() -> bool:
+    """Preloads pip-installed NVIDIA cuBLAS/cuDNN shared libraries from the active venv if present."""
+    site_dirs = [Path(p) for p in sys.path if "site-packages" in p]
+    loaded_cublas = False
+    for sd in site_dirs:
+        nvidia_dir = sd / "nvidia"
+        if not nvidia_dir.exists():
+            continue
+        for pattern in ("cublas/lib/libcublas*.so.12", "cudnn/lib/libcudnn*.so.9", "cuda_runtime/lib/libcudart.so.12"):
+            for lib in sorted(nvidia_dir.glob(pattern)):
+                try:
+                    ctypes.CDLL(str(lib), mode=ctypes.RTLD_GLOBAL)
+                    if "libcublas.so.12" in lib.name:
+                        loaded_cublas = True
+                except OSError:
+                    continue
+    if not loaded_cublas:
+        try:
+            ctypes.CDLL("libcublas.so.12", mode=ctypes.RTLD_GLOBAL)
+            loaded_cublas = True
+        except OSError:
+            pass
+    return loaded_cublas
+
+
 def decode_audio_ffmpeg(audio_path: Path, sample_rate: int = 16000) -> np.ndarray:
-    """Decodes any audio/video container to 16 kHz mono float32 PCM in RAM via ffmpeg (avoids PyAV compat issues)."""
+    """Decodes any audio/video container to 16 kHz mono float32 PCM in RAM via ffmpeg."""
     cmd = [
         "ffmpeg",
         "-nostdin",
@@ -64,8 +92,24 @@ def download_tiny_audio(url: str, vid: str, work_dir: Path) -> Path | None:
     return Path(files[0]) if files else None
 
 
-def transcribe_audio_file(audio_path: Path, whisper_model, lang: str | None) -> dict:
-    audio_pcm = decode_audio_ffmpeg(audio_path, sample_rate=16000)
+def fetch_pcm_ephemeral(url: str, vid: str, work_dir: Path) -> np.ndarray:
+    """Downloads tiny audio into /tmp, decodes to PCM in RAM, and destroys the temp file immediately."""
+    try:
+        audio_path = download_tiny_audio(url, vid, work_dir)
+        if not audio_path or not audio_path.exists():
+            return np.zeros(0, dtype=np.float32)
+        return decode_audio_ffmpeg(audio_path, sample_rate=16000)
+    except Exception:
+        return np.zeros(0, dtype=np.float32)
+    finally:
+        for f in glob.glob(str(work_dir / f"{vid}.*")):
+            try:
+                Path(f).unlink()
+            except OSError:
+                pass
+
+
+def transcribe_pcm(audio_pcm: np.ndarray, whisper_model, lang: str | None) -> dict:
     if audio_pcm.size < 1600:
         return {"transcript": "", "first_3s_text": "", "first_5s_text": "", "srt_cues_count": 0, "first_cue_start_sec": None, "speech_duration_sec": 0.0}
     segments, info = whisper_model.transcribe(
@@ -100,56 +144,84 @@ def transcribe_audio_file(audio_path: Path, whisper_model, lang: str | None) -> 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Ephemeral /tmp audio-only faster-whisper backfill (zero media retained).")
     parser.add_argument("jsonl", type=Path, help="Target JSONL (e.g., data/viral_public.jsonl or data/viral_tiktok_public.jsonl).")
-    parser.add_argument("--limit", type=int, default=25, help="Max clips to transcribe in this run.")
+    parser.add_argument("--limit", type=int, default=25, help="Max clips to transcribe in this run (0 = all pending).")
     parser.add_argument("--model-size", type=str, default="small", help="faster-whisper model size (tiny, base, small).")
     parser.add_argument("--device", type=str, default="auto", choices=["auto", "cuda", "cpu"])
-    parser.add_argument("--compute-type", type=str, default="int8")
+    parser.add_argument("--compute-type", type=str, default="auto", help="auto (float16 on cuda, int8 on cpu), float16, int8_float16, int8.")
     parser.add_argument("--lang", type=str, default="", help="Force language ('pt' or 'en'); default uses record language.")
+    parser.add_argument("--prefetch", type=int, default=4, help="Concurrent audio download/decode prefetch workers.")
+    parser.add_argument("--checkpoint-every", type=int, default=15, help="Write JSONL checkpoint every N transcribed clips.")
     args = parser.parse_args()
 
     assert_storage_ok()
+    preload_venv_cuda_libs()
     from faster_whisper import WhisperModel
 
     device = args.device
     if device == "auto":
         device = "cpu"
         try:
-            import ctypes
             import ctranslate2
-            if ctranslate2.get_cuda_device_count() > 0:
-                ctypes.CDLL("libcublas.so.12")
+            if ctranslate2.get_cuda_device_count() > 0 and preload_venv_cuda_libs():
                 device = "cuda"
         except Exception:
             device = "cpu"
 
-    whisper_model = WhisperModel(args.model_size, device=device, compute_type=args.compute_type, cpu_threads=6)
+    compute_type = args.compute_type
+    if compute_type == "auto":
+        compute_type = "float16" if device == "cuda" else "int8"
+
+    try:
+        whisper_model = WhisperModel(args.model_size, device=device, compute_type=compute_type, cpu_threads=6)
+    except Exception:
+        device = "cpu"
+        compute_type = "int8"
+        whisper_model = WhisperModel(args.model_size, device=device, compute_type=compute_type, cpu_threads=6)
+
     records = [json.loads(l) for l in args.jsonl.read_text(encoding="utf-8").splitlines() if l.strip()]
+    pending = [
+        r for r in records
+        if not ((r.get("text") or {}).get("transcript") or "").strip()
+        and r.get("url")
+    ]
+    if args.limit > 0:
+        pending = pending[: args.limit]
 
     done = 0
     failed = 0
     t_start = time.perf_counter()
 
     with managed_tmp_dir("ephemeral-asr") as work_dir:
-        for rec in records:
-            if done >= args.limit:
-                break
-            if (rec.get("stylometry") or {}).get("has_transcript"):
-                continue
-            url = rec.get("url")
-            vid = rec.get("video_id") or rec["clip_id"]
-            if not url:
-                continue
-            lang = args.lang or (rec.get("text") or {}).get("language") or "pt"
-            lang = lang[:2].lower() if lang else "pt"
+        workers = max(1, min(args.prefetch, 6))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            # Rolling bounded window so at most (workers * 2) PCM arrays sit in RAM
+            in_flight: list[tuple[dict, object]] = []
+            idx = 0
+            window = workers * 2
 
-            audio_path = None
-            try:
-                audio_path = download_tiny_audio(url, vid, work_dir)
-                if not audio_path or not audio_path.exists():
+            while idx < len(pending) or in_flight:
+                while idx < len(pending) and len(in_flight) < window:
+                    rec = pending[idx]
+                    idx += 1
+                    vid = str(rec.get("video_id") or rec["clip_id"]).replace("/", "_")
+                    fut = pool.submit(fetch_pcm_ephemeral, rec["url"], vid, work_dir)
+                    in_flight.append((rec, fut))
+
+                rec, fut = in_flight.pop(0)
+                audio_pcm = fut.result()
+                if audio_pcm.size < 1600:
                     failed += 1
                     continue
-                parsed = transcribe_audio_file(audio_path, whisper_model, lang)
-                if len(parsed["transcript"].split()) >= 12:
+
+                lang = args.lang or (rec.get("text") or {}).get("language") or "pt"
+                lang = lang[:2].lower() if lang else "pt"
+                try:
+                    parsed = transcribe_pcm(audio_pcm, whisper_model, lang)
+                except Exception:
+                    failed += 1
+                    continue
+
+                if len(parsed["transcript"].split()) >= 10:
                     rec["text"].update({
                         "transcript": parsed["transcript"],
                         "transcript_source": f"ephemeral_whisper_{args.model_size}",
@@ -170,21 +242,19 @@ def main() -> None:
                         speech_duration_sec=parsed["speech_duration_sec"],
                     )
                     done += 1
-                    if done % 5 == 0:
+                    if done % args.checkpoint_every == 0:
                         args.jsonl.write_text(
                             "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
                             encoding="utf-8",
                         )
-                        print(f"[asr] {done}/{args.limit} transcribed (device={device}, elapsed={time.perf_counter()-t_start:.1f}s)", flush=True)
+                        rate = done / max(time.perf_counter() - t_start, 0.1)
+                        print(
+                            f"[asr] {done}/{len(pending)} done (failed={failed}, device={device}/{compute_type}, "
+                            f"{rate:.2f} clips/s, elapsed={time.perf_counter()-t_start:.1f}s)",
+                            flush=True,
+                        )
                 else:
                     failed += 1
-            finally:
-                # Immediately destroy temporary audio file
-                for f in glob.glob(str(work_dir / f"{vid}.*")):
-                    try:
-                        Path(f).unlink()
-                    except OSError:
-                        pass
 
     args.jsonl.write_text(
         "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
@@ -194,10 +264,11 @@ def main() -> None:
     print(json.dumps({
         "jsonl": str(args.jsonl),
         "device": device,
+        "compute_type": compute_type,
         "model_size": args.model_size,
         "transcribed_now": done,
         "failed": failed,
-        "total_with_transcript": sum(1 for r in records if (r.get("stylometry") or {}).get("has_transcript")),
+        "total_with_transcript": sum(1 for r in records if ((r.get("text") or {}).get("transcript") or "").strip()),
         "total_records": len(records),
         "elapsed_sec": round(time.perf_counter() - t_start, 2),
         "cleanup_audit": cleanup_audit,
