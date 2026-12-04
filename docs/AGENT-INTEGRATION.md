@@ -129,22 +129,22 @@ python3 scripts/prediction_tracker.py --log \
   --duration 68.0
 ```
 
-*(Best practice: log BOTH `ranker_v2.2` and `phase3_zeroshot_logit_qwen25_3b` for the same `clip_id` — `prediction_tracker.py` keys by `(clip_id, model_version)`, enabling clean head-to-head prospective grading on real future posts!)*
+*(Best practice: log BOTH `v2.0_fused_qwen3_4b_probe` and `ranker_v2.2` for the same `clip_id` — `prediction_tracker.py` keys by `(clip_id, model_version)`, enabling clean head-to-head prospective grading on real future posts!)*
 
 ---
 
-## 3. Automated Weekly Maintenance & `1d`/`1w` Grading Cycle
+## 4. Automated Twice-Weekly Maintenance & `1d`/`1w` Grading Cycle
 
-Once per week (already scheduled via T3 Code agent task, or runnable manually anytime):
+Runs **2×/week** (every 3.5 days via scheduled agent task, or runnable manually anytime):
 
 ```bash
 # 1. Pre-flight disk/RAM check (abort if / < 5 GB or /tmp < 1 GB)
 python3 scripts/storage_guard.py
 
-# 2. Weekly own-channel behavior snapshot + external harvest + ephemeral ASR
+# 2. Twice-weekly own-channel behavior snapshot + external harvest + GPU ephemeral ASR & acoustics
 python3 scripts/weekly_harvest.py \
-  --yt-pt-max-new 60 --yt-en-max-new 35 --tiktok-max-per-channel 22 \
-  --asr-limit-pt 35 --asr-limit-tt 35 --asr-limit-en 20
+  --yt-pt-max-new 80 --yt-en-max-new 45 --tiktok-max-per-channel 28 \
+  --asr-limit-pt 70 --asr-limit-tt 70 --asr-limit-en 40
 
 # 3. Grade all logged pre-publication predictions at 1-day (>=24h) and 1-week (>=168h)
 python3 scripts/prediction_tracker.py --grade
@@ -157,15 +157,16 @@ python3 scripts/cleanup_media.py
 | File | What It Tracks |
 | :--- | :--- |
 | `data/own_channel.jsonl` | Full primary channel archive + historical TikTok views, likes, comments, shares (`metrics_history`) |
-| `data/own_channel_weekly_snapshots.jsonl` | Longitudinal weekly cohort stats (median/mean views, comments, `>=1K` hit rate split by `<60s` vs. `>=60s`) |
+| `data/own_channel_weekly_snapshots.jsonl` | Longitudinal cohort stats (median/mean views, comments, `>=1K` hit rate split by `<60s` vs. `>=60s`) |
 | `data/prediction_calibration_log.jsonl` | Every logged pre-publication prediction paired with locked **`1d` (`>=24h`)** and **`1w` (`>=168h`)** actual outcomes + `growth_1d_to_1w` + `error_pct` |
 | `REPORTS/prediction_calibration_summary.json` | Live `1d` & `1w` Spearman rank correlation, MAE, Tier A/B/C actual hit rates, and **`top_surprises_for_retraining`** (`\|error_pct\| >= 30`) |
-| `data/viral_public.jsonl`, `data/viral_tiktok_public.jsonl`, `data/viral_en_public.jsonl` | Multi-platform external benchmark corpus (`1,811+` clips across `108+` channels, `95.7%` transcribed) |
-| `REPORTS/weekly_harvest_log.jsonl` | Audit log of every weekly harvest run (net new clips, ASR count, disk space, cleanup audit) |
+| `data/viral_public.jsonl`, `data/viral_tiktok_public.jsonl`, `data/viral_en_public.jsonl` | Multi-platform external benchmark corpus (`1,811+` clips across `108+` channels, `95.7%` transcribed, plus zero-retention `acoustics` on all new harvests) |
+| `data/qwen3_4b_embeddings.npz` | Local cache of frozen 2,560-dim `Qwen3-4B-Instruct-2507` hidden embeddings (reused across retraining runs in seconds) |
+| `REPORTS/weekly_harvest_log.jsonl` | Audit log of every harvest run (net new clips, ASR count, disk space, cleanup audit) |
 
 ---
 
-## 4. Reference Reports Index (`REPORTS/`)
+## 5. Reference Reports Index (`REPORTS/`)
 
 Any agent auditing history, baselines, or rejected experiments should read:
 
@@ -176,24 +177,28 @@ Any agent auditing history, baselines, or rejected experiments should read:
 * [REPORTS/05-milestone1-ranker-v2.md](../REPORTS/05-milestone1-ranker-v2.md) — Comment-spark stylometry (`opinion_stance_hits`, `binary_debate_marker`, `comment_spark_proxy`), ephemeral Whisper ASR & Ranker v2 benchmark.
 * [REPORTS/06-wave2-1800-corpus-and-weekly-pipeline.md](../REPORTS/06-wave2-1800-corpus-and-weekly-pipeline.md) — Wave 2 `1,811`-clip corpus scale (`60%` `>=60s`) & weekly harvest pipeline.
 * [REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md) — Full `1,734`-clip GPU ASR, Ranker v2.2 (`57.36%` CV), QLoRA v1 overfitting diagnosis, and Zero-Shot Symmetric Logit Judge benchmark.
+* [REPORTS/08-v2-0-frozen-qwen3-4b-probe.md](../REPORTS/08-v2-0-frozen-qwen3-4b-probe.md) — **Model `v2.0` Champion breakthrough** (`60.27%` CV, `76.14%` blind temporal, `54.0%–55.3%` unseen creators, `0.25s/clip` GPU inference) and why frozen LLM probing beat 30M-parameter QLoRA by `+27.3 pp` and `18×` speed.
 
 ---
 
-## 5. Non-Negotiable Safety & Scientific Invariants
+## 6. Non-Negotiable Safety & Scientific Invariants
 
 1. **Strictly read-only toward external clip archives:** Never modify, rename, or delete files inside `CLIP_ML_ARCHIVE_DIR`.
 2. **Zero retained media files:** Never leave `.mp4`, `.mov`, `.mkv`, `.webm`, `.mp3`, `.m4a`, `.wav`, or `.opus` inside this repository or `/tmp/clip-ml-tmp/`. Always verify `cleanup_media.py` returns `found_count == 0`.
 3. **Zero cookies / zero anti-bot bypasses / zero paid scraping APIs:** Use `--skip-download` public metadata + local ephemeral `faster-whisper` only.
 4. **Zero data leakage:** Always evaluate challengers on source-episode-grouped 5-Fold CV (`source_group`) AND untouched source-disjoint temporal hold-out + channel-disjoint unseen creators. Never promote a challenger that fails blind anti-regression gates.
-5. **Portfolio sterilization for any git commit:** Never commit `.env`, `data/*.jsonl`, runtime logs, personal names, specific private channel handles, or local filesystem paths into tracked files (`README.md`, `docs/*`, `REPORTS/0*.md`, `scripts/*`, `models/*.json`).
+5. **Portfolio sterilization for any git commit:** Never commit `.env`, `data/*.jsonl`, `data/*.npz`, `data/*.json`, runtime logs, personal names, specific private channel handles, or local filesystem paths into tracked files (`README.md`, `docs/*`, `REPORTS/0*.md`, `scripts/*`, `models/*.json`).
 
 ---
 
-## 6. Roadmap & Trigger Conditions for Model v2 (`Phase 3 v2`)
+## 7. Architectural Lessons & Roadmap (`v2.0` → `v2.1` → `v2.2`)
 
-Do **not** blindly re-run the same `r=16` QLoRA recipe. Trigger **Phase 3 v2** once prospective tracking accumulates **`>= 40–60` clips with locked `1w` outcomes** (and `>= 220` mature primary-channel clips):
+### Key Lesson (Do Not Repeat Naive Full-Rank QLoRA on Small N)
+* **Why `v2.0` crushed `QLoRA v1` (`76.14%` vs `48.86%` blind, `7 min` vs `2.1 hours`):** Fine-tuning `30M` LoRA parameters on `~1,800` noisy pairs memorized individual clips (`81.8%` train vs `50.7%` unseen). Freezing **`Qwen/Qwen3-4B-Instruct-2507`** (`O(N)` single forward pass per clip) and fitting **35 L2-regularized pairwise weights** (`11` comment-spark stylometry features + `24` inside-fold PCA semantic directions) preserved full PT-BR/irony understanding with zero memorization.
 
-1. **Upgrade base model:** Swap `Qwen/Qwen2.5-3B-Instruct` → **`Qwen3.5-4B`** (or equivalent dense 4B-class model fitting in 6 GB VRAM) for stronger PT-BR irony, cultural nuance, and debate comprehension.
-2. **Tighter training signal:** Raise external same-channel pair contrast from `3.2×` → **`>= 10×` view ratio** to strip out feed-timing noise, and upweight `top_surprises_for_retraining` from `REPORTS/prediction_calibration_summary.json`.
-3. **Low-variance representation probe first:** Extract frozen last-layer embeddings from the upgraded 4B LLM and fit an L2-regularized Bradley–Terry pairwise head inside 5-Fold GroupKFold (zero LoRA memorization, trains in seconds). Only test heavily regularized low-rank LoRA (`r=4`, `lr=3e-5`, `1 epoch`, `dropout=0.15`) if it beats both the frozen-embedding probe and Zero-Shot Symmetric Logit on blind hold-out.
-4. **Add lightweight pre-publication audio cues:** Pair transcripts with opening 0–3s silence/dead-air duration and vocal energy variance (already measurable locally without storing media).
+### Scheduled Upgrade Milestones
+| Version | Target Window | Trigger Criteria | Planned Upgrade |
+| :--- | :--- | :--- | :--- |
+| **`v2.0`** | **Complete** | `163` own · `1,734` ASR | Frozen `Qwen3-4B-Instruct-2507` PCA-24 + Stylometry-11 Champion (`models/v2_0_probe.json`), zero-retention acoustic hook extractor enabled in `transcribe_ephemeral.py`. |
+| **`v2.1`** | **~Dec 18–21** | `~290–310` own (`>=60` locked `1d`/`1w` prospective grades) · `~2,600–3,000` ASR | Retrain fused probe incorporating **acoustic delivery features** (`opening_3s_silence_ratio`, `opening_energy_boost_db`, `energy_dynamic_range_db`), `>=10×` contrast external pairs, and `top_surprises_for_retraining` from `prediction_tracker.py`. |
+| **`v2.2`** | **~Jan 2–5** | `~400–430` own (`>=150–200` locked `1w` grades) · `~3,800–4,500` ASR | Full multimodal-lite ensemble (**Stylometry + Acoustics + Frozen LLM Probe + Zero-Shot Judge**) + optional short cloud GPU bake-off testing a larger backbone (`Qwen3.5-9B` / `Qwen4-35B-A3B`) head-to-head against local `Qwen3-4B`. Promote only if it wins blind hold-out. |
