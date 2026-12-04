@@ -1,84 +1,168 @@
-# Workflow Integration & Continuous Auto-Improvement Guide
+# Agent Integration, Prediction Tracking & Continuous Evolution Playbook
 
-This guide describes how to integrate **Clip ML Lab** into a multi-agent or human-assisted short-form video production workflow to maximize editorial ROI while preventing model drift or reward hacking.
+**Single source of truth for any autonomous clip-production or scouting agent integrating with Clip ML Lab.**
+
+Read this document first before running commands. All local paths (`CLIP_ML_ARCHIVE_DIR`, `CLIP_ML_TIKTOK_PROFILE_URL`, etc.) are configured privately in `.env` (gitignored; see `.env.example`).
 
 ---
 
-## 1. Recommended 2-Stage Editorial Funnel
+## 1. Current Production Stack & Champion Models
 
-Rather than relying on a tabular model to auto-cut videos unsupervised — or waiting until after expensive editing/rendering — use the model in **two complementary stages**:
+| Component | Script / Artifact | Role in Workflow | Current Verified Status |
+| :--- | :--- | :--- | :--- |
+| **Fast Episode Scanner** | `scripts/scan_transcript.py` | Scans 1–3h raw transcripts in `<0.2s` on CPU to surface top `<60s` and `>=60s` windows | **Active** |
+| **Champion Tabular Pre-Screener (Ranker v2.2)** | `models/ranker_v2.json` via `scripts/score_candidates.py --model models/ranker_v2.json` | Pre-edit quality gate (**Tier A/B vs. Tier C = `30.8×` avg views, `13.3×` comments**); near-zero duration penalty (`-0.0003`) | **Active Champion** (`57.36%` 5-Fold CV, `62.72%` `>=60s` CV) |
+| **Semantic Tie-Breaker (Phase 3 Zero-Shot Logit Judge)** | `scripts/judge_v3.py` (run with `.venv/bin/python`) | Position-debiased single-forward-pass `Qwen2.5-3B` probability judge for A/B cuts & hook nuance (`51.14%` blind / `60.0%` `>=60s` / `68.2%` unseen `<60s`) | **Active** (defaults to zero-shot; experimental `phase3_qlora_v1` adapter gated off) |
+| **Hook & Triage Studio (Phase 2)** | `scripts/hook_studio.py` | Local Ollama (`qwen2.5:3b`) Best-of-N grounded title/hook rewrites + Stage-1.5 `comment_spark` triage + EN-export advisor | **Active** (hard factual-overlap anti-clickbait gate) |
+| **1-Day / 1-Week Calibration Tracker** | `scripts/prediction_tracker.py` | Logs pre-publication predictions (`data/prediction_calibration_log.jsonl`) and grades real outcomes at **`1d` (`>=24h`)** and **`1w` (`>=168h`)** | **Active — Mandatory for v2 Training** |
+| **Weekly Multi-Platform Harvest** | `scripts/weekly_harvest.py` | Refreshes primary channel metrics + weekly cohort snapshots, harvests new PT-BR/EN YouTube Shorts & TikTok clips, runs ephemeral GPU Whisper ASR, audits zero residual media | **Active** (runs weekly via scheduled agent task) |
 
-### Stage 1: High-Speed Transcript Pre-Filter (`scan_transcript.py`)
-* **When:** Before a scouting agent or editor reads a 1–3 hour podcast/interview transcript.
-* **What it does:** Slides overlapping windows (`--window 35` for short `<60s` discovery cuts, `--window 70` for `>=60s` clips) across `.clean.txt`, `.vtt`, or `.srt` transcripts in **`< 0.2 seconds` on CPU**, skips previously cut windows (`--used-windows`), and returns the **Top 10–15 non-overlapping windows** ranked by predicted reach.
-* **Why keep a human/LLM scout in the loop:** Fast stylometric features surface dense, concrete, low-jargon openings quickly, while the scout verifies speaker attribution, comedic/narrative payoff, and factual context.
+> **Why `phase3_qlora_v1` is NOT default:** On blind evaluation ([REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md)), `r=16` LoRA overfit noisy `3.2×` external pairs (`train 81.8%` vs. `val 50.7%`). Do **not** pass `--use-adapter` to `judge_v3.py` in production until a v2 challenger beats both Zero-Shot Symmetric Logit and Ranker v2.2 on blind hold-out.
+
+---
+
+## 2. Standard 4-Stage Clip Production Workflow (Copy-Paste Commands)
+
+Run all commands from the `clip-ml-lab` repository root.
+
+### Stage 0 — Pre-Scan Raw Long Episode (`<60s` + Monetizable `>=60s`)
+Always run **both** window lengths so the channel maintains a healthy mix of fast discovery clips (`<60s`) and monetizable clips (`>=60s`):
 
 ```bash
+# 1. Punchy discovery windows (<60s)
 python3 scripts/scan_transcript.py path/to/episode.clean.txt \
-  --window 35 \
-  --top 10 \
-  --used-windows path/to/USED-WINDOWS.txt
+  --window 40 --top 8 --used-windows path/to/USED-WINDOWS.txt
+
+# 2. Monetizable long-short windows (>=60s)
+python3 scripts/scan_transcript.py path/to/episode.clean.txt \
+  --window 70 --top 8 --used-windows path/to/USED-WINDOWS.txt
+
+# 3. Optional Stage-1.5 local LLM narrative & comment-spark triage (requires local Ollama)
+python3 scripts/hook_studio.py --mode triage \
+  --transcript-file path/to/episode.clean.txt --window 70 --top-scan 5
 ```
 
-### Stage 2: Curated Shortlist Gate & Title A/B Testing (`score_candidates.py`)
-* **When:** After scouting proposes 3–10 candidate clips and **before** video rendering/QA.
-* **Highest-ROI Policy ("No Tier C Without Re-Cut"):** Out-of-fold validation showed **Tier A (`>=70`) and Tier B (`40–69`) clips average `4.2×–8.2×` more views** and **`2.7×` higher odds of breaking 1K views** than Tier C (`<40`). Dropping or re-cutting Tier C proposals eliminates ~40% of low-yield production effort while keeping ~80% of breakout hits.
-* **Logging for Closed-Loop Learning:** Pass `--log-prediction` when scoring curated candidates so `auto_improve.py` can automatically grade real-world accuracy once those clips publish and mature (`>= 24h`).
+### Stage 1 — Pre-Edit Quality Gate (Kill or Re-Cut Tier C Before Rendering)
+Score all proposed cuts with **Ranker v2.2** before investing editing/rendering time:
 
 ```bash
-# Score curated scouting proposals directly from Markdown
-python3 scripts/score_candidates.py --scouting-md path/to/proposals.md --log-prediction
-
-# Compare title/hook variants for the same clip
-python3 scripts/score_candidates.py --srt path/to/clip.srt --duration 40 \
-  --compare "HOOK VARIANT A" "HOOK VARIANT B" "HOOK VARIANT C"
+python3 scripts/score_candidates.py \
+  --model models/ranker_v2.json \
+  --scouting-md path/to/proposals.md
 ```
+
+**Editorial decision rules:**
+* **Tier A (`>=70`) / Tier B (`40–69`):** Proceed to editing.
+* **Tier C (`<40`):** **Do not render as-is.** Either drop the cut, trim opening verbal filler/dead air (`0–3s`), or move the start timestamp to a stronger personal-stance, pop-culture, everyday-anchor, or binary-debate moment.
+* **Monetizable balance rule:** Do **not** optimize exclusively for 15–25s clips. Preserve strong `>=60s` output; Ranker v2.2 evaluates `<60s` and `>=60s` clips without penalizing length.
+
+### Stage 2 — Semantic Tie-Breaker & Packaging (Optional on Close Calls)
+When choosing between two strong cuts or two hook/title angles:
+
+```bash
+# Direct symmetric A/B comparison (position-debiased probability, ~0.3s on GPU)
+.venv/bin/python scripts/judge_v3.py \
+  --title "CANDIDATE A TITLE" --transcript "SPOKEN TRANSCRIPT A..." --duration 68 \
+  --title-b "CANDIDATE B TITLE" --transcript-b "SPOKEN TRANSCRIPT B..." --duration-b 72
+
+# Grounded title/hook rewrites (blocks clickbait with factual-overlap gate)
+python3 scripts/hook_studio.py --mode rewrite --srt path/to/clip.srt --duration 68
+
+# A/B compare title variants with Ranker v2.2
+python3 scripts/score_candidates.py --model models/ranker_v2.json \
+  --srt path/to/clip.srt --duration 68 --compare "TITLE A" "TITLE B"
+```
+
+### Stage 3 — MANDATORY Pre-Publication Prediction Logging (`1d` / `1w` Feedback Loop)
+**Every clip selected for publishing MUST have its pre-publication prediction logged BEFORE it goes live.** This is what builds the clean prospective `1d` (`24h`) and `1w` (`168h`) calibration dataset for v2 retraining.
+
+**CRITICAL ID RULE:** Use the exact `folder` / `clip_id` name that will exist in the production archive (and add `--remote-id` once published if known) so automatic matching against `data/own_channel.jsonl` succeeds 100%.
+
+```bash
+# Option A — Log Ranker v2.2 pre-publication score directly
+python3 scripts/prediction_tracker.py --log \
+  --clip-id "post-178-example-slug" \
+  --folder "post-178-example-slug" \
+  --model-version "ranker_v2.2" \
+  --score 76.4 \
+  --tier A \
+  --title "FINAL PUBLISHED TITLE" \
+  --duration 68.0
+
+# Option B — Score AND log automatically with Zero-Shot Symmetric Logit Judge (GPU)
+.venv/bin/python scripts/judge_v3.py \
+  --clip-id "post-178-example-slug" \
+  --title "FINAL PUBLISHED TITLE" \
+  --transcript-file path/to/clip.txt \
+  --duration 68.0 \
+  --log-prediction
+```
+
+*(Best practice: log BOTH `ranker_v2.2` and `phase3_zeroshot_logit_qwen25_3b` for the same `clip_id` — `prediction_tracker.py` keys by `(clip_id, model_version)`, enabling clean head-to-head prospective grading on real future posts!)*
 
 ---
 
-## 2. Closed-Loop Auto-Improvement (`auto_improve.py`)
+## 3. Automated Weekly Maintenance & `1d`/`1w` Grading Cycle
 
-`scripts/auto_improve.py` implements a safe, automated continuous-learning cycle designed to run daily or weekly via a scheduler or agent routine:
+Once per week (already scheduled via T3 Code agent task, or runnable manually anytime):
 
-```text
-[1] Storage Guard (disk/RAM pre-flight)
-         │
-         ▼
-[2] Read-Only Channel Ingestion + Public Metric Refresh (--skip-download)
-         │
-         ▼
-[3] Grade Past Pre-Publication Predictions (data/prediction_log.jsonl -> REPORTS/prediction_tracking.json)
-         │
-         ▼
-[4] Optional Bounded v2 Data Growth (--collect-v2: <=15 polite subtitle backfills + new high-view Shorts)
-         │
-         ▼
-[5] Rebuild Intra-Stratum Pairs & Train Challenger Model (5-Fold GroupKFold + Temporal Hold-out)
-         │
-         ▼
-[6] Champion-vs-Challenger Promotion Gate:
-      • Challenger GroupKFold Acc >= Duration-Only + 1.0 pp
-      • Challenger GroupKFold Acc >= Champion - 1.0 pp
-      ├── PASS -> Archive old champion to models/history/ & promote new ranker_v1.json
-      └── FAIL -> Restore previous champion & log rejection
-         │
-         ▼
-[7] Blind External-Channel Audit + Zero-Media Cleanup + Append REPORTS/auto_improve_log.jsonl
-```
-
-### Command Reference
 ```bash
-# Standard feedback + safe retrain cycle
-python3 scripts/auto_improve.py
+# 1. Pre-flight disk/RAM check (abort if / < 5 GB or /tmp < 1 GB)
+python3 scripts/storage_guard.py
 
-# Full cycle including polite v2 subtitle backfill & new high-view viral clip growth
-python3 scripts/auto_improve.py --collect-v2 --backfill-limit 15 --v2-max-new 10 --v2-en-max-new 5
+# 2. Weekly own-channel behavior snapshot + external harvest + ephemeral ASR
+python3 scripts/weekly_harvest.py \
+  --yt-pt-max-new 60 --yt-en-max-new 35 --tiktok-max-per-channel 22 \
+  --asr-limit-pt 35 --asr-limit-tt 35 --asr-limit-en 20
+
+# 3. Grade all logged pre-publication predictions at 1-day (>=24h) and 1-week (>=168h)
+python3 scripts/prediction_tracker.py --grade
+
+# 4. Enforce zero residual media files on disk and /tmp
+python3 scripts/cleanup_media.py
 ```
+
+### What Gets Tracked Automatically (All Local, Gitignored)
+| File | What It Tracks |
+| :--- | :--- |
+| `data/own_channel.jsonl` | Full primary channel archive + historical TikTok views, likes, comments, shares (`metrics_history`) |
+| `data/own_channel_weekly_snapshots.jsonl` | Longitudinal weekly cohort stats (median/mean views, comments, `>=1K` hit rate split by `<60s` vs. `>=60s`) |
+| `data/prediction_calibration_log.jsonl` | Every logged pre-publication prediction paired with locked **`1d` (`>=24h`)** and **`1w` (`>=168h`)** actual outcomes + `growth_1d_to_1w` + `error_pct` |
+| `REPORTS/prediction_calibration_summary.json` | Live `1d` & `1w` Spearman rank correlation, MAE, Tier A/B/C actual hit rates, and **`top_surprises_for_retraining`** (`\|error_pct\| >= 30`) |
+| `data/viral_public.jsonl`, `data/viral_tiktok_public.jsonl`, `data/viral_en_public.jsonl` | Multi-platform external benchmark corpus (`1,811+` clips across `108+` channels, `95.7%` transcribed) |
+| `REPORTS/weekly_harvest_log.jsonl` | Audit log of every weekly harvest run (net new clips, ASR count, disk space, cleanup audit) |
 
 ---
 
-## 3. Readiness Triggers for v2 and Phase 2/3
+## 4. Reference Reports Index (`REPORTS/`)
 
-* **Ranker v2 (Cross-Channel Transfer + Refined Features):** Trigger once Track B PT-BR subtitle backfill crosses `>= 120` fully transcribed clips (and tighten `MONEY_RE` to separate true financial/currency references from non-monetary scale numbers such as *"1 million km/h"*).
-* **Phase 2 (Local 3B–4B LLM Rewriter):** Trigger once sufficient free storage is available (`>= 12 GB` free) to host a quantized 4-bit local model alongside the Phase 1 ranker.
-* **Phase 3 (LoRA Fine-Tuning):** Trigger once mature labeled primary-channel examples reach `>= 400–500` clips and real-world `prediction_tracking.json` confirms sustained Tier A/B lift over 30+ post-deployment clips.
+Any agent auditing history, baselines, or rejected experiments should read:
+
+* [REPORTS/01-kickoff-dataset.md](../REPORTS/01-kickoff-dataset.md) — Initial dataset audit & exploratory stylometry findings.
+* [REPORTS/02-ranker-v1-benchmark.md](../REPORTS/02-ranker-v1-benchmark.md) — Target confounding discovery (`age_days` bug fix) & Phase 1 benchmark.
+* [REPORTS/03-data-curation-v2.md](../REPORTS/03-data-curation-v2.md) — Relevance QA, noise pruning & channel expansion methodology.
+* [REPORTS/04-phase2-local-llm-eval.md](../REPORTS/04-phase2-local-llm-eval.md) — Phase 2 local 3B LLM Hook Studio, anti-reward-hacking factual gates & comment-spark triage.
+* [REPORTS/05-milestone1-ranker-v2.md](../REPORTS/05-milestone1-ranker-v2.md) — Comment-spark stylometry (`opinion_stance_hits`, `binary_debate_marker`, `comment_spark_proxy`), ephemeral Whisper ASR & Ranker v2 benchmark.
+* [REPORTS/06-wave2-1800-corpus-and-weekly-pipeline.md](../REPORTS/06-wave2-1800-corpus-and-weekly-pipeline.md) — Wave 2 `1,811`-clip corpus scale (`60%` `>=60s`) & weekly harvest pipeline.
+* [REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md) — Full `1,734`-clip GPU ASR, Ranker v2.2 (`57.36%` CV), QLoRA v1 overfitting diagnosis, and Zero-Shot Symmetric Logit Judge benchmark.
+
+---
+
+## 5. Non-Negotiable Safety & Scientific Invariants
+
+1. **Strictly read-only toward external clip archives:** Never modify, rename, or delete files inside `CLIP_ML_ARCHIVE_DIR`.
+2. **Zero retained media files:** Never leave `.mp4`, `.mov`, `.mkv`, `.webm`, `.mp3`, `.m4a`, `.wav`, or `.opus` inside this repository or `/tmp/clip-ml-tmp/`. Always verify `cleanup_media.py` returns `found_count == 0`.
+3. **Zero cookies / zero anti-bot bypasses / zero paid scraping APIs:** Use `--skip-download` public metadata + local ephemeral `faster-whisper` only.
+4. **Zero data leakage:** Always evaluate challengers on source-episode-grouped 5-Fold CV (`source_group`) AND untouched source-disjoint temporal hold-out + channel-disjoint unseen creators. Never promote a challenger that fails blind anti-regression gates.
+5. **Portfolio sterilization for any git commit:** Never commit `.env`, `data/*.jsonl`, runtime logs, personal names, specific private channel handles, or local filesystem paths into tracked files (`README.md`, `docs/*`, `REPORTS/0*.md`, `scripts/*`, `models/*.json`).
+
+---
+
+## 6. Roadmap & Trigger Conditions for Model v2 (`Phase 3 v2`)
+
+Do **not** blindly re-run the same `r=16` QLoRA recipe. Trigger **Phase 3 v2** once prospective tracking accumulates **`>= 40–60` clips with locked `1w` outcomes** (and `>= 220` mature primary-channel clips):
+
+1. **Upgrade base model:** Swap `Qwen/Qwen2.5-3B-Instruct` → **`Qwen3.5-4B`** (or equivalent dense 4B-class model fitting in 6 GB VRAM) for stronger PT-BR irony, cultural nuance, and debate comprehension.
+2. **Tighter training signal:** Raise external same-channel pair contrast from `3.2×` → **`>= 10×` view ratio** to strip out feed-timing noise, and upweight `top_surprises_for_retraining` from `REPORTS/prediction_calibration_summary.json`.
+3. **Low-variance representation probe first:** Extract frozen last-layer embeddings from the upgraded 4B LLM and fit an L2-regularized Bradley–Terry pairwise head inside 5-Fold GroupKFold (zero LoRA memorization, trains in seconds). Only test heavily regularized low-rank LoRA (`r=4`, `lr=3e-5`, `1 epoch`, `dropout=0.15`) if it beats both the frozen-embedding probe and Zero-Shot Symmetric Logit on blind hold-out.
+4. **Add lightweight pre-publication audio cues:** Pair transcripts with opening 0–3s silence/dead-air duration and vocal energy variance (already measurable locally without storing media).
