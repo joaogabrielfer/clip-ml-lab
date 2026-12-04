@@ -88,9 +88,44 @@ CREATE TABLE IF NOT EXISTS predictions (
     PRIMARY KEY (clip_id, model_version)
 );
 
+CREATE TABLE IF NOT EXISTS edit_metrics (
+    clip_id TEXT PRIMARY KEY,
+    analyzed_at_utc TEXT,
+    duration_sec REAL,
+    width INTEGER,
+    height INTEGER,
+    fps REAL,
+    is_vertical_9_16 INTEGER,
+    video_bitrate_kbps REAL,
+    first_speech_delay_sec REAL,
+    opening_3s_silence_ratio REAL,
+    overall_rms_db REAL,
+    opening_3s_rms_db REAL,
+    opening_energy_boost_db REAL,
+    energy_dynamic_range_db REAL,
+    peak_energy_bursts_per_min REAL,
+    clipping_ratio REAL,
+    longest_mid_silence_sec REAL,
+    mid_silence_count_ge_0_6s INTEGER,
+    scene_cuts_count INTEGER,
+    visual_changes_per_min REAL,
+    longest_static_shot_sec REAL,
+    longest_static_shot_start_sec REAL,
+    opening_3s_visual_motion REAL,
+    mean_visual_motion REAL,
+    caption_band_activity REAL,
+    bottom_overlay_collision_risk REAL,
+    right_rail_collision_risk REAL,
+    edit_score_0_100 REAL,
+    edit_status TEXT,
+    actions_json TEXT,
+    vision_feedback_json TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_daily_metrics_date ON daily_metrics(observed_date);
 CREATE INDEX IF NOT EXISTS idx_clips_remote_id ON clips(remote_id);
 CREATE INDEX IF NOT EXISTS idx_predictions_model ON predictions(model_version);
+CREATE INDEX IF NOT EXISTS idx_edit_metrics_status ON edit_metrics(edit_status);
 """
 
 

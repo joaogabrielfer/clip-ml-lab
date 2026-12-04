@@ -74,16 +74,19 @@ clip-ml-lab/
 │   ├── build_phase3_dataset.py        # Leak-free source-disjoint & channel-disjoint pairwise builder
 │   ├── train_phase3_qlora.py          # Local 4-bit NF4 QLoRA trainer & symmetric logit evaluator
 │   ├── judge_v3.py                    # Single-forward-pass symmetric logit judge + 1d/1w logging CLI
-│   ├── train_v2_embedding_probe.py    # v2.0 frozen Qwen3-4B embedding extractor, L2 probe & ensemble trainer
-│   └── score_v2_0.py                  # v2.0 production scorer (0.25s/clip GPU) + 1d/1w logging CLI
+│   ├── train_v2_embedding_probe.py    # clip-rank-v2.0 frozen Qwen3-4B embedding probe & ensemble trainer
+│   ├── score_v2_0.py                  # clip-rank-v2.0 production scorer (0.25s/clip GPU) + 1d/1w logging CLI
+│   └── analyze_edit.py                # clip-edit-v1.0 post-edit video/audio QA critic & adaptive policy learner
 ├── models/
-│   ├── ranker_v1.json                 # Phase 1 calibrated model artifact (5.7 KB)
-│   ├── ranker_v1_eval.json            # Phase 1 GroupKFold and temporal hold-out benchmark metrics
-│   ├── ranker_v2.json                 # Ranker v2.2 comment-spark + 2,368-pair transfer artifact
-│   ├── ranker_v2_eval.json            # Full Ranker v2.2 vs. v1 & duration-only benchmark metrics
-│   ├── phase3_qlora_eval.json         # Phase 3 QLoRA v1 vs. Zero-Shot Symmetric LLM blind benchmark
-│   ├── v2_0_probe.json                # v2.0 Champion fused Qwen3-4B PCA-24 + Stylometry-11 artifact
-│   ├── v2_0_eval.json                 # Full v2.0 CV, blind temporal hold-out & unseen-channel metrics
+│   ├── registry.json                  # Standardized model registry (clip-rank/filter/judge/hook/edit versions)
+│   ├── edit_policy.json               # Living post-edit QA thresholds (adapts automatically from SQLite)
+│   ├── ranker_v1.json                 # clip-filter-v1.0 Phase 1 calibrated baseline (5.7 KB)
+│   ├── ranker_v1_eval.json            # clip-filter-v1.0 GroupKFold and temporal hold-out benchmark metrics
+│   ├── ranker_v2.json                 # clip-filter-v1.2 comment-spark + 2,368-pair transfer artifact
+│   ├── ranker_v2_eval.json            # Full clip-filter-v1.2 benchmark metrics
+│   ├── phase3_qlora_eval.json         # clip-judge-v1.0 vs. clip-judge-v1.0-qlora-exp blind benchmark
+│   ├── v2_0_probe.json                # clip-rank-v2.0 Champion fused Qwen3-4B PCA-24 + Stylometry-11 artifact
+│   ├── v2_0_eval.json                 # Full clip-rank-v2.0 CV, blind temporal hold-out & unseen-channel metrics
 │   └── unseen_eval.json               # Blind external-creator evaluation results
 └── REPORTS/
     ├── 01-kickoff-dataset.md          # Initial dataset audit and exploratory stylometry findings

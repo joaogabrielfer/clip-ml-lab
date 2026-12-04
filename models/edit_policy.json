@@ -1,0 +1,23 @@
+{
+  "policy_version": "clip-edit-v1.0-baseline",
+  "updated_at_utc": "2026-12-04T19:18:37.054734+00:00",
+  "learned_from_n_clips": 0,
+  "rules": {
+    "require_vertical_9_16": true,
+    "max_first_speech_delay_sec": 0.3,
+    "fail_first_speech_delay_sec": 0.65,
+    "max_opening_3s_silence_ratio": 0.25,
+    "min_overall_rms_db": -22.0,
+    "max_overall_rms_db": -7.5,
+    "max_clipping_ratio": 0.005,
+    "max_longest_mid_silence_sec": 0.85,
+    "max_longest_static_shot_sec_lt60": 9.0,
+    "max_longest_static_shot_sec_ge60": 13.0,
+    "min_visual_changes_per_min_lt60": 6.0,
+    "min_visual_changes_per_min_ge60": 4.0,
+    "max_bottom_overlay_collision_risk": 0.35,
+    "max_right_rail_collision_risk": 0.32,
+    "min_energy_dynamic_range_db": 8.0
+  },
+  "empirical_correlations": {}
+}

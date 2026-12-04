@@ -6,20 +6,21 @@ Read this document first before running commands. All local paths (`CLIP_ML_ARCH
 
 ---
 
-## 1. Current Production Stack & Champion Models
+## 1. Standardized Model Naming System & Production Registry (`models/registry.json`)
 
-| Component | Script / Artifact | Role in Workflow | Current Verified Status |
+All models follow **`clip-<capability>-v<MAJOR>.<MINOR>`** (`capability` = `filter | rank | judge | hook | edit`; `MAJOR` = architecture generation; `MINOR` = data/feature iteration). Always read `models/registry.json` for the authoritative live status.
+
+| Standardized Name | Capability / Stage | Script / Artifact | Current Verified Status |
 | :--- | :--- | :--- | :--- |
-| **Fast Episode Scanner** | `scripts/scan_transcript.py` | Scans 1–3h raw transcripts in `<0.2s` on CPU to surface top `<60s` and `>=60s` windows | **Active** |
-| **Fast CPU Pre-Filter (Ranker v2.2)** | `models/ranker_v2.json` via `scripts/score_candidates.py --model models/ranker_v2.json` | Zero-GPU pre-edit Tier C filter (**Tier A/B vs. Tier C = `30.8×` avg views**) | **Active Coarse Filter** (`57.36%` CV) |
-| **Champion Final Scorer (Model v2.0)** | `models/v2_0_probe.json` via `.venv/bin/python scripts/score_v2_0.py` | Fused `Stylometry-11` + frozen `Qwen3-4B-Instruct-2507` PCA-24 L2 probe (`~0.25s/clip` GPU, `0` overfitting) | **Active Production Champion** (`60.27%` CV, **`76.14%`** blind temporal, `54.0%` unseen) |
-| **Semantic Tie-Breaker (Zero-Shot Logit Judge)** | `scripts/judge_v3.py` (run with `.venv/bin/python`) | Position-debiased single-forward-pass A/B probability judge for close calls (`60.0%` blind `>=60s`) | **Active** (defaults to zero-shot; `phase3_qlora_v1` adapter gated off) |
-| **Hook & Triage Studio (Phase 2)** | `scripts/hook_studio.py` | Local Ollama (`qwen2.5:3b`) Best-of-N grounded title/hook rewrites + Stage-1.5 `comment_spark` triage + EN-export advisor | **Active** (hard factual-overlap anti-clickbait gate) |
-| **1-Day / 1-Week Calibration Tracker** | `scripts/prediction_tracker.py` | Logs pre-publication predictions (`data/prediction_calibration_log.jsonl`) and grades real outcomes at **`1d` (`>=24h`)** and **`1w` (`>=168h`)** | **Active — Mandatory for v2.1/v2.2** |
-| **SQLite Daily Telemetry Database** | `scripts/telemetry_db.py` (`data/clip_telemetry.db`) | Stores normalized `clips`, `daily_metrics` (Day 0/1/2/3/7/14/30 view & comment trajectories), and `predictions` tables in local SQLite | **Active — Daily Snapshot** |
-| **Twice-Weekly Multi-Platform Harvest** | `scripts/weekly_harvest.py` | Refreshes primary channel metrics + cohort snapshots, harvests new PT-BR/EN YouTube Shorts & TikTok clips, runs GPU ephemeral Whisper ASR + acoustic extraction, syncs SQLite, audits zero media | **Active** (runs 2×/week via scheduled task) |
+| **`clip-rank-v2.0`** | **Primary pre-edit viral & comment-spark scorer** (`0–100`, Tier A/B/C) | `.venv/bin/python scripts/score_v2_0.py` (`models/v2_0_probe.json`) | **Active Champion** (`60.27%` CV, **`76.14%`** blind temporal, `54.0%` unseen, `~0.25s` GPU) |
+| **`clip-filter-v1.2`** | Fast CPU pre-edit Tier C filter & Markdown proposal scorer | `python3 scripts/score_candidates.py --model models/ranker_v2.json` | **Active Fast Filter** (`57.36%` CV, `30.8×` Tier A/B vs. Tier C view lift) |
+| **`clip-judge-v1.0`** | Close-call A/B semantic tie-breaker (zero-shot symmetric logit) | `.venv/bin/python scripts/judge_v3.py` | **Active Tie-Breaker** (`60.0%` blind `>=60s`; `clip-judge-v1.0-qlora-exp` gated off) |
+| **`clip-hook-v1.0`** | Grounded Best-of-N hook/title rewriter, Stage-1.5 triage & EN advisor | `python3 scripts/hook_studio.py` (local Ollama `qwen2.5:3b`) | **Active Studio** (`92%` factual-overlap gate pass rate) |
+| **`clip-edit-v1.0`** | **Post-edit rendered `.mp4` QA critic & adaptive editing policy** | `python3 scripts/analyze_edit.py` (`models/edit_policy.json`) | **Active Post-Edit Critic** (`~2s` CPU `ffmpeg`+NumPy; optional `--vision` VL mode) |
+| **Episode Scanner** | Fast `<0.2s` CPU sliding-window transcript pre-scanner | `python3 scripts/scan_transcript.py` | **Active** (`--window 40` and `--window 70`) |
+| **SQLite Telemetry & `1d`/`1w` Tracker** | Daily view/comment curves, `edit_metrics`, and `1d`/`1w` calibration | `scripts/telemetry_db.py` (`data/clip_telemetry.db`) + `scripts/prediction_tracker.py` | **Active — Mandatory for `v2.1` / `v2.2` / `edit-v1.1`** |
 
-> **Why `phase3_qlora_v1` is NOT default:** On blind evaluation ([REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md)), `r=16` LoRA overfit noisy `3.2×` external pairs (`train 81.8%` vs. `val 50.7%`). Do **not** pass `--use-adapter` to `judge_v3.py` in production until a v2 challenger beats both Zero-Shot Symmetric Logit and Ranker v2.2 on blind hold-out.
+> **Why `clip-judge-v1.0-qlora-exp` is NOT default:** On blind evaluation ([REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md)), `r=16` LoRA overfit noisy `3.2×` external pairs (`train 81.8%` vs. `val 50.7%`). Do **not** pass `--use-adapter` to `judge_v3.py` in production.
 
 ---
 
@@ -112,7 +113,7 @@ To ensure **`v2.1`** and **`v2.2`** have clean growth trajectories (`1d → 3d �
 
 #### Checkpoint A — Before Publishing Each Selected Clip (Log Pre-Publication Predictions)
 ```bash
-# 1. Score AND log automatically with the v2.0 Champion (~0.25s GPU)
+# 1. Score AND log automatically with the clip-rank-v2.0 Champion (~0.25s GPU)
 .venv/bin/python scripts/score_v2_0.py \
   --clip-id "post-178-example-slug" \
   --title "FINAL PUBLISHED TITLE" \
@@ -120,16 +121,30 @@ To ensure **`v2.1`** and **`v2.2`** have clean growth trajectories (`1d → 3d �
   --duration 68.0 \
   --log-prediction
 
-# 2. Also log Ranker v2.2 for head-to-head prospective grading (optional, recommended)
+# 2. Also log clip-filter-v1.2 for head-to-head prospective grading (optional, recommended)
 python3 scripts/prediction_tracker.py --log \
   --clip-id "post-178-example-slug" \
   --folder "post-178-example-slug" \
-  --model-version "ranker_v2.2" \
+  --model-version "clip-filter-v1.2" \
   --score 76.4 \
   --tier A \
   --title "FINAL PUBLISHED TITLE" \
   --duration 68.0
 ```
+
+#### Checkpoint A2 — After Rendering `.mp4` & BEFORE Uploading/Deleting (`clip-edit-v1.0` Post-Edit QA!)
+**Run right after rendering the final `.mp4` (and BEFORE it gets deleted post-upload)** so the editing agent catches technical/pacing flaws and logs `edit_metrics` permanently into SQLite:
+```bash
+# Fast deterministic audio + visual + safe-zone critic (~2s CPU, 0 temp files)
+python3 scripts/analyze_edit.py path/to/rendered_clip.mp4 \
+  --clip-id "post-178-example-slug" --log-db
+
+# Optional Layer-2 multimodal visual critique (framing, captions, scroll-stop via Qwen3.5-4B VL)
+.venv/bin/python scripts/analyze_edit.py path/to/rendered_clip.mp4 \
+  --clip-id "post-178-example-slug" --log-db --vision
+```
+* **`edit_status == FAIL` (or high-impact `WARN`):** Apply the machine-readable `edit_actions` (e.g., `trim_opening_silence`, `boost_audio_loudness`, `insert_visual_change` at exact `at_sec`, `raise_captions_above_bottom_ui`), re-render, and re-run `--log-db` so the final posted edit's metrics are stored.
+* **Adaptive editing policy (`models/edit_policy.json`):** The editing agent should read `models/edit_policy.json` before cutting/rendering. Once `>= 30` edit-tracked clips mature (`>= 24h`), `python3 scripts/analyze_edit.py --learn-policy` (also run automatically in `weekly_harvest.py`) updates thresholds empirically into `clip-edit-v1.1` from real channel views & comments.
 
 #### Checkpoint B — Right After Publishing Each Clip (Tag Source Lane & Remote ID in SQLite)
 Record the published platform ID/URL and which content lane the clip came from (`timely_news`, `personal_catalog`, or `debate_podcast`):
@@ -154,6 +169,7 @@ python3 scripts/telemetry_db.py --daily-snapshot
 * `clips` — `clip_id`, `folder`, `remote_id`, `remote_url`, `source_group`, `source_lane`, `title`, `duration_sec`, `duration_bucket`, `published_at`, `comment_spark_proxy`, acoustic hook fields.
 * `daily_metrics` — `(clip_id, observed_date)` primary key with `age_hours`, `views`, `likes`, `comments`, `shares`, `saves`, `avg_watch_sec`, `completion_pct`, `new_followers` (enables full Day-1 vs Day-3 vs Day-7 growth-curve analysis).
 * `predictions` — `(clip_id, model_version)` primary key with `predicted_score_0_100`, `predicted_tier`, locked `d1_*` / `w1_*` actuals, residual errors (`d1_error_pct`, `w1_error_pct`), and `growth_1d_to_1w`.
+* `edit_metrics` — `clip_id` primary key storing post-edit audio (`first_speech_delay_sec`, `overall_rms_db`, `longest_mid_silence_sec`, `clipping_ratio`), visual pacing (`visual_changes_per_min`, `longest_static_shot_sec`, `opening_3s_visual_motion`), TikTok UI safe-zone collision risks, `edit_score_0_100`, `edit_status`, and optional VL `vision_feedback_json`.
 
 *(Note: Keep this playbook updated in sync on every future model or pipeline change.)*
 

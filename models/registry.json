@@ -1,0 +1,117 @@
+{
+  "schema_version": "1.0",
+  "updated_at_utc": "2026-12-04T19:15:00Z",
+  "naming_convention": "clip-<capability>-v<MAJOR>.<MINOR> where capability is filter|rank|judge|hook|edit, MAJOR = architecture generation, MINOR = data/feature iteration.",
+  "models": [
+    {
+      "name": "clip-rank-v2.0",
+      "capability": "Primary pre-edit viral & comment-spark scorer (0-100, Tier A/B/C)",
+      "architecture": "Frozen Qwen3-4B-Instruct-2507 (PCA-24) + Stylometry-11 L2 Bradley-Terry",
+      "artifact": "models/v2_0_probe.json",
+      "eval_artifact": "models/v2_0_eval.json",
+      "cli": ".venv/bin/python scripts/score_v2_0.py",
+      "status": "champion",
+      "metrics": {
+        "group_5fold_cv": 0.6027,
+        "blind_temporal_holdout": 0.7614,
+        "unseen_external": 0.54,
+        "spearman_comments_oof": 0.2759
+      }
+    },
+    {
+      "name": "clip-filter-v1.2",
+      "capability": "Fast CPU pre-edit Tier C noise filter & Markdown proposal scorer",
+      "architecture": "Comment-Spark Stylometry-11 L2 Bradley-Terry + 2,368 same-channel transfer pairs",
+      "artifact": "models/ranker_v2.json",
+      "eval_artifact": "models/ranker_v2_eval.json",
+      "cli": "python3 scripts/score_candidates.py --model models/ranker_v2.json",
+      "status": "active_fast_filter",
+      "metrics": {
+        "group_5fold_cv": 0.5736,
+        "group_5fold_cv_ge60": 0.6272,
+        "blind_temporal_ge60": 0.6
+      }
+    },
+    {
+      "name": "clip-filter-v1.0",
+      "capability": "Phase 1 tabular pairwise baseline",
+      "architecture": "Core-8 Stylometry + duration L2 Bradley-Terry",
+      "artifact": "models/ranker_v1.json",
+      "eval_artifact": "models/ranker_v1_eval.json",
+      "cli": "python3 scripts/score_candidates.py --model models/ranker_v1.json",
+      "status": "legacy_baseline",
+      "metrics": {
+        "group_5fold_cv": 0.5575
+      }
+    },
+    {
+      "name": "clip-judge-v1.0",
+      "capability": "Close-call A/B semantic tie-breaker (single-forward-pass position-debiased probability)",
+      "architecture": "Zero-Shot Symmetric Logit Qwen2.5-3B / Qwen3-4B",
+      "artifact": null,
+      "eval_artifact": "models/phase3_qlora_eval.json",
+      "cli": ".venv/bin/python scripts/judge_v3.py",
+      "status": "active_tie_breaker",
+      "metrics": {
+        "blind_temporal_holdout": 0.5114,
+        "blind_temporal_ge60": 0.6,
+        "unseen_external": 0.5267
+      }
+    },
+    {
+      "name": "clip-judge-v1.0-qlora-exp",
+      "capability": "Experimental 4-bit NF4 QLoRA pairwise fine-tune (r=16)",
+      "architecture": "Qwen2.5-3B-Instruct 4-bit QLoRA",
+      "artifact": "models/phase3_qlora_adapter/",
+      "eval_artifact": "models/phase3_qlora_eval.json",
+      "cli": ".venv/bin/python scripts/judge_v3.py --use-adapter",
+      "status": "rejected_overfit",
+      "metrics": {
+        "train_acc": 0.8178,
+        "blind_temporal_holdout": 0.4886,
+        "unseen_external": 0.5067
+      }
+    },
+    {
+      "name": "clip-hook-v1.0",
+      "capability": "Best-of-N grounded title/hook rewriter, Stage-1.5 narrative triage & EN-export advisor",
+      "architecture": "Local Ollama qwen2.5:3b + factual-overlap anti-reward-hacking gate",
+      "artifact": null,
+      "eval_artifact": "REPORTS/04-phase2-local-llm-eval.md",
+      "cli": "python3 scripts/hook_studio.py",
+      "status": "active_studio",
+      "metrics": {
+        "factual_gate_pass_rate": 0.92
+      }
+    },
+    {
+      "name": "clip-edit-v1.0",
+      "capability": "Post-edit rendered video QA critic (audio dead-air, loudness, visual cuts, static shots, TikTok UI safe-zones + optional VL vision)",
+      "architecture": "Deterministic ffprobe/ffmpeg + NumPy signal analyzer + adaptive SQLite edit_policy (+ optional Qwen3.5-4B VL --vision)",
+      "artifact": "models/edit_policy.json",
+      "eval_artifact": null,
+      "cli": "python3 scripts/analyze_edit.py",
+      "status": "active_post_edit_critic",
+      "metrics": {
+        "learned_from_n_clips": 0
+      }
+    }
+  ],
+  "planned_versions": [
+    {
+      "name": "clip-rank-v2.1",
+      "target_window": "~Dec 18-21",
+      "upgrade": "Fused probe + acoustic delivery features + >=60 locked 1d/1w prospective surprises"
+    },
+    {
+      "name": "clip-edit-v1.1",
+      "target_window": "~Dec 12-18",
+      "upgrade": "Data-driven edit_policy.json thresholds learned from >=30 edit-tracked mature clips in SQLite"
+    },
+    {
+      "name": "clip-rank-v2.2",
+      "target_window": "~Jan 2-5",
+      "upgrade": "Multimodal-lite ensemble + cloud GPU bake-off with larger backbone (Qwen3.5-9B / Qwen4-35B-A3B)"
+    }
+  ]
+}
