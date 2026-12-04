@@ -35,25 +35,45 @@ TZ_RECIFE = timezone(timedelta(hours=-3))
 
 # Curated PT-BR & EN public TikTok handles in core domain (politics/debate, economics, history, podcast cuts)
 DEFAULT_TIKTOK_SOURCES: list[tuple[str, str, str]] = [
-    # (lang, niche_tag, profile_url)
+    # (lang, niche_tag, profile_url) — verified active public accounts
     ("pt", "politica_debate", "https://www.tiktok.com/@iclnoticias"),
     ("pt", "politica_debate", "https://www.tiktok.com/@meteorobrasil"),
     ("pt", "politica_debate", "https://www.tiktok.com/@ritavonhunty"),
     ("pt", "politica_debate", "https://www.tiktok.com/@chavosodausp"),
+    ("pt", "politica_debate", "https://www.tiktok.com/@midianinja"),
+    ("pt", "politica_debate", "https://www.tiktok.com/@galasfeios"),
+    ("pt", "politica_debate", "https://www.tiktok.com/@historiapublica"),
+    ("pt", "politica_debate", "https://www.tiktok.com/@tiagosantineli"),
+    ("pt", "politica_debate", "https://www.tiktok.com/@cnnbrasil"),
+    ("pt", "politica_debate", "https://www.tiktok.com/@bandjornalismo"),
+    ("pt", "politica_debate", "https://www.tiktok.com/@folha"),
+    ("pt", "politica_debate", "https://www.tiktok.com/@estadao"),
+    ("pt", "politica_debate", "https://www.tiktok.com/@cartacapital"),
+    ("pt", "politica_debate", "https://www.tiktok.com/@felipeneto"),
     ("pt", "politica_economia", "https://www.tiktok.com/@bbcnewsbrasil"),
     ("pt", "politica_economia", "https://www.tiktok.com/@professorhoc"),
-    ("pt", "politica_economia", "https://www.tiktok.com/@economistasincero"),
+    ("pt", "politica_economia", "https://www.tiktok.com/@oprimorico"),
+    ("pt", "politica_economia", "https://www.tiktok.com/@investnewsbr"),
     ("pt", "podcast_entrevista", "https://www.tiktok.com/@podpah"),
-    ("pt", "podcast_entrevista", "https://www.tiktok.com/@flowpodcast"),
     ("pt", "podcast_entrevista", "https://www.tiktok.com/@inteligencialtda"),
+    ("pt", "podcast_entrevista", "https://www.tiktok.com/@cortesdocasimiro"),
+    ("pt", "podcast_entrevista", "https://www.tiktok.com/@venuspodcast"),
     ("pt", "podcast_humor", "https://www.tiktok.com/@broxadasinistra"),
     ("pt", "educativo_historia", "https://www.tiktok.com/@vogalizandoahistoria"),
-    ("pt", "educativo_ciencia", "https://www.tiktok.com/@cienciatododia"),
+    ("pt", "educativo_historia", "https://www.tiktok.com/@buenasideias"),
+    ("pt", "educativo_ciencia", "https://www.tiktok.com/@nerdologia"),
+    ("pt", "educativo_ciencia", "https://www.tiktok.com/@manualdomundo"),
     ("en", "en_econ_politics", "https://www.tiktok.com/@garyseconomics"),
     ("en", "en_econ_politics", "https://www.tiktok.com/@moreperfectunion"),
-    ("en", "en_politics_debate", "https://www.tiktok.com/@zeteo"),
+    ("en", "en_econ_politics", "https://www.tiktok.com/@cnbc"),
     ("en", "en_politics_debate", "https://www.tiktok.com/@novaramedia"),
-    ("en", "en_politics_debate", "https://www.tiktok.com/@robertreich"),
+    ("en", "en_politics_debate", "https://www.tiktok.com/@thedailyshow"),
+    ("en", "en_politics_debate", "https://www.tiktok.com/@bbcnews"),
+    ("en", "en_politics_debate", "https://www.tiktok.com/@aljazeeraenglish"),
+    ("en", "en_politics_debate", "https://www.tiktok.com/@vox"),
+    ("en", "en_politics_debate", "https://www.tiktok.com/@dwnews"),
+    ("en", "en_politics_debate", "https://www.tiktok.com/@financialtimes"),
+    ("en", "en_podcast", "https://www.tiktok.com/@lexfridman"),
 ]
 
 OFF_FORMAT_MARKERS = ("estamos ao vivo", "live hoje", "assista agora", "miraculous", "pinkfong")
@@ -71,7 +91,7 @@ def fetch_tiktok_flat(url: str, playlist_end: int = 50) -> list[dict]:
         url,
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=95)
     except subprocess.TimeoutExpired:
         return []
     out: list[dict] = []
