@@ -16,6 +16,9 @@ Stores three normalized tables:
      and idempotent per `(clip_id, slot_key)`. Feeds Prism Reply causal lift checkpoints. It lives
      here (not in comments_telemetry.db) because it is video-grain telemetry like `daily_metrics`;
      `daily_metrics` stays untouched as the 1x/day long-term curve.
+  6. Prism Judge tables (`judge_items`, `human_judgments`, `judge_weight_versions`): the human-in-the-loop
+     judging pool, every judgment (append-only; undo only flags `undone`), and versioned learned weights
+     of the owner's judgment per task/confidence level. Managed by `judge_db.py` / `judge_weights.py`.
 """
 
 from __future__ import annotations
@@ -143,6 +146,82 @@ CREATE TABLE IF NOT EXISTS intraday_metrics (
     PRIMARY KEY (clip_id, observed_at_utc)
 );
 
+-- Prism Judge (human-in-the-loop judging). Comment text is never copied here: reply/comment items keep
+-- pointers (comment_id / draft_id / candidate index) into data/comments_telemetry.db.
+CREATE TABLE IF NOT EXISTS judge_items (
+    item_id TEXT PRIMARY KEY,
+    task_type TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL,
+    source TEXT,
+    group_key TEXT,
+    ref_json TEXT NOT NULL,
+    content_json TEXT,
+    model_json TEXT,
+    uncertainty REAL,
+    disagreement REAL,
+    outcome_status TEXT DEFAULT 'none',
+    outcome_json TEXT,
+    status TEXT DEFAULT 'open',
+    generator TEXT,
+    n_judgments INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS human_judgments (
+    judgment_id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL,
+    task_type TEXT NOT NULL,
+    format TEXT NOT NULL,
+    judge TEXT DEFAULT 'owner',
+    created_at_utc TEXT NOT NULL,
+    served_at_utc TEXT,
+    latency_ms INTEGER,
+    left_is TEXT,
+    shown_side TEXT,
+    is_repeat INTEGER DEFAULT 0,
+    repeat_of TEXT,
+    response TEXT,
+    choice TEXT,
+    strength TEXT,
+    pref_a REAL,
+    label REAL,
+    action TEXT NOT NULL,
+    edited_text TEXT,
+    edit_gate_json TEXT,
+    device TEXT,
+    input_method TEXT,
+    session_id TEXT,
+    config_version TEXT,
+    weight_version TEXT,
+    model_p REAL,
+    app_version TEXT,
+    undone INTEGER DEFAULT 0,
+    extra_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS judge_weight_versions (
+    version_id TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL,
+    method TEXT NOT NULL,
+    task_type TEXT NOT NULL,
+    level TEXT NOT NULL,
+    prior_weight REAL,
+    prior_accuracy REAL,
+    prior_strength REAL,
+    n REAL,
+    k REAL,
+    raw_accuracy REAL,
+    post_mean REAL,
+    ci_low REAL,
+    ci_high REAL,
+    weight REAL,
+    evidence_hash TEXT,
+    evidence_json TEXT,
+    PRIMARY KEY (version_id, task_type, level)
+);
+
+CREATE INDEX IF NOT EXISTS idx_judge_items_task ON judge_items(task_type, status);
+CREATE INDEX IF NOT EXISTS idx_judgments_item ON human_judgments(item_id);
+CREATE INDEX IF NOT EXISTS idx_judgments_task_time ON human_judgments(task_type, created_at_utc);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_intraday_slot ON intraday_metrics(clip_id, slot_key) WHERE slot_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_intraday_remote ON intraday_metrics(remote_id);
 CREATE INDEX IF NOT EXISTS idx_daily_metrics_date ON daily_metrics(observed_date);

@@ -18,6 +18,7 @@ All models share the **`Prism`** family using **`Prism <Archetype> <MAJOR>.<MINO
 | **Prism Quill 1.0** (`prism-quill-1.0`) | Grounded **hook & title writer**, Stage-1.5 triage & EN-export advisor | `python3 scripts/hook_studio.py` (local Ollama `qwen2.5:3b`) | **Active Studio** (`92%` factual-overlap gate pass rate) |
 | **Prism Cutter 1.0** (`prism-cutter-1.0`) | Post-edit **film critic & adaptive edit policy** for rendered `.mp4` files | `python3 scripts/analyze_edit.py` (`models/edit_policy.json`) | **Active Post-Edit Critic** (`~2s` CPU `ffmpeg`+NumPy; optional `--vision` VL mode) |
 | **Prism Reply 1.0** (`prism-reply-1.0`) | Calm, **ultra-natural PT-BR comment replies** (3–5/day) grounded in the clip + randomized **reply-lift experiment** | `python3 scripts/reply_studio.py` (+ `comments_db.py`, `data/comments_telemetry.db`) | **Draft Mode (human review)** — no fine-tuning; hard anti-AI/persona/grounding gates; `25%` control holdout |
+| **Prism Judge 1.0** (`prism-judge-1.0`, tool) | **Human-in-the-loop judging bench** (reply A/B, worth-replying, blind clip A/B); owner labels weighted by learned agreement with real outcomes | `python3 scripts/judge_app.py [--lan]` (+ `judge_pool.py`, `judge_weights.py`, `models/judge_tasks.json`, `web/`) | **Active Tool** — local only, never posts (see §3C) |
 | **Episode Scanner** | Fast `<0.2s` CPU sliding-window transcript pre-scanner | `python3 scripts/scan_transcript.py` | **Active** (`--window 40` and `--window 70`) |
 | **SQLite Telemetry & `1d`/`1w` Tracker** | Daily view/comment curves, **3×/day `intraday_metrics`**, `edit_metrics`, and `1d`/`1w` calibration | `scripts/telemetry_db.py` (`data/clip_telemetry.db`) + `scripts/prediction_tracker.py` | **Active — Mandatory for `Oracle 2.1` / `2.2` / `Cutter 1.1` / `Reply`** |
 
@@ -328,6 +329,29 @@ Public `yt-dlp --write-comments --skip-download -J` (nothing written to disk) ov
 
 ---
 
+## 3C. `Prism Judge 1.0` — Human-in-the-Loop Judging (owner labels with learned trust)
+
+Local web app where the owner judges ~50 items/day (~5 s each) on desktop (keys `1`–`5`, `N` nenhuma presta, `X` não responderia, `E` reescrever, `S` pular, `Z` desfazer) or phone (thumb bar + swipe). Full design and open questions: [`REPORTS/09-prism-judge.md`](../REPORTS/09-prism-judge.md).
+
+```bash
+cd web && npm install && npm run build && cd ..          # UI build (web/dist, gitignored)
+python3 scripts/judge_pool.py --replies 20 --worth --clips 40   # pool: Prism Reply drafts (local Ollama), comments, blind clip pairs
+python3 scripts/judge_pool.py --clip-scout data/staging/scout_<date>.jsonl   # optional: unposted scout candidates
+python3 scripts/judge_pool.py --refresh-outcomes        # grade scout pairs once both clips matured (>=168h)
+python3 scripts/judge_app.py [--lan]                    # 127.0.0.1:8765; --lan prints a phone URL with a per-run key
+python3 scripts/judge_weights.py --update               # new weight version when matured evidence changed (also on app start / stats)
+python3 scripts/judge_feedback.py                       # the feedback block the next reply batch will receive
+python3 scripts/judge_db.py --export reply_ab           # data/judge_export_reply_ab.jsonl with weight + group fold
+```
+
+**Storage (existing `data/clip_telemetry.db`, schema in `telemetry_db.py`):** `judge_items` (pool; pointers to comments/drafts, never comment text), `human_judgments` (append-only; canonical `choice`/`strength`/`pref_a`/`label`, raw display `response`, `left_is`, `is_repeat`/`repeat_of`, `latency_ms`, `device`, `input_method`, `config_version`, `weight_version`, `extra_json` with `reason_tags`/`reason_text`), `judge_weight_versions` (per version × task × level: prior, n, k, raw accuracy, posterior mean, 95% CI, weight, evidence summary).
+
+**Rules for agents:**
+1. The owner's judgments are NOT ground truth. Use the exported `weight` (learned task/level weight × latency factor) and never evaluate a model on rows from folds it trained on (`fold` = hash of the clip/source group).
+2. Weights move only through `judge_weights.py` resolvers against real outcomes (clip views within duration strata; ≥1 viewer reply within 72 h, class-balanced; posted-reply thread outcomes via preferred-vs-not concordance). Do not hand-edit weights; change priors in `models/judge_tasks.json` and bump `config_version`.
+3. Never generate judging drafts on `control_holdout` clips, never post from the app, never bind it publicly.
+4. New task types: add a registry entry (layout `pair`/`single`, renderer, formats, actions, prior, resolver) + a pool source in `judge_pool.py` + a renderer in `web/src/lib/tasks.js`.
+
 ## 4. Automated Twice-Weekly Maintenance & `1d`/`1w` Grading Cycle
 
 Runs **2×/week** (every 3.5 days via scheduled agent task, or runnable manually anytime):
@@ -378,6 +402,7 @@ Any agent auditing history, baselines, or rejected experiments should read:
 * [REPORTS/05-milestone1-ranker-v2.md](../REPORTS/05-milestone1-ranker-v2.md) — Comment-spark stylometry (`opinion_stance_hits`, `binary_debate_marker`, `comment_spark_proxy`), ephemeral Whisper ASR & Ranker v2 benchmark.
 * [REPORTS/06-wave2-1800-corpus-and-weekly-pipeline.md](../REPORTS/06-wave2-1800-corpus-and-weekly-pipeline.md) — Wave 2 `1,811`-clip corpus scale (`60%` `>=60s`) & weekly harvest pipeline.
 * [REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md) — Full `1,734`-clip GPU ASR, Ranker v2.2 (`57.36%` CV), QLoRA v1 overfitting diagnosis, and Zero-Shot Symmetric Logit Judge benchmark.
+* [REPORTS/09-prism-judge.md](../REPORTS/09-prism-judge.md) — Prism Judge: human-in-the-loop judging, active selection, format experiments, and learned (Beta-shrinkage) trust in the owner's labels vs real outcomes.
 * [REPORTS/08-v2-0-frozen-qwen3-4b-probe.md](../REPORTS/08-v2-0-frozen-qwen3-4b-probe.md) — **Model `v2.0` Champion breakthrough** (`60.27%` CV, `76.14%` blind temporal, `54.0%–55.3%` unseen creators, `0.25s/clip` GPU inference) and why frozen LLM probing beat 30M-parameter QLoRA by `+27.3 pp` and `18×` speed.
 
 ---

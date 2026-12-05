@@ -17,6 +17,7 @@ All models follow **`Prism <Archetype> <MAJOR>.<MINOR>`** (`prism-<archetype>-<M
 | **Prism Duel 1.0** (`prism-duel-1.0`) | **Head-to-head tie-breaker** — compares Clip A vs. Clip B symmetrically | Zero-Shot position-debiased single-forward-pass logit probability (no text generation) | **`51.14%`** blind (`>=60s: 60.0%`) · **`52.7%`** unseen creators (`<60s: 68.2%` on `Qwen2.5-3B`) | **Active Tie-Breaker** ([`judge_v3.py`](scripts/judge_v3.py)) |
 | **Prism Quill 1.0** (`prism-quill-1.0`) | **Grounded writer** — Best-of-N title/hook rewriter, Stage-1.5 narrative triage & EN-export advisor | Local Ollama `qwen2.5:3b` + hard factual-overlap anti-reward-hacking gate | **`92.0%`** factual-gate pass rate · **`0.0`** title-only score inflation | **Active Studio** ([`hook_studio.py`](scripts/hook_studio.py)) |
 | **Prism Reply 1.0** (`prism-reply-1.0`) | **Comment engagement** — calm, ultra-natural PT-BR replies (3–5/day) grounded in the clip, plus a randomized control-holdout experiment measuring causal reply lift | Local LLM drafts (Ollama `qwen2.5:3b` / `.venv` `Qwen3-4B`) + hard anti-AI, persona & transcript-grounding gates + heuristic Best-of-N (no fine-tuning) | Draft mode; Target Scorer picks comments by `P(>=1 viewer reply in 72h)` (AUC `0.771` vs `0.752` heuristic, clip-grouped CV) and lets the queue stay empty; `tau_hat` reported once each arm has `>=5` clips | **Draft Mode** ([`reply_studio.py`](scripts/reply_studio.py)) |
+| **Prism Judge 1.0** (`prism-judge-1.0`, tool) | **Human-in-the-loop judging bench** — owner judges reply pairs, worth-replying comments and blind clip pairs (desktop keys + phone swipe) | Stdlib server + Svelte 5 UI, task registry, Beta-shrinkage learned weights vs real outcomes | Weights start at priors and move only with matured outcomes | **Active Tool** ([`judge_app.py`](scripts/judge_app.py)) |
 | **Prism Cutter 1.0** (`prism-cutter-1.0`) | **Post-edit film critic** — audits rendered `.mp4` pacing, audio & UI safe zones before upload | Deterministic `ffprobe`/`ffmpeg` + NumPy (`~2s` CPU) + adaptive SQLite `edit_policy.json` + optional `--vision` VL | Actionable timestamped fixes (`PASS`/`WARN`/`FAIL`); auto-adapts into **Prism Cutter 1.1** at `>=30` mature edits | **Active Critic** ([`analyze_edit.py`](scripts/analyze_edit.py)) |
 
 *Archived / Legacy:* `Prism Sieve 1.0` (`models/ranker_v1.json`, Phase 1 baseline) · `Prism Duel 1.0-qlora` (experimental `r=16` QLoRA fine-tune — **rejected by blind promotion gate** after overfitting `81.8%` train vs `50.7%` unseen).
@@ -86,6 +87,11 @@ clip-ml-lab/
 │   ├── reply_target.py                # Prism Reply Target Scorer features & stdlib scoring (which comments to answer)
 │   ├── train_reply_target.py          # Target Scorer trainer: clip-grouped CV, decision-time gate, queue bar
 │   ├── harvest_external_comments.py   # Weekly public YouTube Shorts comment + creator-reply harvest
+│   ├── judge_app.py                   # Prism Judge local web app server (127.0.0.1; --lan for phone with access key)
+│   ├── judge_pool.py                  # Prism Judge pool builder (reply pairs via Prism Reply, comments, blind clip pairs)
+│   ├── judge_db.py                    # Prism Judge serving, append-only judgments, stats & weighted group-folded export
+│   ├── judge_weights.py               # Learned, versioned trust weights of the owner's judgments vs real outcomes
+│   ├── judge_feedback.py              # "Nenhuma presta" reasons + rewrites -> feedback block for the next reply batch
 │   ├── weekly_harvest.py              # Automated harvest, ephemeral ASR, SQLite sync & edit policy update
 │   ├── train_ranker_v1.py             # Prism Sieve 1.0 trainer & OOF calibrator
 │   ├── train_ranker_v2.py             # Prism Sieve 1.2 comment-spark + transfer trainer
@@ -98,6 +104,7 @@ clip-ml-lab/
 ├── models/
 │   ├── registry.json                  # Authoritative Prism model family registry
 │   ├── edit_policy.json               # Living Prism Cutter post-edit QA thresholds
+│   ├── judge_tasks.json               # Prism Judge task/format/action registry (priors, selection, reasons)
 │   ├── reply_target_scorer.json       # Prism Reply Target Scorer weights + CV metrics (no comment text)
 │   ├── v2_0_probe.json                # Prism Oracle 2.0 Champion artifact (Qwen3-4B PCA-24 + Stylometry-11)
 │   ├── v2_0_eval.json                 # Full Prism Oracle 2.0 CV, blind hold-out & unseen-channel metrics
@@ -106,7 +113,9 @@ clip-ml-lab/
 │   ├── ranker_v1.json                 # Prism Sieve 1.0 legacy baseline (5.7 KB)
 │   ├── ranker_v1_eval.json            # Prism Sieve 1.0 benchmark metrics
 │   └── phase3_qlora_eval.json         # Prism Duel 1.0 vs. Prism Duel 1.0-qlora blind benchmark
+├── web/                               # Prism Judge Svelte 5 + Vite UI (npm run build -> web/dist, served by judge_app.py)
 ├── tests/
+│   ├── test_prism_judge.py            # Prism Judge weighting / serving / feedback tests (synthetic data)
 │   ├── test_prism_reply.py            # Prism Reply unit tests (python3 -m unittest discover -s tests)
 │   └── fixtures/synthetic_own_comments.jsonl  # Synthetic (invented) own-comment staging example
 └── REPORTS/
@@ -117,14 +126,31 @@ clip-ml-lab/
     ├── 05-milestone1-ranker-v2.md     # Comment-spark stylometry, ephemeral ASR & Ranker v2 benchmark
     ├── 06-wave2-1800-corpus-and-weekly-pipeline.md  # Wave 2 1,811-clip scale & automated harvest pipeline
     ├── 07-phase3-qlora-vs-zeroshot-benchmark.md     # 1,734-clip GPU ASR & Prism Duel 1.0 vs QLoRA overfit eval
-    └── 08-v2-0-frozen-qwen3-4b-probe.md             # Prism Oracle 2.0 breakthrough (60.3% CV / 76.1% blind)
+    ├── 08-v2-0-frozen-qwen3-4b-probe.md             # Prism Oracle 2.0 breakthrough (60.3% CV / 76.1% blind)
+    └── 09-prism-judge.md                            # Prism Judge: human-in-the-loop judging with learned trust
 ```
 
 ---
 
-## Interactive Web Demo (Local & GitHub Pages Ready)
+## Prism Judge — Local Human-in-the-Loop Judging App
 
-Open [`docs/index.html`](docs/index.html) directly in any browser — or serve locally with `python3 -m http.server 8000` and visit `http://localhost:8000/docs/` (or enable GitHub Pages from the `/docs` folder).
+```bash
+cd web && npm install && npm run build && cd ..   # once (and after UI changes)
+python3 scripts/judge_pool.py --replies 20 --worth --clips 40   # fill the judging pool (local Ollama, zero cost)
+python3 scripts/judge_app.py          # http://127.0.0.1:8765  (this machine only)
+python3 scripts/judge_app.py --lan    # phone on the same Wi-Fi: open the printed URL (carries a per-run access key)
+```
+
+* **Tasks** ([`models/judge_tasks.json`](models/judge_tasks.json)): reply A vs B on the same comment (5-point scale + *nenhuma presta* with reasons, *não responderia*, *reescrever* → gold SFT example, *pular*), "worth replying?" (sim / talvez / não, swipe on phones), and blind clip A vs B (known-outcome pairs + scout candidates graded later). New tasks are a registry entry + a small renderer.
+* **Data quality:** randomized sides, ~5% swapped repeats (self-consistency, position bias), visible-time latency with fast-answer down-weighting, active selection of model-uncertain / disagreeing items, and format experiments compared in the stats page.
+* **Learned trust:** the owner's labels are not ground truth. [`judge_weights.py`](scripts/judge_weights.py) re-estimates a per-task / per-confidence weight from agreement with real outcomes (views, viewer replies, posted-reply thread outcomes) with Beta shrinkage from priors (replies 1.0, worth 0.7, clips 0.3), versioned with n / accuracy / CI. Exports carry the weight and a group fold for held-out honesty. Details: [Report 09](REPORTS/09-prism-judge.md).
+* **Feedback loop:** rejection reasons and rewrites feed the next Prism Reply draft batch ([`judge_feedback.py`](scripts/judge_feedback.py)).
+* **Private:** binds `127.0.0.1` by default, never posts anywhere, comments are read-only from `comments_telemetry.db`; judgments live in `clip_telemetry.db`. Never deploy it to a public host.
+* **Bancada:** the old Phase-1 demo, redesigned and scored by the real Prism Sieve 1.2 code path (video stays in the browser).
+
+## Interactive Web Demo (Frozen Phase 1, GitHub Pages)
+
+The maintained version of this demo is the *Bancada* section of Prism Judge. Open [`docs/index.html`](docs/index.html) directly in any browser — or serve locally with `python3 -m http.server 8000` and visit `http://localhost:8000/docs/` (or enable GitHub Pages from the `/docs` folder).
 
 * **100% client-side inference:** Runs browser JavaScript scoring with zero server uploads.
 * **Video & subtitle checks:** Drop any `.mp4`/`.mov`/`.webm` to inspect duration bucket, 9:16 vertical resolution, and opening audio dead air (Web Audio API), plus `.srt`/`.vtt` subtitles or pasted transcripts for live feature drivers and A/B title comparison.

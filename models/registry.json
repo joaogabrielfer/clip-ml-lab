@@ -1,7 +1,7 @@
 {
   "schema_version": "2.0",
   "family": "Prism",
-  "updated_at_utc": "2026-12-06T00:00:00Z",
+  "updated_at_utc": "2026-12-05T20:15:00+00:00",
   "naming_convention": "Prism <Archetype> <MAJOR>.<MINOR> (machine id: prism-<archetype>-<MAJOR>.<MINOR>, no 'v' prefix). Archetypes: Sieve (fast CPU noise filter), Oracle (flagship viral & comment-spark predictor), Duel (head-to-head A/B tie-breaker), Quill (grounded hook/title writer), Cutter (post-edit video/audio critic & adaptive policy), Reply (grounded natural comment-reply drafter + randomized reply-lift experiment).",
   "models": [
     {
@@ -211,6 +211,58 @@
       "id": "prism-oracle-2.2",
       "target_window": "~Jan 2-5",
       "upgrade": "Multimodal-lite ensemble (text + acoustics + vision) + cloud GPU bake-off with larger backbone (Qwen3.5-9B / Qwen4-35B-A3B)"
+    }
+  ],
+  "tools": [
+    {
+      "display_name": "Prism Judge 1.0",
+      "id": "prism-judge-1.0",
+      "archetype": "judge",
+      "version": "1.0",
+      "symbolism": "Human-in-the-loop judging bench: the owner judges reply pairs, worth-replying comments and blind clip pairs fast (desktop keys + phone swipe) to generate training signal whose weight is learned from real outcomes",
+      "architecture": "Stdlib Python server (scripts/judge_app.py) + Svelte 5/Vite static UI (web/); task registry models/judge_tasks.json; beta-shrinkage learned weights (scripts/judge_weights.py)",
+      "artifact": "models/judge_tasks.json",
+      "eval_artifact": null,
+      "cli": "python3 scripts/judge_app.py [--lan]",
+      "companion_clis": [
+        "python3 scripts/judge_pool.py --replies 20 --worth --clips 40",
+        "python3 scripts/judge_weights.py --update",
+        "python3 scripts/judge_feedback.py",
+        "python3 scripts/judge_db.py --export reply_ab"
+      ],
+      "data_store": "data/clip_telemetry.db (judge_items, human_judgments, judge_weight_versions); comments read-only from data/comments_telemetry.db",
+      "status": "active_human_in_the_loop_tool",
+      "metrics": {
+        "judgments_logged": 0
+      },
+      "tasks": [
+        "reply_ab",
+        "worth_reply",
+        "clip_ab"
+      ],
+      "weighting": {
+        "method": "beta-shrinkage-v1",
+        "prior_weights": {
+          "reply_ab": 1.0,
+          "worth_reply": 0.7,
+          "clip_ab": 0.3
+        },
+        "reference_accuracy": 0.8,
+        "max_weight": 1.5,
+        "outcome_resolvers": {
+          "reply_ab": "posted-reply concordance of residual 72h thread outcome (preferred vs not-preferred posted candidates)",
+          "worth_reply": ">=1 viewer reply within 72h, class-balanced",
+          "clip_ab": "higher mature log1p(views) within the same duration stratum"
+        }
+      },
+      "guardrails": [
+        "binds 127.0.0.1 by default; --lan requires a per-run access key for other devices",
+        "never posts to TikTok/YouTube",
+        "blind clip pairs: no channel, views or model score sent to the browser",
+        "judgments append-only (undo flags only)",
+        "exports carry learned weight + group fold (clip/source) for held-out honesty"
+      ],
+      "feedback_loop": "neither_good reasons + owner rewrites -> judge_feedback.py prompt block -> next judge_pool --replies batch (drafts tagged |fb:<hash>)"
     }
   ]
 }

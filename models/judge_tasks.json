@@ -1,0 +1,322 @@
+{
+  "schema_version": 1,
+  "config_version": "judge-config-1.1",
+  "notes": "Prism Judge task registry. Everything here is data: add a task by adding an entry (layout + renderer + formats) and, if it needs a new pool source or outcome resolver, one function in judge_pool.py / judge_weights.py. Bump config_version on any change; every judgment logs the version it was collected under.",
+  "daily_target": 50,
+  "repeat_rate": 0.05,
+  "repeat_min_gap": 8,
+  "fast_latency_ms": 1200,
+  "fast_weight_floor": 0.3,
+  "weighting": {
+    "method": "beta-shrinkage-v1",
+    "reference_accuracy": 0.8,
+    "max_weight": 1.5,
+    "level_strength": 10,
+    "ci": 0.95,
+    "unlabelled_level_factor": {
+      "maybe": 0.5,
+      "unspecified": 1.0,
+      "tie": 0.5
+    }
+  },
+  "formats": {
+    "pairwise5": {
+      "kind": "pairwise",
+      "label": "Escala de 5 pontos",
+      "options": [
+        {
+          "key": "1",
+          "value": -2,
+          "label": "Muito A"
+        },
+        {
+          "key": "2",
+          "value": -1,
+          "label": "A"
+        },
+        {
+          "key": "3",
+          "value": 0,
+          "label": "Empate"
+        },
+        {
+          "key": "4",
+          "value": 1,
+          "label": "B"
+        },
+        {
+          "key": "5",
+          "value": 2,
+          "label": "Muito B"
+        }
+      ]
+    },
+    "pairwise3": {
+      "kind": "pairwise",
+      "label": "A, empate ou B",
+      "options": [
+        {
+          "key": "1",
+          "value": -1,
+          "label": "A",
+          "strength": "unspecified"
+        },
+        {
+          "key": "3",
+          "value": 0,
+          "label": "Empate"
+        },
+        {
+          "key": "5",
+          "value": 1,
+          "label": "B",
+          "strength": "unspecified"
+        }
+      ]
+    },
+    "single5": {
+      "kind": "rating",
+      "label": "Nota de 1 a 5 (um lado só)",
+      "options": [
+        {
+          "key": "1",
+          "value": 1,
+          "label": "Ruim"
+        },
+        {
+          "key": "2",
+          "value": 2,
+          "label": "Fraca"
+        },
+        {
+          "key": "3",
+          "value": 3,
+          "label": "Ok"
+        },
+        {
+          "key": "4",
+          "value": 4,
+          "label": "Boa"
+        },
+        {
+          "key": "5",
+          "value": 5,
+          "label": "Ótima"
+        }
+      ]
+    },
+    "ternary": {
+      "kind": "label",
+      "label": "Sim, talvez ou não",
+      "options": [
+        {
+          "key": "1",
+          "value": 1.0,
+          "choice": "yes",
+          "label": "Sim",
+          "swipe": "right"
+        },
+        {
+          "key": "2",
+          "value": 0.5,
+          "choice": "maybe",
+          "label": "Talvez",
+          "swipe": "up"
+        },
+        {
+          "key": "3",
+          "value": 0.0,
+          "choice": "no",
+          "label": "Não",
+          "swipe": "left"
+        }
+      ]
+    },
+    "binary": {
+      "kind": "label",
+      "label": "Sim ou não",
+      "options": [
+        {
+          "key": "1",
+          "value": 1.0,
+          "choice": "yes",
+          "label": "Sim",
+          "swipe": "right"
+        },
+        {
+          "key": "3",
+          "value": 0.0,
+          "choice": "no",
+          "label": "Não",
+          "swipe": "left"
+        }
+      ]
+    }
+  },
+  "actions": {
+    "neither_good": {
+      "key": "n",
+      "label": "Nenhuma presta",
+      "asks_reason": true,
+      "reasons": [
+        {
+          "id": "robotic",
+          "label": "Parece robô",
+          "hint": "soou artificial, cara de IA ou de redação"
+        },
+        {
+          "id": "invented",
+          "label": "Inventa coisa",
+          "hint": "afirmou algo que não está no corte"
+        },
+        {
+          "id": "off_topic",
+          "label": "Não tem a ver com o comentário",
+          "hint": "ignorou o que a pessoa disse"
+        },
+        {
+          "id": "takes_side",
+          "label": "Toma lado",
+          "hint": "opinou ou tomou partido com a voz da página"
+        },
+        {
+          "id": "generic",
+          "label": "Genérica, sem graça",
+          "hint": "serviria para qualquer comentário"
+        },
+        {
+          "id": "no_conversation",
+          "label": "Não puxa conversa",
+          "hint": "ninguém responderia isso"
+        },
+        {
+          "id": "bad_portuguese",
+          "label": "Português estranho",
+          "hint": "frase truncada, concordância errada"
+        },
+        {
+          "id": "too_long",
+          "label": "Longa demais",
+          "hint": "passou do tamanho de comentário de celular"
+        }
+      ]
+    },
+    "no_reply": {
+      "key": "x",
+      "label": "Não responderia"
+    },
+    "edit": {
+      "key": "e",
+      "label": "Reescrever"
+    },
+    "skip": {
+      "key": "s",
+      "label": "Pular"
+    }
+  },
+  "tasks": [
+    {
+      "id": "reply_ab",
+      "order": 1,
+      "enabled": true,
+      "label": "Qual resposta é melhor?",
+      "short": "Respostas",
+      "layout": "pair",
+      "renderer": "reply_pair",
+      "prompt": "Qual resposta você postaria nesse comentário?",
+      "prior_weight": 1.0,
+      "prior_strength": 20,
+      "outcome_resolver": "reply_posted_concordance",
+      "formats": [
+        {
+          "id": "pairwise5",
+          "share": 0.8
+        },
+        {
+          "id": "pairwise3",
+          "share": 0.1
+        },
+        {
+          "id": "single5",
+          "share": 0.1
+        }
+      ],
+      "actions": [
+        "neither_good",
+        "no_reply",
+        "edit",
+        "skip"
+      ],
+      "selection": {
+        "uncertainty": 0.55,
+        "disagreement": 0.25,
+        "novelty": 0.2,
+        "temperature": 0.15
+      }
+    },
+    {
+      "id": "worth_reply",
+      "order": 2,
+      "enabled": true,
+      "label": "Vale responder?",
+      "short": "Vale responder?",
+      "layout": "single",
+      "renderer": "comment_single",
+      "prompt": "Esse comentário puxa conversa se a página responder?",
+      "prior_weight": 0.7,
+      "prior_strength": 20,
+      "outcome_resolver": "comment_viewer_replies_72h",
+      "formats": [
+        {
+          "id": "ternary",
+          "share": 0.85
+        },
+        {
+          "id": "binary",
+          "share": 0.15
+        }
+      ],
+      "actions": [
+        "skip"
+      ],
+      "selection": {
+        "uncertainty": 0.6,
+        "disagreement": 0.0,
+        "novelty": 0.4,
+        "temperature": 0.15
+      }
+    },
+    {
+      "id": "clip_ab",
+      "order": 3,
+      "enabled": true,
+      "label": "Qual corte vai mais longe?",
+      "short": "Cortes",
+      "layout": "pair",
+      "renderer": "clip_pair",
+      "prompt": "Qual desses cortes teria mais views? (às cegas: sem canal, sem números)",
+      "prior_weight": 0.3,
+      "prior_strength": 20,
+      "outcome_resolver": "clip_views_within_bucket",
+      "formats": [
+        {
+          "id": "pairwise5",
+          "share": 0.8
+        },
+        {
+          "id": "pairwise3",
+          "share": 0.2
+        }
+      ],
+      "actions": [
+        "skip"
+      ],
+      "selection": {
+        "uncertainty": 0.5,
+        "disagreement": 0.3,
+        "novelty": 0.2,
+        "temperature": 0.15
+      }
+    }
+  ]
+}

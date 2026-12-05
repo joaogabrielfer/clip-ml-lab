@@ -600,7 +600,8 @@ def _parse_json_obj(raw: str) -> tuple[dict[str, Any] | None, str | None]:
 # ---------------------------------------------------------------------------
 
 def build_prompt(style: str, comment: str, title: str, excerpt: str, n: int,
-                 anchors: dict[str, list[dict[str, Any]]], caption: str = "", target_category: str | None = None) -> str:
+                 anchors: dict[str, list[dict[str, Any]]], caption: str = "", target_category: str | None = None,
+                 feedback: str = "") -> str:
     shots = list(SEED_FEWSHOTS[style])
     ranked = sorted(anchors.get(style, []),
                     key=lambda x: (x.get("source", "creator_reply") != "creator_reply", -(x.get("score") or 0)))
@@ -625,7 +626,8 @@ def build_prompt(style: str, comment: str, title: str, excerpt: str, n: int,
         + (f"SOBRE O COMENTÁRIO: {CATEGORY_HINT[target_category]}.\n" if target_category in CATEGORY_HINT else "")
         + "\n"
         f"exemplos de tom (só referência de jeito; NÃO copie nem reaproveite frases deles):\n{shot_txt}\n\n"
-        f"TÍTULO DO CORTE: {title or '(sem título)'}\n"
+        + (f"{feedback.strip()}\n\n" if feedback else "")
+        + f"TÍTULO DO CORTE: {title or '(sem título)'}\n"
         + (f"DESCRIÇÃO DO POST (fonte, nome do programa etc.): {caption[:500]}\n" if caption else "")
         + f"TRECHO DO CORTE: {excerpt}\n\n"
         f'COMENTÁRIO PRA RESPONDER: "{comment}"\n\n'
@@ -648,7 +650,9 @@ def generate_replies(
     caption: str = "",
     fluency_check: bool = True,
     judge_call: Callable[[str], tuple[dict[str, Any] | None, str | None]] | None = None,
+    feedback: str = "",
 ) -> dict[str, Any]:
+    """`feedback`: optional owner-feedback block from Prism Judge (judge_feedback.py) appended to every prompt."""
     llm_call = llm_call or (lambda p: call_ollama(p))
     judge_call = judge_call or llm_call
     anchors = anchors if anchors is not None else load_anchors()
@@ -672,7 +676,7 @@ def generate_replies(
         style_pass: list[dict[str, Any]] = []
         for _round in range(max(1, rounds)):
             out, err = llm_call(build_prompt(style, comment, title, excerpt, n_per_style, anchors, caption,
-                                             target_category))
+                                             target_category, feedback))
             if err or not out:
                 errors.append(f"{style}:{err}")
                 continue
