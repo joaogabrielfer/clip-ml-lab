@@ -174,5 +174,11 @@ Full commands, staging-file format, and the daily loop live in [`docs/AGENT-INTE
 * Styles: `concrete_question`, `clip_detail_hook`, `light_banter`, plus `community_handoff` for viewer questions the clip cannot answer. Ranking is category-aware and penalizes clip details that share no topic word with the comment.
 * Caps: `<= 5/day`, `<= 2/video`, `1/thread`; toxic and noise comments are never targets. Drafts are human-reviewed during the first 2–3 days; the scripts never post.
 
+### 7.3b Reply Target Scorer (which comments to answer)
+* Label: viewer replies within 72h of an own top-level comment (`>=1`, `>=3`); only comments observed `>= 72h`; clips with any page/creator reply excluded (feedback-contamination guard, since imports keep only the latest counters).
+* Features must be decision-time consistent: likes/day, clip comment volume, clip age when the comment was posted, and `prov_side` (provocation / side-taking rule category). Lifetime likes and scrape-time comment age are evaluated but never deployed.
+* L2 logistic probe, clip-grouped 5-fold CV with inside-fold scaling; low-value comments (slogans/praise, `<25` chars, noise, bare links) are filtered before scoring. Promotion gate: beat the current heuristic queue and a fitted likes-velocity model on PR-AUC(≥1) + PR-AUC(≥3) + PR-AUC(≥1 | likes ≤ 3).
+* Queue bar: `P(>=1 reply) >= 2 × base rate`; the daily queue is allowed to be empty.
+
 ### 7.4 De-Confounding Contract for `Prism Oracle 2.1+`
 `Total Forecast = Prism Oracle (pre-publication clip score) + Expected Reply Lift (tau_hat / future reply-lift model)`. Oracle training uses `comments_db.py --export-treatment` labels only via `pair_allowed(..., "same_treatment")` or `deconfound_log_target(..., tau_hat)`, never as features.

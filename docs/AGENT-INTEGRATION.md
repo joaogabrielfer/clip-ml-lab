@@ -244,11 +244,14 @@ Style is inferred (`?` → `concrete_question`, laughter → `light_banter`, ref
 
 ### Step 2 — Daily reply loop (draft mode for the first 2–3 days)
 ```bash
-# 1. Build today's queue: triage (skips noise/insults/own/answered threads), caps (<=5/day, <=2/video,
-#    1/thread), randomizes newly reached clips (25% control_holdout -> skipped), drafts 3 styles each
-#    (+ community_handoff for viewer questions). Queue priority: question 1.0 > criticism 0.85 > humor 0.35 >
-#    opinion 0.3 > praise/slogan 0.15 (own data: questions average 5.5 thread replies vs 0.7 opinion, 0.45 praise).
+# 1. Build today's queue: skips noise/insults/own/answered threads AND low-value comments (slogans/praise,
+#    <25 chars, bare links), ranks the rest by the Prism Reply Target Scorer P(>=1 viewer reply in 72h),
+#    keeps only comments with P >= queue_min_score (2x base rate, ~0.34), applies caps (<=5/day, <=2/video,
+#    1/thread), randomizes newly reached clips (25% control_holdout -> skipped) and drafts 3 styles each
+#    (+ community_handoff for viewer questions). THE QUEUE MAY BE EMPTY: that is the intended outcome on days
+#    without good targets (see `empty_reason` / `best_below_threshold`). Do not lower the bar to fill slots.
 python3 scripts/reply_studio.py --queue --generate
+#    Overrides (use sparingly): --min-score 0.25  |  --include-low-value
 #    Higher-quality drafts (GPU, recommended when free):
 .venv/bin/python scripts/reply_studio.py --queue --generate --backend transformers
 
@@ -269,6 +272,36 @@ python3 scripts/comments_db.py --log-reply --clip-id "post-178-example-slug"   -
 * **Known limits:** lowercase invented names, and claims built entirely from transcript words but recombined into a false statement, can still pass. Keep human review on during draft mode.
 * **Autonomy switch:** after 2–3 days of reviewed drafts with near-zero edits, the agent may post the top candidate directly, but must still run `--log-reply` for every post. This script never posts on its own.
 * **Never reply on `control_holdout` clips** (`--log-reply` hard-blocks them, even with `--force-caps`). Do not skip queue items to "choose" clips; the queue order is the randomization order.
+
+### Step 2B — `Prism Reply Target Scorer` (which comments are worth replying to)
+Data-driven target selection, trained on own-channel comment threads (`scripts/reply_target.py` = stdlib features + scoring; `scripts/train_reply_target.py` = NumPy trainer; artifact `models/reply_target_scorer.json`, weights/metrics only, **no comment text**).
+
+```bash
+python3 scripts/comments_db.py --reclassify               # re-run rule categories after lexicon updates
+python3 scripts/train_reply_target.py                     # clip-grouped CV report + gated artifact (also run by weekly_harvest.py)
+python3 scripts/train_reply_target.py --no-write          # evaluate only
+.venv/bin/python scripts/train_reply_target.py --no-write --embeddings   # Qwen3-4B embedding experiment (GPU)
+python3 scripts/analyze_comments.py --what-gets-replies   # human-review breakdown tables
+```
+* **Label:** viewer replies within **72h** of a top-level own comment (`y1 >= 1`, `y3 >= 3`). The fixed horizon removes exposure bias (older comments simply had more time), so only comments observed for `>= 72h` are used.
+* **Feedback-contamination guard:** clips where the page (or any creator account) replied are excluded entirely. The comment import keeps only the latest counters (no pre-reply history), so treated clips can never be used for training.
+* **New rule categories:** `provocation` (ideology lexicon + contradiction marker / irony / question, e.g. "comunista que joga X de empresa bilionária", "escolheu logo a única burguesa kkkk") and `side_taking_debate` ("arroz é por cima", "ainda boto farinha"). Slogans ("presidente 2030", "votar nele em 2030") and support ("tá certo ele", "um dos poucos que…") count as `praise`.
+* **Decision-time consistency:** features must mean the same at queue time (fresh comments) as in training. Lifetime likes and "comment age at scrape time" are collection artifacts (a fresh comment would be penalized for being young), so models using them are evaluated for reference but are **not deployable**. Deployable candidates: `likes_velocity` (likes/day), `decision_time` (likes/day, clip comment volume, clip age when the comment was posted, `prov_side` = provocation or side-taking), `decision_time_plus_length`, `text_only`.
+* **Selection & gate:** clip-grouped 5-fold CV on the eligible pool; selection = PR-AUC(≥1) + PR-AUC(≥3) + PR-AUC(≥1 | likes ≤ 3, the decision-time regime). Promotion requires beating the current heuristic queue (champion) **and** the fitted 1-feature likes-velocity model. Raw-score baselines are reported but not refit per fold (which favors them in pooled OOF ranking). If not promoted, the queue falls back to the legacy heuristic plus the low-value filter.
+* **First fit (764 untreated comments observed ≥72h, 433 eligible across 49 clips, eligible base rate 21%):**
+
+| Ranker (eligible pool, OOF) | AUC ≥1 | PR-AUC ≥1 | AUC ≥3 | PR-AUC ≥3 | AUC ≥1, ≤3 likes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`decision_time` (deployed)** | **0.771** | **0.530** | 0.881 | **0.538** | **0.633** |
+| Current heuristic queue (champion) | 0.752 | 0.529 | 0.924 | 0.387 | 0.565 |
+| `likes_velocity` (fitted) | 0.730 | 0.508 | 0.900 | 0.474 | 0.510 |
+| `text_only` (25 text features) | 0.524 | 0.251 | 0.568 | 0.194 | 0.538 |
+| Lifetime likes, raw (not deployable) | 0.773 | 0.583 | 0.949 | 0.556 | 0.592 |
+| Rule category only | 0.494 | 0.222 | 0.545 | 0.072 | 0.499 |
+
+  Standardized coefficients: likes/day `+0.81`, clip comment volume `+0.29`, `prov_side` `+0.24`, clip age when commented `−0.22` (early comments on a clip get more threads). OOF tiers: top 10% → 68% get replies (39% get ≥3, mean 6.9 replies); rest → 12%. **Queue bar** `P >= 0.335` (2× base rate): 13% of eligible comments pass, OOF reply rate 56% (30% ≥3) vs 16% for rejected. Frozen `Qwen3-4B` embeddings (PCA-8/16 inside fold) did **not** improve the text signal at this N and are not deployed.
+* **What gets replies (own data, 72h label, untreated):** base 17%; `provocation` 41% (2.4×, mean 5.9 replies), `side_taking_debate` 29%, contradiction markers 60% (small n), comments `<25` chars 8.5%, praise markers 9%, noise 0%. Within every likes bucket, provocation/side-taking comments get replies more often than others (0 likes: 19% vs 10%). Plain questions (once provocations are split out) are only 13.5%.
+* **Known limits:** small N (~92 positives), likes partly reflect replies (reverse causality), and only ~23 comments younger than 72h exist to validate the fresh-comment regime directly. Re-fit weekly; the gate keeps the previous behavior if a re-fit loses.
 
 ### Step 3 — Causal measurement & de-confounding for `Prism Oracle 2.1`
 ```bash
@@ -327,6 +360,8 @@ python3 scripts/cleanup_media.py
 | `data/qwen3_4b_embeddings.npz` | Local cache of frozen 2,560-dim `Qwen3-4B-Instruct-2507` hidden embeddings (reused across retraining runs in seconds) |
 | `REPORTS/weekly_harvest_log.jsonl` | Audit log of every harvest run (net new clips, ASR count, disk space, cleanup audit) |
 | `data/comments_telemetry.db` | Prism Reply: own + external comments, drafts, posted replies with T0 snapshots, randomized experiment, `T+6h/24h/72h` outcomes |
+| `models/reply_target_scorer.json` (tracked) | Prism Reply Target Scorer weights, scaler, CV metrics and queue bar (no comment text) |
+| `data/reply_target_embeddings.npz` | Optional Qwen3-4B comment-embedding cache for the scorer experiment (local only) |
 | `data/reply_style_anchors.json` | Few-shot style anchors: creator replies first, high-performing calm viewer-to-viewer replies as fallback (`source` field; local only) |
 | `data/staging/own_comments_*.jsonl` | TikTok Studio own-comment exports awaiting/after `--import-own` |
 

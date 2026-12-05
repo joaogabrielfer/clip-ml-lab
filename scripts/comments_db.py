@@ -63,7 +63,7 @@ DEFAULT_CONTROL_PER_BLOCK = 1
 DEFAULT_BLOCK_SIZE = 4
 EXPERIMENT_SALT_VERSION = "prism-reply-exp-v1"
 REPLY_MODEL_VERSION = "prism-reply-1.0"
-CATEGORIES = ("criticism", "question", "humor", "praise", "opinion", "noise")
+CATEGORIES = ("provocation", "side_taking_debate", "criticism", "question", "humor", "praise", "opinion", "noise")
 REPLY_STYLES = ("concrete_question", "clip_detail_hook", "light_banter", "community_handoff")
 
 SCHEMA_SQL = """
@@ -346,7 +346,9 @@ CRITICISM_RE = re.compile(
 PRAISE_RE = re.compile(
     r"(\bverdade\b|\bperfeit|\bexcelente\b|\bfalou tudo\b|\bdisse tudo\b|\bconcordo\b|\bbrab[oa]\b|"
     r"\bmonstro\b|\baula\b|\bsensacional\b|\bl[uú]cid|\bmelhor\b|\bgênio\b|\bgenio\b|\bincr[ií]vel\b|"
-    r"\bfoda\b|\btop\b|\bmassa\b|\bbom demais\b|\bisso a[ií]\b|\bexatamente\b|👏|❤|🔥|💯|🙌)"
+    r"\bfoda\b|\btop\b|\bmassa\b|\bbom demais\b|\bisso a[ií]\b|\bexatamente\b|👏|❤|🔥|💯|🙌|"
+    r"\bt[aá] cert[oa]\b|\best[aá] cert[oa]\b|\bum dos poucos\b|\b(me|nos) representa\b|\borgulho\b|"
+    r"\bprecisamos de mais\b|\bque homem\b|\bque cara\b)"
 )
 TOXIC_RE = re.compile(
     r"(\bburr[oa]s?\b|\bidiota|\bimbecil|\bot[aá]ri[oa]|\blixo\b|\bvagabund|\bcanalha|\bretardad|"
@@ -356,8 +358,44 @@ TOXIC_RE = re.compile(
 )
 SLOGAN_RE = re.compile(  # support / campaign slogans ("fulano presidente 2030", "chega de X", "fora X")
     r"(\b(presidente|governador|prefeito|senador|deputad[oa])\s+20\d\d\b|\bchega de\b|^fora \w+|\bviva (o|a)?\s*\w+|"
-    r"\b(vota|votem|voto)\s+n[oa]\b|\b20\d\d\s*(é|e)\s+(dele|dela)\b)"
+    r"\b(vota|votem|voto)\s+n[oa]\b|\b20\d\d\s*(é|e)\s+(dele|dela)\b|\bvot(ar|o|aria|arei)\b.{0,25}\b20\d\d\b|"
+    r"\b20\d\d\b.{0,15}\b(presidente|vote|votar)\b)"
 )
+# Ideology / contradiction lexicon: in own data, comments pointing out an ideological contradiction or
+# provocation ("comunista que joga X de empresa bilionária") are the strongest thread starters.
+IDEOLOGY_RE = re.compile(
+    r"\b(comunis\w*|capitalis\w*|socialis\w*|marxis\w*|burgu\w*|proletari\w*|esquerd\w*|direita\w*|liberal\w*|"
+    r"populis\w*|bilion\w*|milion[aá]ri\w*|lucro\w*|patr[aã]o|patr[oõ]es|empres[aá]ri\w*|trabalhador\w*|"
+    r"classe (trabalhadora|m[eé]dia|rica|oper[aá]ria|dominante)|pobre\w*|rico|ricos|rica|ricas|mercado|"
+    r"propriedade privada|imposto\w*|iphone|mais.valia|explora\w*|revolu\w*|elite\w*|ancap\w*|sistema|"
+    r"neoliberal\w*|fascis\w*|anarquis\w*|meios de produ\w*)\b"
+)
+CONTRADICTION_RE = re.compile(
+    r"(\bmais (capitalista|burgu\w*|rico|liberal|consumista)\b|"
+    r"\b(comunista|socialista|esquerdista|marxista)s? (que|de|com|usando|joga|jogando|tem|compra|no|na)\b|"
+    r"\blogo (a|o|um|uma) (única|unica|unico|único|mais)\b|\btentando ser\b|\bhip[oó]crit|\bhipocrisia|\bcontradi|"
+    r"\bde empresa\b|\bmas (usa|tem|joga|compra|vive|anda|come|usou)\b|\bcom (iphone|nike|carr[aã]o)\b|"
+    r"\b[uú]nica burgu|\bpraticando o\b|\bem plena\b)"
+)
+SIDE_TAKING_RE = re.compile(
+    r"(\b[eé] por (cima|baixo)\b|\bprefiro\b|\b(eu|ainda|s[oó]) (boto|coloco|ponho|como|uso|jogo|bebo)\b|"
+    r"\bpra mim (é|e|o|a|tem)\b|\bmelhor que\b|\bpior que\b|\bsou mais\b|\bquem (prefere|gosta|come|bota)\b|"
+    r"\bse (n|nao|não) \w+.{0,30}\b(n|nao|não) (é|e)\b|\bnada a ver\b|\btime (do|da|dos|das)\b|"
+    r"\bou [a-zà-ÿ]+\?)"
+)
+
+
+def is_provocation(low: str) -> bool:
+    """Ideological contradiction / provocation: ideology term + contradiction marker, laughter or question."""
+    if not IDEOLOGY_RE.search(low):
+        return False
+    return bool(CONTRADICTION_RE.search(low) or LAUGH_RE.search(low) or "😂" in low or "🤣" in low or "?" in low)
+
+
+def is_side_taking(low: str) -> bool:
+    return bool(SIDE_TAKING_RE.search(low))
+
+
 NOISE_EXACT = {"up", "primeiro", "first", "salve", "opa", "eae", "e ai", "oi", "aa", "aaa", ".", "..", "...",
                "?", "!", "top", "boa", "vdd", "sim", "nao", "não", "ok", "kk", "rs"}
 
@@ -375,10 +413,14 @@ def classify_comment(text: str) -> dict[str, Any]:
     only_laugh = re.fullmatch(r"[\s!?.]*(k+|(ha)+h?|(rs)+|kk\w*)[\s!?.]*", no_emoji)
     if only_laugh:
         return {"category": "humor", "is_toxic": is_toxic}
-    if CRITICISM_RE.search(low):
-        return {"category": "criticism", "is_toxic": is_toxic}
     if SLOGAN_RE.search(low):
         return {"category": "praise", "is_toxic": is_toxic}  # slogans behave like support/praise
+    if is_provocation(low):
+        return {"category": "provocation", "is_toxic": is_toxic}
+    if CRITICISM_RE.search(low):
+        return {"category": "criticism", "is_toxic": is_toxic}
+    if is_side_taking(low):
+        return {"category": "side_taking_debate", "is_toxic": is_toxic}
     if "?" in raw or QUESTION_START_RE.search(low):
         return {"category": "question", "is_toxic": is_toxic}
     if LAUGH_RE.search(low) or "😂" in raw or "🤣" in raw:
@@ -704,6 +746,24 @@ def import_ytdlp_info(
             "channel_handle": handle, "comments_fetched": len(comments), "top_level": n_top,
             "creator_replies": n_creator, "views": info.get("view_count"),
             "comment_count": info.get("comment_count"), "title": info.get("title")}
+
+
+def reclassify(db_path: Path = COMMENTS_DB_PATH) -> dict[str, Any]:
+    """Re-runs the rule classifier on every non-manual comment (after rule/lexicon updates)."""
+    conn = connect(db_path)
+    changed = 0
+    with conn:
+        for r in conn.execute("SELECT comment_id, text, category FROM comments WHERE category_source != 'manual' "
+                              "OR category_source IS NULL").fetchall():
+            cls = classify_comment(r["text"])
+            if cls["category"] != r["category"]:
+                changed += 1
+            conn.execute("UPDATE comments SET category = ?, is_toxic = ?, category_source = 'rule' WHERE comment_id = ?",
+                         (cls["category"], int(cls["is_toxic"]), r["comment_id"]))
+    counts = {row[0]: row[1] for row in conn.execute(
+        "SELECT category, COUNT(*) FROM comments WHERE source_type='own' GROUP BY 1")}
+    conn.close()
+    return {"changed": changed, "own_categories": counts}
 
 
 def set_category(comment_id: str, category: str, db_path: Path = COMMENTS_DB_PATH) -> dict[str, Any]:
@@ -1452,6 +1512,7 @@ def main() -> int:
     g.add_argument("--export-treatment", type=Path, metavar="OUT_JSON",
                    help="Write per-clip treatment labels for Oracle 2.1 de-confounding.")
     g.add_argument("--set-category", nargs=2, metavar=("COMMENT_ID", "CATEGORY"), help="Manual category override.")
+    g.add_argument("--reclassify", action="store_true", help="Re-run rule categories on all non-manual comments.")
     g.add_argument("--summary", action="store_true", help="Print DB summary (default).")
 
     p.add_argument("--clip-id", default="")
@@ -1525,6 +1586,8 @@ def main() -> int:
         for v in labels.values():
             counts[v["status"]] = counts.get(v["status"], 0) + 1
         res = {"written": str(args.export_treatment), "n_clips": len(labels), "by_status": counts}
+    elif args.reclassify:
+        res = reclassify(args.db)
     elif args.set_category:
         res = set_category(args.set_category[0], args.set_category[1], args.db)
     else:

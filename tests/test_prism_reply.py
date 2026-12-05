@@ -22,6 +22,8 @@ import analyze_comments  # noqa: E402
 import comments_db as cdb  # noqa: E402
 import harvest_external_comments as hec  # noqa: E402
 import reply_studio as rs  # noqa: E402
+import reply_target as rt  # noqa: E402
+import train_reply_target as trt  # noqa: E402
 import telemetry_db as tdb  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "fixtures" / "synthetic_own_comments.jsonl"
@@ -491,10 +493,153 @@ class TestDraftModeRegressions(unittest.TestCase):
         self.assertIn("community_handoff", seen_styles)
 
 
+class TestReplyTargetScorer(Base):
+    """Prism Reply Target Scorer: categories, decision-time features, labels, training gate, data-driven queue."""
+
+    def test_new_categories_from_own_data_patterns(self):
+        cases = {
+            "comunista que joga FIFA de empresa bilionária": "provocation",
+            "esse comunista é mais capitalista que eu😂": "provocation",
+            "escolheu logo a única burguesa do anime kkkk": "provocation",
+            "ele tentando ser populista kkkk": "provocation",
+            "arroz é por cima": "side_taking_debate",
+            "ainda boto farinha": "side_taking_debate",
+            "se n joga online nao é bom": "side_taking_debate",
+            "Fulano presidente 2030": "praise",
+            "ansiosa pra votar nele em 2030": "praise",
+            "tá certo ele, tem que honrar a luta": "praise",
+            "brabo": "praise",
+        }
+        for text, cat in cases.items():
+            self.assertEqual(cdb.classify_comment(text)["category"], cat, text)
+
+    def test_features_and_low_value_filter(self):
+        f = rt.extract_features("comunista que joga FIFA de empresa bilionária", 10, 5.0, 2.0, 30)
+        self.assertEqual(f["prov_side"], 1.0)
+        self.assertEqual(f["contradiction"], 1.0)
+        self.assertGreater(f["log_likes_per_day"], f["log_likes"])  # 10 likes in 5h -> 48/day
+        self.assertEqual(rt.is_low_value("Fulano presidente 2030 pra sempre", "praise"), "low_value_category:praise")
+        self.assertEqual(rt.is_low_value("muito bom", "opinion"), "too_short")
+        self.assertEqual(rt.is_low_value("https://vt.tiktok.com/abcdefghijk/", "opinion"), "link_only")
+        self.assertIsNone(rt.is_low_value("comunista que joga FIFA de empresa bilionária", "provocation"))
+
+    def _synthetic_training_db(self, n_clips: int = 30, per_clip: int = 8) -> None:
+        """Synthetic comments whose 72h viewer replies depend on likes velocity and provocation."""
+        import random
+
+        rng = random.Random(3)
+        templates = [("comunista que joga videogame de empresa bilionária kkkk", True),
+                     ("esse cara é mais capitalista que eu kkkk", True),
+                     ("arroz é por cima e ninguém me convence", True),
+                     ("gostei muito desse trecho do corte aqui", False),
+                     ("isso aí faz sentido pra muita gente", False),
+                     ("assisti o vídeo inteiro hoje cedo", False)]
+        conn = cdb.connect(self.cdb_path)
+        collected = T_NOW
+        with conn:
+            for c in range(n_clips):
+                cid = f"tr_clip_{c}"
+                tdb.link_post(clip_id=cid, remote_id=f"77{c:05d}", db_path=self.vdb_path)
+                vc = tdb.connect_db(self.vdb_path)
+                with vc:
+                    vc.execute("UPDATE clips SET published_at = ? WHERE clip_id = ?",
+                               (cdb.iso(collected - timedelta(days=10)), cid))
+                vc.close()
+                for j in range(per_clip):
+                    text, prov = templates[rng.randrange(len(templates))]
+                    likes = rng.choice([0, 0, 0, 1, 2, 5, 12, 40])
+                    p = min(0.95, 0.06 + 0.012 * likes + (0.25 if prov else 0.0))
+                    n_rep = (rng.randrange(1, 6) if rng.random() < p else 0)
+                    t0 = collected - timedelta(days=9, hours=j)
+                    pid = f"tr_{c}_{j}"
+                    conn.execute(
+                        "INSERT INTO comments (comment_id, source_type, platform, clip_id, remote_id, text, likes, "
+                        "commented_at_utc, collected_at_utc, category, is_toxic) VALUES (?, 'own', 'tiktok', ?, ?, ?, ?, ?, ?, ?, 0)",
+                        (pid, cid, f"77{c:05d}", f"{text} {j}", likes, cdb.iso(t0), cdb.iso(collected),
+                         cdb.classify_comment(text)["category"]))
+                    for k in range(n_rep):
+                        conn.execute(
+                            "INSERT INTO comments (comment_id, source_type, platform, clip_id, remote_id, parent_comment_id, "
+                            "root_comment_id, text, likes, commented_at_utc, collected_at_utc, category) "
+                            "VALUES (?, 'own', 'tiktok', ?, ?, ?, ?, 'resposta de alguém', 0, ?, ?, 'opinion')",
+                            (f"{pid}_r{k}", cid, f"77{c:05d}", pid, pid, cdb.iso(t0 + timedelta(hours=1 + k)), cdb.iso(collected)))
+                    # a late reply (after the 72h window) must not count
+                    conn.execute(
+                        "INSERT INTO comments (comment_id, source_type, platform, clip_id, remote_id, parent_comment_id, "
+                        "root_comment_id, text, commented_at_utc, collected_at_utc, category) "
+                        "VALUES (?, 'own', 'tiktok', ?, ?, ?, ?, 'resposta tardia', ?, ?, 'opinion')",
+                        (f"{pid}_late", cid, f"77{c:05d}", pid, pid, cdb.iso(t0 + timedelta(hours=100)), cdb.iso(collected)))
+        conn.close()
+
+    def test_label_window_and_treated_exclusion(self):
+        self.import_fixture()  # fixture clips 1 & 2 contain creator replies -> treated -> excluded from training
+        self._synthetic_training_db(n_clips=3, per_clip=3)
+        rows = rt.load_rows(self.cdb_path, self.vdb_path, training=True)
+        self.assertTrue(rows)
+        self.assertFalse({"syn_clip_1", "syn_clip_2"} & {r["clip_id"] for r in rows})
+        for r in rows:
+            self.assertEqual(r["viewer_replies_total"], r["viewer_replies"] + 1)  # the 100h reply is outside 72h
+
+    def test_training_report_gate_and_text_free_artifact(self):
+        self._synthetic_training_db()
+        out = Path(self.tmp.name) / "scorer.json"
+        rep = trt.train(self.cdb_path, self.vdb_path, write=True, artifact_path=out)
+        self.assertIn(rep["selected"]["feature_set"], rt.DEPLOYABLE_SETS)
+        self.assertIn("heuristic_priority_current_queue", rep["selected"]["baseline_selection_scores"])
+        self.assertTrue(rep["candidates"]["decision_time"]["deployable"])
+        self.assertFalse(rep["candidates"]["full"]["deployable"])
+        art = json.loads(out.read_text())
+        raw = out.read_text()
+        self.assertNotIn("comunista", raw)  # no comment text in the tracked artifact
+        self.assertNotIn("examples", raw)
+        self.assertAlmostEqual(art["queue_min_score"], 2 * rep["base_rate_ge1_all"], places=3)
+        p = rt.score_features(rt.extract_features("comunista que joga videogame de empresa bilionária kkkk",
+                                                  40, 24.0, 2.0, 8), art)
+        q = rt.score_features(rt.extract_features("assisti o vídeo inteiro hoje cedo", 0, 24.0, 2.0, 8), art)
+        self.assertGreater(p, q)
+
+    def _write_artifact(self, threshold: float) -> Path:
+        art = {"model_version": "prism-reply-target-test", "promoted": True, "queue_min_score": threshold,
+               "features": ["log_likes_per_day", "prov_side"],
+               "targets": {t: {"intercept": -1.5, "coef": [0.8, 0.9], "mean": [0.0, 0.0], "std": [1.0, 1.0]}
+                           for t in ("y1", "y3")}}
+        path = Path(self.tmp.name) / f"art_{threshold}.json"
+        path.write_text(json.dumps(art))
+        return path
+
+    def test_queue_can_be_empty_and_skips_low_value(self):
+        self.import_fixture()
+        conn = cdb.connect(self.cdb_path)
+        with conn:  # remove creator replies so threads are open targets; add a slogan
+            conn.execute("DELETE FROM comments WHERE author_is_creator = 1")
+            conn.execute("INSERT INTO comments (comment_id, source_type, platform, clip_id, remote_id, text, likes, "
+                         "commented_at_utc, collected_at_utc, category, is_toxic) VALUES ('syn-slogan', 'own', 'tiktok', "
+                         "'syn_clip_1', '9000000000000000001', 'Fulano presidente 2030 / chega de migalhas', 50, ?, ?, 'praise', 0)",
+                         (cdb.iso(T_NOW - timedelta(hours=1)), cdb.iso(T_NOW)))
+        conn.close()
+        empty = rs.build_queue(self.cdb_path, self.vdb_path, now=T_NOW, do_assign=False,
+                               scorer_path=self._write_artifact(0.99))
+        self.assertEqual(empty["queue"], [])
+        self.assertEqual(empty["empty_reason"], "no comment passed the minimum score")
+        self.assertEqual(empty["scorer"], "prism-reply-target-test")
+        self.assertIn("low_value_category:praise", empty["skipped_low_value"])
+        full = rs.build_queue(self.cdb_path, self.vdb_path, now=T_NOW, do_assign=False,
+                              scorer_path=self._write_artifact(0.01))
+        texts = [i["comment_text"] for i in full["queue"]]
+        self.assertTrue(texts)
+        self.assertNotIn("Fulano presidente 2030 / chega de migalhas", texts)
+        self.assertTrue(all(i["priority"] >= 0.01 for i in full["queue"]))
+        self.assertEqual(texts[0], "ah mas o cara acha que todo plano de saúde é ruim")  # most liked (14) ranks first
+        incl = rs.build_queue(self.cdb_path, self.vdb_path, now=T_NOW, do_assign=False, include_low_value=True,
+                              scorer_path=self._write_artifact(0.01))
+        self.assertIn("Fulano presidente 2030 / chega de migalhas", [i["comment_text"] for i in incl["queue"]])
+
+
 class TestQueue(Base):
     def test_queue_respects_triage_caps_and_assigns(self):
         self.import_fixture()
-        q = rs.build_queue(self.cdb_path, self.vdb_path, now=T_NOW)
+        q = rs.build_queue(self.cdb_path, self.vdb_path, now=T_NOW, include_low_value=True,
+                           scorer_path=Path(self.tmp.name) / "no_scorer.json")  # legacy fallback path
         texts = [i["comment_text"] for i in q["queue"]]
         self.assertNotIn("seu idiota", texts)        # toxic
         self.assertNotIn(".", texts)                 # noise

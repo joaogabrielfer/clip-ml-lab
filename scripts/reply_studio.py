@@ -808,8 +808,17 @@ def build_queue(
     do_assign: bool = True,
     snapshot_fetcher: Callable[[str], dict[str, Any] | None] | None = None,
     now: Any = None,
+    min_score: float | None = None,
+    include_low_value: bool = False,
+    scorer_path: Path | None = None,
 ) -> dict[str, Any]:
+    """Data-driven daily queue: Prism Reply Target Scorer priority + minimum score (queue may be empty)."""
+    from reply_target import ARTIFACT_PATH, extract_features, is_low_value, load_artifact, score_features
+
     now = now or utc_now()
+    scorer = load_artifact(scorer_path or ARTIFACT_PATH)
+    use_scorer = bool(scorer and scorer.get("promoted"))
+    threshold = min_score if min_score is not None else (scorer.get("queue_min_score") if use_scorer else None)
     conn = connect(db_path)
     clip_conn = connect_clip_db(clip_db_path)
     clips: dict[str, dict[str, Any]] = {}
@@ -829,8 +838,12 @@ def build_queue(
                           OR r.target_root_comment_id = c.comment_id)
         """
     ).fetchall()
+    volume = {row[0]: row[1] for row in conn.execute(
+        "SELECT clip_id, COUNT(*) FROM comments WHERE source_type='own' AND parent_comment_id IS NULL GROUP BY clip_id")}
     scored = []
     skipped_age = 0
+    skipped_low_value: dict[str, int] = {}
+    below_threshold: list[dict[str, Any]] = []
     for r in rows:
         clip = clips.get(r["clip_id"], {})
         pub = parse_ts(clip.get("published_at"))
@@ -838,12 +851,28 @@ def build_queue(
         if age_h is None or age_h > max_clip_age_h:
             skipped_age += 1
             continue
+        category = classify_comment(r["text"])["category"]
+        low = is_low_value(r["text"], category)
+        if low and not include_low_value:
+            skipped_low_value[low] = skipped_low_value.get(low, 0) + 1
+            continue
         cdt = parse_ts(r["commented_at_utc"])
         c_age = (now - cdt).total_seconds() / 3600 if cdt else 48.0
-        recency = 1.0 / (1.0 + max(0.0, c_age) / 24.0)
-        pr = CATEGORY_WEIGHT.get(r["category"], 0.3) * (1 + math.log1p(r["likes"] or 0)) * (0.5 + 0.5 * recency)
-        pr *= 1 + 0.1 * min(5, r["reply_count"] or 0) / 5
-        scored.append((round(pr, 4), dict(r), clip, age_h))
+        extra: dict[str, Any] = {"category": category}
+        if use_scorer:
+            pub_c = (cdt - pub).total_seconds() / 3600 if (cdt and pub) else None
+            feats = extract_features(r["text"], r["likes"], c_age, pub_c, volume.get(r["clip_id"]))
+            pr = round(score_features(feats, scorer, "y1"), 4)
+            extra["p_ge3_replies"] = round(score_features(feats, scorer, "y3"), 4)
+        else:  # fallback: legacy heuristic (category weight x likes x recency)
+            recency = 1.0 / (1.0 + max(0.0, c_age) / 24.0)
+            pr = CATEGORY_WEIGHT.get(category, 0.3) * (1 + math.log1p(r["likes"] or 0)) * (0.5 + 0.5 * recency)
+            pr = round(pr * (1 + 0.1 * min(5, r["reply_count"] or 0) / 5), 4)
+        if threshold is not None and pr < threshold:
+            below_threshold.append({"score": pr, "category": category, "likes": r["likes"],
+                                    "comment_text": r["text"][:120], "clip_id": r["clip_id"]})
+            continue
+        scored.append((pr, {**dict(r), **extra}, clip, age_h))
     scored.sort(key=lambda x: -x[0])
 
     picked: list[dict[str, Any]] = []
@@ -874,6 +903,7 @@ def build_queue(
             "priority": pr, "clip_id": cid, "remote_id": clip.get("remote_id"), "clip_title": clip.get("title"),
             "clip_age_hours": round(age_h, 1), "experiment_group": group, "comment_id": c["comment_id"],
             "comment_text": c["text"], "category": c["category"], "likes": c["likes"], "reply_count": c["reply_count"],
+            "p_ge3_replies": c.get("p_ge3_replies"),
         })
     conn.close()
     if clip_conn:
@@ -883,8 +913,16 @@ def build_queue(
         "replies_today": status0["replies_today"],
         "daily_cap": daily_cap,
         "remaining_today": remaining,
+        "scorer": (scorer or {}).get("model_version") if use_scorer else "fallback_heuristic",
+        "priority": "P(>=1 viewer reply in 72h)" if use_scorer else "legacy heuristic",
+        "min_score": threshold,
         "eligible_comments": len(scored),
         "skipped_clip_too_old_or_unknown_age": skipped_age,
+        "skipped_low_value": skipped_low_value,
+        "below_threshold_n": len(below_threshold),
+        "best_below_threshold": sorted(below_threshold, key=lambda x: -x["score"])[:3],
+        "empty_reason": None if scored else ("no comment passed the minimum score" if below_threshold
+                                             else "no eligible comments on clips <= max age"),
         "new_assignments": assignments,
         "control_clips_skipped": sorted(skipped_control),
         "queue": picked,
@@ -921,6 +959,10 @@ def main() -> int:
     p.add_argument("--no-fetch", action="store_true", help="No yt-dlp snapshot at assignment time.")
     p.add_argument("--no-save", action="store_true", help="Do not persist drafts to reply_drafts.")
     p.add_argument("--no-fluency-check", action="store_true", help="Skip the per-draft LLM grammar judge.")
+    p.add_argument("--min-score", type=float, default=None,
+                   help="Override the Target Scorer minimum P(>=1 reply) for --queue (default: artifact value).")
+    p.add_argument("--include-low-value", action="store_true",
+                   help="Do not skip slogans/praise, noise and <25-char comments in --queue.")
     p.add_argument("--db", type=Path, default=COMMENTS_DB_PATH)
     p.add_argument("--clip-db", type=Path, default=CLIP_DB_PATH)
     args = p.parse_args()
@@ -956,7 +998,8 @@ def main() -> int:
         if not args.no_fetch and not args.no_assign:
             from public_metrics import fetch_video_metrics as fetcher  # type: ignore[assignment]
         q = build_queue(args.db, args.clip_db, args.limit, args.daily_cap, args.per_video_cap,
-                        args.max_clip_age_hours, do_assign=not args.no_assign, snapshot_fetcher=fetcher)
+                        args.max_clip_age_hours, do_assign=not args.no_assign, snapshot_fetcher=fetcher,
+                        min_score=args.min_score, include_low_value=args.include_low_value)
         if args.generate:
             for item in q["queue"]:
                 ctx = load_clip_context(item["clip_id"])

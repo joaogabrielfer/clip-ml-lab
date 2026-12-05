@@ -14,7 +14,8 @@ Designed to run unattended via systemd user timer (or cron) with ZERO LLM token 
      residual media files (`cleanup_media.py`).
   6. Prism Reply: harvests public external YouTube Shorts comments + creator replies into
      `data/comments_telemetry.db` (`harvest_external_comments.py`, zero cookies) and refreshes the
-     Step-1 analyzer / few-shot anchors (`analyze_comments.py`).
+     Step-1 analyzer / few-shot anchors (`analyze_comments.py`) and re-fits the Prism Reply Target Scorer
+     (`train_reply_target.py`) that decides which comments are worth replying to.
   7. Appends a compact audit entry to `REPORTS/weekly_harvest_log.jsonl`.
 """
 
@@ -247,6 +248,8 @@ def main() -> int:
             timeout=1500,
         )
     steps["analyze_comments"] = _run_step([py, "scripts/analyze_comments.py"], timeout=120)
+    # Prism Reply Target Scorer: re-fit on untreated own comments (gate-protected; artifact has no comment text).
+    steps["train_reply_target"] = _run_step([py, "scripts/train_reply_target.py"], timeout=180)
     cleanup_audit = purge_forbidden_media(dry_run=False)
     after_stats = _corpus_stats()
 

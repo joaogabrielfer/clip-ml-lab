@@ -350,6 +350,72 @@ def mine_anchors(effects: list[dict[str, Any]], conn=None, max_anchors: int = 60
     return out
 
 
+def what_gets_replies(db_path: Path = COMMENTS_DB_PATH, clip_db_path: Path | None = None,
+                      n_examples: int = 3) -> dict[str, Any]:
+    """Reply-rate breakdowns on own top-level comments (untreated clips, fixed 72h viewer-reply window).
+
+    Same rows/label as the Prism Reply Target Scorer, so the review table and the model agree.
+    """
+    from comments_db import CLIP_DB_PATH
+    from reply_target import LABEL_WINDOW_H, load_rows
+    from train_reply_target import _build_name_vocab, anonymize
+
+    rows = load_rows(db_path, clip_db_path or CLIP_DB_PATH, training=True)
+    if not rows:
+        return {"status": "no_untreated_own_comments_observed_72h"}
+    _build_name_vocab([r["text"] for r in rows])
+    base1 = statistics.fmean(r["y1"] for r in rows)
+
+    def agg(sub: list[dict[str, Any]], examples: bool = False) -> dict[str, Any]:
+        if not sub:
+            return {"n": 0}
+        r1 = statistics.fmean(x["y1"] for x in sub)
+        out = {"n": len(sub), "reply_rate_ge1": round(r1, 3), "reply_rate_ge3": round(statistics.fmean(x["y3"] for x in sub), 3),
+               "mean_viewer_replies": round(statistics.fmean(x["viewer_replies"] for x in sub), 2),
+               "lift_vs_base": round(r1 / base1, 2) if base1 else None}
+        if len(sub) < 15:
+            out["note"] = "small n"
+        if examples:
+            top = sorted(sub, key=lambda x: -x["viewer_replies"])[:n_examples]
+            out["top_examples"] = [f"{anonymize(x['text'], 80)} ({x['viewer_replies']} replies)" for x in top if x["viewer_replies"]]
+        return out
+
+    f = lambda name: [r for r in rows if r["features"][name] >= 1]  # noqa: E731
+    nf = lambda name: [r for r in rows if r["features"][name] < 1]  # noqa: E731
+    def length_bucket(r: dict[str, Any]) -> str:
+        n = len(r["text"].strip())
+        return "<25" if n < 25 else "25-59" if n < 60 else "60-119" if n < 120 else "120+"
+    def likes_bucket(r: dict[str, Any]) -> str:
+        lk = r["likes"]
+        return "0" if lk == 0 else "1-3" if lk <= 3 else "4-20" if lk <= 20 else "21-100" if lk <= 100 else "100+"
+
+    cats = sorted({r["category"] for r in rows})
+    return {
+        "rows": "own top-level text comments on clips without page/creator replies, observed >= 72h",
+        "label": f"viewer replies within {int(LABEL_WINDOW_H)}h",
+        "n": len(rows), "base_rate_ge1": round(base1, 3),
+        "base_rate_ge3": round(statistics.fmean(r["y3"] for r in rows), 3),
+        "mean_viewer_replies": round(statistics.fmean(r["viewer_replies"] for r in rows), 2),
+        "by_category": {c: agg([r for r in rows if r["category"] == c], examples=True) for c in cats},
+        "by_length_chars": {b: agg([r for r in rows if length_bucket(r) == b]) for b in ("<25", "25-59", "60-119", "120+")},
+        "by_likes_at_collection": {b: agg([r for r in rows if likes_bucket(r) == b]) for b in ("0", "1-3", "4-20", "21-100", "100+")},
+        "markers": {
+            "has_question_mark": agg(f("has_question")), "open_question": agg(f("open_question")),
+            "laughter_or_irony": agg(f("laughter")), "ideology_lexicon": agg(f("ideology_hits")),
+            "contradiction_marker": agg(f("contradiction")), "side_taking_marker": agg(f("side_taking")),
+            "provocation_or_side_taking": agg(f("prov_side")), "slogan": agg(f("slogan")),
+            "praise_marker": agg(f("praise_marker")), "toxic_words": agg(f("toxic")),
+            "no_marker_baseline_opinion": agg([r for r in nf("prov_side") if r["category"] == "opinion"]),
+        },
+        "conversation_x_likes": {
+            b: {"provocation_or_side_taking": agg([r for r in rows if likes_bucket(r) == b and r["features"]["prov_side"]]),
+                "other": agg([r for r in rows if likes_bucket(r) == b and not r["features"]["prov_side"]])}
+            for b in ("0", "1-3", "4-20", "21-100", "100+")
+        },
+        "caveat": "likes at collection are confounded both ways (visibility drives replies; replies push comments up)",
+    }
+
+
 def analyze(db_path: Path = COMMENTS_DB_PATH, anchors_out: Path | None = ANCHORS_OUT) -> dict[str, Any]:
     conn = connect(db_path)
     report: dict[str, Any] = {"generated_at_utc": iso(utc_now())}
@@ -376,6 +442,11 @@ def analyze(db_path: Path = COMMENTS_DB_PATH, anchors_out: Path | None = ANCHORS
         }
         if n < 50:
             report[st]["status"] = "small_n: import more comments before drawing conclusions"
+    if report.get("own", {}).get("n_comments"):
+        try:
+            report["what_gets_replies"] = what_gets_replies(db_path)
+        except Exception as exc:  # report section must never break the analyzer
+            report["what_gets_replies"] = {"status": f"error: {exc}"}
     if anchors_out is not None:
         anchors = mine_anchors(effects_all, conn)
         anchors_out.parent.mkdir(parents=True, exist_ok=True)
@@ -393,7 +464,11 @@ def main() -> int:
     p.add_argument("--db", type=Path, default=COMMENTS_DB_PATH)
     p.add_argument("--anchors-out", type=Path, default=ANCHORS_OUT)
     p.add_argument("--no-anchors", action="store_true")
+    p.add_argument("--what-gets-replies", action="store_true", help="Print only the reply-rate breakdown section.")
     args = p.parse_args()
+    if args.what_gets_replies:
+        print(json.dumps(what_gets_replies(args.db), indent=2, ensure_ascii=False))
+        return 0
     rep = analyze(args.db, None if args.no_anchors else args.anchors_out)
     print(json.dumps(rep, indent=2, ensure_ascii=False))
     return 0

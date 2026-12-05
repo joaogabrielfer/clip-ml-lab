@@ -16,7 +16,7 @@ All models follow **`Prism <Archetype> <MAJOR>.<MINOR>`** (`prism-<archetype>-<M
 | **Prism Sieve 1.2** (`prism-sieve-1.2`) | **Fast CPU sifter** — rejects obvious Tier C duds in `<1 ms` before GPU or editor review | `Stylometry-11` comment-spark L2 Bradley–Terry + `2,368` same-channel PT-BR transfer pairs (`5.7 KB` class) | **`57.36%`** 5-Fold CV (`>=60s: 62.72%`) · **`30.8×`** Tier A/B vs. Tier C avg views · **`13.3×`** comments | **Active Fast Filter** ([`score_candidates.py`](scripts/score_candidates.py)) |
 | **Prism Duel 1.0** (`prism-duel-1.0`) | **Head-to-head tie-breaker** — compares Clip A vs. Clip B symmetrically | Zero-Shot position-debiased single-forward-pass logit probability (no text generation) | **`51.14%`** blind (`>=60s: 60.0%`) · **`52.7%`** unseen creators (`<60s: 68.2%` on `Qwen2.5-3B`) | **Active Tie-Breaker** ([`judge_v3.py`](scripts/judge_v3.py)) |
 | **Prism Quill 1.0** (`prism-quill-1.0`) | **Grounded writer** — Best-of-N title/hook rewriter, Stage-1.5 narrative triage & EN-export advisor | Local Ollama `qwen2.5:3b` + hard factual-overlap anti-reward-hacking gate | **`92.0%`** factual-gate pass rate · **`0.0`** title-only score inflation | **Active Studio** ([`hook_studio.py`](scripts/hook_studio.py)) |
-| **Prism Reply 1.0** (`prism-reply-1.0`) | **Comment engagement** — calm, ultra-natural PT-BR replies (3–5/day) grounded in the clip, plus a randomized control-holdout experiment measuring causal reply lift | Local LLM drafts (Ollama `qwen2.5:3b` / `.venv` `Qwen3-4B`) + hard anti-AI, persona & transcript-grounding gates + heuristic Best-of-N (no fine-tuning) | Draft mode; `tau_hat` reported once each arm has `>=5` clips | **Draft Mode** ([`reply_studio.py`](scripts/reply_studio.py)) |
+| **Prism Reply 1.0** (`prism-reply-1.0`) | **Comment engagement** — calm, ultra-natural PT-BR replies (3–5/day) grounded in the clip, plus a randomized control-holdout experiment measuring causal reply lift | Local LLM drafts (Ollama `qwen2.5:3b` / `.venv` `Qwen3-4B`) + hard anti-AI, persona & transcript-grounding gates + heuristic Best-of-N (no fine-tuning) | Draft mode; Target Scorer picks comments by `P(>=1 viewer reply in 72h)` (AUC `0.771` vs `0.752` heuristic, clip-grouped CV) and lets the queue stay empty; `tau_hat` reported once each arm has `>=5` clips | **Draft Mode** ([`reply_studio.py`](scripts/reply_studio.py)) |
 | **Prism Cutter 1.0** (`prism-cutter-1.0`) | **Post-edit film critic** — audits rendered `.mp4` pacing, audio & UI safe zones before upload | Deterministic `ffprobe`/`ffmpeg` + NumPy (`~2s` CPU) + adaptive SQLite `edit_policy.json` + optional `--vision` VL | Actionable timestamped fixes (`PASS`/`WARN`/`FAIL`); auto-adapts into **Prism Cutter 1.1** at `>=30` mature edits | **Active Critic** ([`analyze_edit.py`](scripts/analyze_edit.py)) |
 
 *Archived / Legacy:* `Prism Sieve 1.0` (`models/ranker_v1.json`, Phase 1 baseline) · `Prism Duel 1.0-qlora` (experimental `r=16` QLoRA fine-tune — **rejected by blind promotion gate** after overfitting `81.8%` train vs `50.7%` unseen).
@@ -82,7 +82,9 @@ clip-ml-lab/
 │   ├── public_metrics.py              # Stdlib-only yt-dlp public metrics/comments fetchers (headless host friendly)
 │   ├── comments_db.py                 # Prism Reply comments DB, randomized experiment, T0/T+h outcomes & tau_hat
 │   ├── reply_studio.py                # Prism Reply 1.0 daily queue + grounded natural PT-BR reply drafts & gates
-│   ├── analyze_comments.py            # Step-1 comment analyzer & style-anchor miner (creator → viewer replies)
+│   ├── analyze_comments.py            # Step-1 comment analyzer, "what gets replies" report & style-anchor miner
+│   ├── reply_target.py                # Prism Reply Target Scorer features & stdlib scoring (which comments to answer)
+│   ├── train_reply_target.py          # Target Scorer trainer: clip-grouped CV, decision-time gate, queue bar
 │   ├── harvest_external_comments.py   # Weekly public YouTube Shorts comment + creator-reply harvest
 │   ├── weekly_harvest.py              # Automated harvest, ephemeral ASR, SQLite sync & edit policy update
 │   ├── train_ranker_v1.py             # Prism Sieve 1.0 trainer & OOF calibrator
@@ -96,6 +98,7 @@ clip-ml-lab/
 ├── models/
 │   ├── registry.json                  # Authoritative Prism model family registry
 │   ├── edit_policy.json               # Living Prism Cutter post-edit QA thresholds
+│   ├── reply_target_scorer.json       # Prism Reply Target Scorer weights + CV metrics (no comment text)
 │   ├── v2_0_probe.json                # Prism Oracle 2.0 Champion artifact (Qwen3-4B PCA-24 + Stylometry-11)
 │   ├── v2_0_eval.json                 # Full Prism Oracle 2.0 CV, blind hold-out & unseen-channel metrics
 │   ├── ranker_v2.json                 # Prism Sieve 1.2 artifact
