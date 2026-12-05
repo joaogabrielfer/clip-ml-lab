@@ -11,8 +11,13 @@ Answers, separately for own-channel and external comments:
      for creator replies vs. top viewer comments.
   4. Spearman correlation of creator-reply style features with reply likes.
 
-Writes Phase-1 few-shot anchors (real creator replies that pass the Prism Reply gates) to
+Writes Phase-1 few-shot STYLE anchors to
 `data/reply_style_anchors.json` (gitignored: contains real third-party comment text — never commit).
+Primary source: human creator replies (`source = creator_reply`). Secondary/fallback source: viewer-to-viewer
+thread replies that earned >=1 like (follow-ups add to the score; `source = viewer_reply`, max 20 per style; no profanity,
+first-person takes, sarcasm/condescension markers, rhetorical (non-open) questions or capitalized names; threads with >40 replies skipped as flame wars;
+follow-up bonus capped at 10). Both must pass the Prism Reply voice/format gates; creator replies are always ranked first. Anchors are tone references only:
+`reply_studio.py` rejects drafts that copy them (`copied_fewshot_example` gate).
 Small-N safe: every section reports its N and a `status` instead of failing.
 """
 
@@ -202,40 +207,146 @@ def creator_reply_effects(conn, source_type: str) -> dict[str, Any]:
     }
 
 
-def mine_anchors(effects: list[dict[str, Any]], max_anchors: int = 60) -> list[dict[str, Any]]:
+CLIP_REF_RE = re.compile(
+    r"\b(ele|ela|o cara|v[ií]deo|corte|fala|falou|disse|diz|explica|explicou|parte|trecho|final|come[cç]o|"
+    r"minuto|exemplo|live|podcast|entrevista)\b"
+)
+
+
+# Viewer replies are noisier than creator replies: keep only calm, page-compatible voice.
+ANCHOR_PROFANITY_RE = re.compile(
+    r"\b(porra|caralh\w*|krl|crl|cu|foda\w*|fodas[ei]|merda|puta\w*|pqp|fdp|vsf|vtnc|buceta|desgra[cç]\w*|"
+    r"bosta|cacete|cuz[aã]o|arrombad\w*|babaca|bost\w*|fudid\w*|carai|karai|caga\w*|cagou|burrice|burr[oa]s?|"
+    r"idiot\w*|imbecil|ot[aá]ri\w*)\b"
+)
+CONDESCENSION_RE = re.compile(
+    r"(\bestud[ae]\b|pensa um pouco|pelo amor|n[aã]o sabe nada|nem (deve )?saber|n[aã]o entend\w+ nada|"
+    r"vai ler|aprende|se informa|elabore|pode pesquisar|\bvcs se passam|inventando briga|\btu [eé] da)"
+)
+GENUINE_QUESTION_RE = re.compile(  # matched on lowercased (NOT accent-folded) text: "é pq..." is not "e pq..."
+    r"^((e|mas|então|entao|ué|tá|ta)\s+)?(onde|qual|quais|como|o que|oq|que parte|que trecho|por ?que|pq|quem|"
+    r"quando|em que|cad[eê])\b"
+)
+FIRST_PERSON_RE = re.compile(r"\b(eu|meu|minha|meus|minhas|comigo|mim)\b")
+SARCASM_RE = re.compile(r"\b(parab[eé]ns|irm[aã]o|amig[aã]o|querid[oa]|kkk+\s*$)")
+MAX_THREAD_REPLIES_VIEWER = 40  # bigger threads are usually flame wars, not conversation models
+MAX_FOLLOWUPS_SCORED = 10
+
+
+def viewer_voice_ok(text: str) -> bool:
+    f = fold(text)
+    if (ANCHOR_PROFANITY_RE.search(f) or FIRST_PERSON_RE.search(f) or SARCASM_RE.search(f)
+            or CONDESCENSION_RE.search(f) or re.search(r"[a-z]k{3,}", f)):
+        return False
+    # Viewer questions are often rhetorical jabs ("X é Y?"); only genuine open questions model our voice.
+    if "?" in text and not GENUINE_QUESTION_RE.search(text.strip(" ?!.").lower()):
+        return False
+    # Capitalized mid-text tokens are usually names: keeps anchors topic-neutral style references.
+    return not re.search(r"(?<!^)(?<![.!?]\s)\b[A-ZÀ-Ö][a-zà-öø-ÿ]{2,}", text.strip())
+
+
+def infer_style(text: str) -> str:
+    from reply_studio import is_laugh_token
+
+    if "?" in text:
+        return "concrete_question"
+    if any(is_laugh_token(w) for w in re.findall(r"\w+", text)):
+        return "light_banter"
+    if CLIP_REF_RE.search(fold(text)):
+        return "clip_detail_hook"
+    return "light_banter"
+
+
+def _anchor(text: str, parent: dict[str, Any], likes: int, after: int, source: str,
+            source_type: str) -> dict[str, Any] | None:
+    """Voice/format gates only (grounding needs the clip transcript, checked at generation time)."""
     from reply_studio import gate_reply, naturalize
 
-    out = []
+    if parent.get("is_toxic"):
+        return None
+    txt = naturalize(text, "")
+    ok, reasons = gate_reply(txt, "light_banter", "", "", parent["text"], parent.get("category"))
+    reasons = [r for r in reasons if not r.startswith(("name_not_in_clip", "invented_number"))]
+    if reasons:
+        return None
+    return {
+        "style": infer_style(txt),
+        "source": source,
+        "parent_text": parent["text"][:160],
+        "parent_category": parent.get("category"),
+        "reply_text": txt,
+        "reply_likes": likes,
+        "followups_after": after,
+        "source_type": source_type,
+        "score": round(math.log1p(likes) + 0.5 * math.log1p(min(after, MAX_FOLLOWUPS_SCORED)), 4),
+    }
+
+
+def mine_viewer_reply_anchors(conn, source_types: tuple[str, ...] = ("own", "external"),
+                              per_style_cap: int = 20) -> list[dict[str, Any]]:
+    """Secondary anchor source: viewer-to-viewer thread replies that earned likes and/or follow-ups."""
+    out: list[dict[str, Any]] = []
+    for st in source_types:
+        parents = {r["comment_id"]: dict(r) for r in conn.execute(
+            "SELECT * FROM comments WHERE source_type = ? AND parent_comment_id IS NULL", (st,))}
+        threads: dict[str, list[dict[str, Any]]] = {}
+        for r in conn.execute(
+            "SELECT * FROM comments WHERE source_type = ? AND parent_comment_id IS NOT NULL", (st,)
+        ):
+            threads.setdefault(r["parent_comment_id"], []).append(dict(r))
+        for pid, replies in threads.items():
+            parent = parents.get(pid)
+            if parent is None or parent["is_toxic"] or len(replies) > MAX_THREAD_REPLIES_VIEWER:
+                continue
+            for c in replies:
+                if c["author_is_creator"] or c["is_toxic"] or not (MIN_CHARS_ANCHOR <= len(c["text"].strip()) <= MAX_CHARS_ANCHOR):
+                    continue
+                after = sum(1 for s in replies if s["comment_id"] != c["comment_id"] and not s["author_is_creator"]
+                            and s["commented_at_utc"] and c["commented_at_utc"]
+                            and s["commented_at_utc"] > c["commented_at_utc"])
+                likes = c["likes"] or 0
+                # Follow-ups alone mostly flag arguments in viewer threads, so a like is required here.
+                if likes < 1 or not viewer_voice_ok(c["text"]):
+                    continue
+                a = _anchor(c["text"], parent, likes, after, "viewer_reply", st)
+                if a:
+                    out.append(a)
+    out.sort(key=lambda a: -a["score"])
+    capped, per_style = [], Counter()
+    for a in out:
+        if per_style[a["style"]] < per_style_cap:
+            capped.append(a)
+            per_style[a["style"]] += 1
+    return capped
+
+
+MIN_CHARS_ANCHOR, MAX_CHARS_ANCHOR = 20, 140
+
+
+def mine_anchors(effects: list[dict[str, Any]], conn=None, max_anchors: int = 60) -> list[dict[str, Any]]:
+    """Creator replies first (primary source); viewer-to-viewer replies fill the rest (secondary)."""
+    creator: list[dict[str, Any]] = []
     for eff in effects:
         parents = eff["_parents"]
         for c, after in zip(eff["_creator_rows"], eff["_after"]):
             parent = parents.get(c["parent_comment_id"])
-            if not parent:
-                continue
-            txt = naturalize(c["text"], "")
-            if "?" in txt:
-                style = "concrete_question"
-            elif LAUGH_RE.search(fold(txt)):
-                style = "light_banter"
-            else:
-                style = "clip_detail_hook"
-            # Grounding checks need the source transcript; only the voice/format gates apply here.
-            ok, reasons = gate_reply(txt, "light_banter", "", "", parent["text"], parent["category"])
-            reasons = [r for r in reasons if not r.startswith(("name_not_in_clip", "invented_number"))]
-            if reasons:
-                continue
-            out.append({
-                "style": style,
-                "parent_text": parent["text"][:160],
-                "parent_category": parent["category"],
-                "reply_text": txt,
-                "reply_likes": c["likes"] or 0,
-                "followups_after": after,
-                "source_type": c["source_type"],
-                "score": round(math.log1p(c["likes"] or 0) + 0.5 * math.log1p(after), 4),
-            })
-    out.sort(key=lambda a: -a["score"])
-    return out[:max_anchors]
+            if parent:
+                a = _anchor(c["text"], parent, c["likes"] or 0, after, "creator_reply", c["source_type"])
+                if a:
+                    creator.append(a)
+    creator.sort(key=lambda a: -a["score"])
+    viewer = mine_viewer_reply_anchors(conn) if conn is not None else []
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for a in creator + viewer:
+        key = fold(a["reply_text"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(a)
+        if len(out) >= max_anchors:
+            break
+    return out
 
 
 def analyze(db_path: Path = COMMENTS_DB_PATH, anchors_out: Path | None = ANCHORS_OUT) -> dict[str, Any]:
@@ -265,12 +376,13 @@ def analyze(db_path: Path = COMMENTS_DB_PATH, anchors_out: Path | None = ANCHORS
         if n < 50:
             report[st]["status"] = "small_n: import more comments before drawing conclusions"
     if anchors_out is not None:
-        anchors = mine_anchors(effects_all)
+        anchors = mine_anchors(effects_all, conn)
         anchors_out.parent.mkdir(parents=True, exist_ok=True)
         anchors_out.write_text(json.dumps({"generated_at_utc": report["generated_at_utc"], "n": len(anchors),
                                            "anchors": anchors}, indent=2, ensure_ascii=False), encoding="utf-8")
         report["anchors"] = {"written": len(anchors), "path": "data/reply_style_anchors.json",
-                             "by_style": dict(Counter(a["style"] for a in anchors))}
+                             "by_style": dict(Counter(a["style"] for a in anchors)),
+                             "by_source": dict(Counter(a["source"] for a in anchors))}
     conn.close()
     return report
 

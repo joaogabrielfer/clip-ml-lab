@@ -82,7 +82,7 @@ clip-ml-lab/
 │   ├── public_metrics.py              # Stdlib-only yt-dlp public metrics/comments fetchers (headless host friendly)
 │   ├── comments_db.py                 # Prism Reply comments DB, randomized experiment, T0/T+h outcomes & tau_hat
 │   ├── reply_studio.py                # Prism Reply 1.0 daily queue + grounded natural PT-BR reply drafts & gates
-│   ├── analyze_comments.py            # Step-1 comment/creator-reply analyzer & few-shot anchor miner
+│   ├── analyze_comments.py            # Step-1 comment analyzer & style-anchor miner (creator → viewer replies)
 │   ├── harvest_external_comments.py   # Weekly public YouTube Shorts comment + creator-reply harvest
 │   ├── weekly_harvest.py              # Automated harvest, ephemeral ASR, SQLite sync & edit policy update
 │   ├── train_ranker_v1.py             # Prism Sieve 1.0 trainer & OOF calibrator

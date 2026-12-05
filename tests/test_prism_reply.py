@@ -387,6 +387,40 @@ class TestAnalyzerAndHarvest(Base):
         anchors = json.loads(out.read_text())["anchors"]
         self.assertTrue(any(a["reply_text"] == "onde ele fala isso no vídeo?" for a in anchors))
 
+    def test_viewer_reply_anchor_fallback(self):
+        self.import_fixture()
+        conn = cdb.connect(self.cdb_path)
+        with conn:  # synthetic extra thread replies: a liked viewer reply, a toxic one, a pure-laughter one
+            for cid, text, likes in [("syn-v1", "mas onde ele fala isso no corte?", 6),
+                                     ("syn-v2", "você é um idiota completo, sério", 9),
+                                     ("syn-v3", "kkkkkkkkkkkkkkkkkkkkkkkk", 12),
+                                     ("syn-v4", "ninguém comentou essa parte ainda", 0)]:
+                conn.execute(
+                    "INSERT INTO comments (comment_id, source_type, platform, clip_id, remote_id, parent_comment_id, "
+                    "root_comment_id, author_is_creator, text, likes, category, is_toxic, collected_at_utc) "
+                    "VALUES (?, 'own', 'tiktok', 'syn_clip_1', '9000000000000000001', 'syn-c4', 'syn-c4', 0, ?, ?, ?, ?, ?)",
+                    (cid, text, likes, cdb.classify_comment(text)["category"],
+                     int(cdb.classify_comment(text)["is_toxic"]), cdb.iso(T_NOW)))
+        conn.close()
+        out = Path(self.tmp.name) / "anchors.json"
+        rep = analyze_comments.analyze(self.cdb_path, out)
+        anchors = json.loads(out.read_text())["anchors"]
+        texts = {a["reply_text"]: a for a in anchors}
+        self.assertEqual(texts["mas onde ele fala isso no corte?"]["source"], "viewer_reply")
+        self.assertEqual(texts["mas onde ele fala isso no corte?"]["style"], "concrete_question")
+        self.assertEqual(texts["ele não falou isso não"]["style"], "clip_detail_hook")
+        self.assertNotIn("você é um idiota completo, sério", texts)  # toxic
+        self.assertNotIn("kkkkkkkkkkkkkkkkkkkkkkkk", texts)          # pure laughter
+        self.assertNotIn("ninguém comentou essa parte ainda", texts)  # no likes, no follow-ups
+        sources = [a["source"] for a in anchors]
+        self.assertEqual(sources[: sources.count("creator_reply")], ["creator_reply"] * sources.count("creator_reply"))
+        self.assertIn("viewer_reply", rep["anchors"]["by_source"])
+        # Prompt uses creator anchors before viewer anchors for the same style
+        prompt = rs.build_prompt("concrete_question", "x", "t", "e", 3, {"concrete_question": [
+            {"source": "viewer_reply", "score": 9, "parent_text": "P_VIEW", "reply_text": "resposta viewer?"},
+            {"source": "creator_reply", "score": 1, "parent_text": "P_CREATOR", "reply_text": "resposta creator?"}]})
+        self.assertLess(prompt.index("P_CREATOR"), prompt.index("P_VIEW"))
+
     def test_external_harvest_with_mock(self):
         corpus = Path(self.tmp.name) / "corpus.jsonl"
         pub = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()

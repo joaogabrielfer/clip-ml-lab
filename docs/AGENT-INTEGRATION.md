@@ -234,7 +234,13 @@ The import is idempotent (re-exports update likes/reply counts, refine approxima
 ```bash
 python3 scripts/analyze_comments.py
 ```
-Category × likes/thread-reply tables, creator-reply vs. no-reply thread comparison (matched by parent-likes bucket; observational only), speech-register profile (length p10/p50/p90, lowercase-start, question, no-final-period, laughter, emoji rates, top openers), Spearman of reply style features vs. reply likes, and mined few-shot anchors → `data/reply_style_anchors.json` (gitignored: real third-party text).
+Category × likes/thread-reply tables, creator-reply vs. no-reply thread comparison (matched by parent-likes bucket; observational only), speech-register profile (length p10/p50/p90, lowercase-start, question, no-final-period, laughter, emoji rates, top openers), Spearman of reply style features vs. reply likes, and mined few-shot **style anchors** → `data/reply_style_anchors.json` (gitignored: real third-party text).
+
+**Anchor sources (each anchor has `source`, `style`, `parent_category`, `reply_likes`, `followups_after`, `score`):**
+1. `creator_reply` (primary): human creator replies (own page or external channels) passing the Prism Reply voice/format gates. Always ranked first in prompts once they exist.
+2. `viewer_reply` (secondary/fallback, used while the page has never replied and external creator replies are rare): viewer-to-viewer thread replies, `20–140` chars, `>= 1` like (follow-ups add to the score, capped at 10), non-toxic, passing the same gates **plus** a stricter calm-voice filter: no profanity, first-person takes, sarcasm/condescension markers ("estude", "pensa um pouco"…), rhetorical jab questions (only open questions starting with onde/qual/como/o que… are kept), or capitalized names; threads with `> 40` replies are skipped as flame wars; max 20 per style.
+
+Style is inferred (`?` → `concrete_question`, laughter → `light_banter`, references to the speaker/clip → `clip_detail_hook`, else `light_banter`). Anchors are **tone references only**: the prompt tells the model not to reuse their phrases, and the `copied_fewshot_example` gate rejects drafts with Jaccard `>= 0.6` against any anchor.
 
 ### Step 2 — Daily reply loop (draft mode for the first 2–3 days)
 ```bash
@@ -315,7 +321,7 @@ python3 scripts/cleanup_media.py
 | `data/qwen3_4b_embeddings.npz` | Local cache of frozen 2,560-dim `Qwen3-4B-Instruct-2507` hidden embeddings (reused across retraining runs in seconds) |
 | `REPORTS/weekly_harvest_log.jsonl` | Audit log of every harvest run (net new clips, ASR count, disk space, cleanup audit) |
 | `data/comments_telemetry.db` | Prism Reply: own + external comments, drafts, posted replies with T0 snapshots, randomized experiment, `T+6h/24h/72h` outcomes |
-| `data/reply_style_anchors.json` | Real creator replies that pass the Prism Reply gates (few-shot anchors; local only) |
+| `data/reply_style_anchors.json` | Few-shot style anchors: creator replies first, high-performing calm viewer-to-viewer replies as fallback (`source` field; local only) |
 | `data/staging/own_comments_*.jsonl` | TikTok Studio own-comment exports awaiting/after `--import-own` |
 
 ---

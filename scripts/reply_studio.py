@@ -9,8 +9,8 @@ Pipeline (Phase 1, no fine-tuning):
   2. Generation: a local LLM (default Ollama `qwen2.5:3b`; optional `--backend transformers` with the
      lab's frozen `Qwen/Qwen3-4B-Instruct-2507` in `.venv`) writes N drafts per style
      (`concrete_question`, `clip_detail_hook`, `light_banter`), prompted with the most relevant
-     transcript excerpt + synthetic seed few-shots + optional local anchors mined from real human
-     creator replies (`data/reply_style_anchors.json`, gitignored, from `analyze_comments.py`).
+     transcript excerpt + synthetic seed few-shots + optional local style anchors (`data/reply_style_anchors.json`,
+     gitignored, from `analyze_comments.py`): creator replies first, calm liked viewer-to-viewer replies as fallback.
   3. Light naturalizer (deterministic): strips quotes / labels / hashtags, swaps dashes for commas,
      drops the trailing period and lowercases the sentence start when it is not a proper noun.
   4. Hard gates (auto-reject, regenerate up to `--rounds`): 20–140 chars, <=2 sentences, PT-BR AI-cliché
@@ -498,7 +498,9 @@ def _parse_json_obj(raw: str) -> tuple[dict[str, Any] | None, str | None]:
 def build_prompt(style: str, comment: str, title: str, excerpt: str, n: int,
                  anchors: dict[str, list[dict[str, Any]]], caption: str = "") -> str:
     shots = list(SEED_FEWSHOTS[style])
-    for a in sorted(anchors.get(style, []), key=lambda x: -(x.get("score") or 0))[:3]:
+    ranked = sorted(anchors.get(style, []),
+                    key=lambda x: (x.get("source", "creator_reply") != "creator_reply", -(x.get("score") or 0)))
+    for a in ranked[:3]:  # creator replies first, viewer replies as fallback; tone references only
         if a.get("parent_text") and a.get("reply_text"):
             shots.append((a["parent_text"][:120], a["reply_text"][:140]))
     shot_txt = "\n".join(f'comentário: "{c}"\nresposta: "{r}"' for c, r in shots[-7:])
@@ -513,7 +515,7 @@ def build_prompt(style: str, comment: str, title: str, excerpt: str, n: int,
         "PROIBIDO: 'ótimo ponto', 'excelente reflexão', 'boa pergunta', 'vale lembrar', 'de fato', 'sem dúvida', "
         "'obrigado pelo comentário', 'além disso', 'no entanto', qualquer cara de redação ou de robô.\n"
         f"ESTILO DESTA VEZ: {STYLE_GUIDE[style]}.\n\n"
-        f"exemplos de tom (inventados, só pra referência de jeito):\n{shot_txt}\n\n"
+        f"exemplos de tom (só referência de jeito; NÃO copie nem reaproveite frases deles):\n{shot_txt}\n\n"
         f"TÍTULO DO CORTE: {title or '(sem título)'}\n"
         + (f"DESCRIÇÃO DO POST (fonte, nome do programa etc.): {caption[:500]}\n" if caption else "")
         + f"TRECHO DO CORTE: {excerpt}\n\n"

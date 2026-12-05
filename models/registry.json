@@ -124,7 +124,7 @@
       "archetype": "Reply",
       "version": "1.0",
       "symbolism": "Calm, ultra-natural PT-BR comment replies (3-5/day) grounded in the clip transcript, plus a randomized control-holdout experiment that measures the causal reply lift",
-      "architecture": "Local LLM drafts (Ollama qwen2.5:3b default; .venv Qwen3-4B-Instruct-2507 recommended) + synthetic/real few-shot anchors + deterministic naturalizer + hard anti-AI/persona/grounding gates + heuristic Best-of-N; no fine-tuning",
+      "architecture": "Local LLM drafts (Ollama qwen2.5:3b default; .venv Qwen3-4B-Instruct-2507 recommended) + synthetic seed few-shots + local style anchors (creator replies first, calm liked viewer-to-viewer replies as fallback; anti-copy gate) + deterministic naturalizer + hard anti-AI/persona/grounding gates + heuristic Best-of-N; no fine-tuning",
       "artifact": null,
       "eval_artifact": null,
       "cli": "python3 scripts/reply_studio.py",
