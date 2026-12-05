@@ -1,8 +1,8 @@
 {
   "schema_version": "2.0",
   "family": "Prism",
-  "updated_at_utc": "2026-12-04T19:25:00Z",
-  "naming_convention": "Prism <Archetype> <MAJOR>.<MINOR> (machine id: prism-<archetype>-<MAJOR>.<MINOR>, no 'v' prefix). Archetypes: Sieve (fast CPU noise filter), Oracle (flagship viral & comment-spark predictor), Duel (head-to-head A/B tie-breaker), Quill (grounded hook/title writer), Cutter (post-edit video/audio critic & adaptive policy).",
+  "updated_at_utc": "2026-12-05T15:00:00Z",
+  "naming_convention": "Prism <Archetype> <MAJOR>.<MINOR> (machine id: prism-<archetype>-<MAJOR>.<MINOR>, no 'v' prefix). Archetypes: Sieve (fast CPU noise filter), Oracle (flagship viral & comment-spark predictor), Duel (head-to-head A/B tie-breaker), Quill (grounded hook/title writer), Cutter (post-edit video/audio critic & adaptive policy), Reply (grounded natural comment-reply drafter + randomized reply-lift experiment).",
   "models": [
     {
       "display_name": "Prism Oracle 2.0",
@@ -117,6 +117,41 @@
       "metrics": {
         "learned_from_n_clips": 0
       }
+    },
+    {
+      "display_name": "Prism Reply 1.0",
+      "id": "prism-reply-1.0",
+      "archetype": "Reply",
+      "version": "1.0",
+      "symbolism": "Calm, ultra-natural PT-BR comment replies (3-5/day) grounded in the clip transcript, plus a randomized control-holdout experiment that measures the causal reply lift",
+      "architecture": "Local LLM drafts (Ollama qwen2.5:3b default; .venv Qwen3-4B-Instruct-2507 recommended) + synthetic/real few-shot anchors + deterministic naturalizer + hard anti-AI/persona/grounding gates + heuristic Best-of-N; no fine-tuning",
+      "artifact": null,
+      "eval_artifact": null,
+      "cli": "python3 scripts/reply_studio.py",
+      "companion_clis": [
+        "python3 scripts/comments_db.py",
+        "python3 scripts/analyze_comments.py",
+        "python3 scripts/harvest_external_comments.py",
+        "python3 scripts/telemetry_db.py --intraday-snapshot"
+      ],
+      "data_store": "data/comments_telemetry.db (gitignored; joins clip_telemetry.db on clip_id / remote_id)",
+      "status": "draft_mode_human_review",
+      "metrics": {
+        "graded_interventions": 0,
+        "tau_hat_24h_log_views": null
+      },
+      "guardrails": {
+        "daily_cap": 5,
+        "per_video_cap": 2,
+        "per_thread_cap": 1,
+        "control_holdout_rate": 0.25,
+        "reply_chars": [
+          20,
+          140
+        ],
+        "max_sentences": 2
+      },
+      "leakage_rule": "Post-publication reply features are NEVER Prism Oracle inputs; comments_db.py --export-treatment labels are used only for same-treatment pair filtering or tau_hat target adjustment."
     }
   ],
   "planned_versions": [
@@ -130,7 +165,13 @@
       "display_name": "Prism Oracle 2.1",
       "id": "prism-oracle-2.1",
       "target_window": "~Dec 18-21",
-      "upgrade": "Fused probe + acoustic delivery features + >=60 locked 1d/1w prospective surprises"
+      "upgrade": "Fused probe + acoustic delivery features + >=60 locked 1d/1w prospective surprises; de-confounded against Prism Reply interventions (same-treatment pairs or tau_hat-adjusted targets, never reply features as inputs)"
+    },
+    {
+      "display_name": "Prism Reply 1.1",
+      "id": "prism-reply-1.1",
+      "target_window": "after >=50-100 graded interventions",
+      "upgrade": "Learned Best-of-N Reply Ranker (regularized pairwise probe, Oracle-style) trained on reply_drafts candidates x reply_outcomes + external creator-reply data; replaces the heuristic pick"
     },
     {
       "display_name": "Prism Oracle 2.2",

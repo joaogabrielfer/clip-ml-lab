@@ -1,0 +1,415 @@
+"""Unit tests for Prism Reply (comments DB, experiment, intraday snapshots, gates, harvester).
+
+Run: python3 -m unittest discover -s tests -v
+All data is synthetic; DBs live in a temp dir; network / LLM calls are mocked.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import analyze_comments  # noqa: E402
+import comments_db as cdb  # noqa: E402
+import harvest_external_comments as hec  # noqa: E402
+import reply_studio as rs  # noqa: E402
+import telemetry_db as tdb  # noqa: E402
+
+FIXTURE = ROOT / "tests" / "fixtures" / "synthetic_own_comments.jsonl"
+TRANSCRIPT = (  # synthetic clip transcript written for tests
+    "Quando a saúde pública fica sem verba, abre espaço para a saúde privada crescer. "
+    "E aí aparecem no Brasil os planos de saúde populares, mais baratos e com menos cobertura. "
+    "A fila do SUS vira argumento pra vender plano."
+)
+TITLE = "quem ganha com a fila do SUS?"  # synthetic
+T_NOW = datetime(2026, 12, 5, 13, 0, tzinfo=timezone.utc)
+
+
+class Base(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.cdb_path = d / "comments.db"
+        self.vdb_path = d / "clip.db"
+        for i, (pub_h, dur) in enumerate([(30, 75.0), (50, 40.0)], 1):
+            tdb.link_post(clip_id=f"syn_clip_{i}", remote_id=f"900000000000000000{i}", title=f"clip sintético {i}",
+                          duration_sec=dur, db_path=self.vdb_path)
+            conn = tdb.connect_db(self.vdb_path)
+            with conn:
+                conn.execute("UPDATE clips SET published_at = ? WHERE clip_id = ?",
+                             (cdb.iso(T_NOW - timedelta(hours=pub_h)), f"syn_clip_{i}"))
+            conn.close()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def import_fixture(self) -> dict:
+        return cdb.import_own_comments([FIXTURE], self.cdb_path, self.vdb_path)
+
+
+class TestImportAndTriage(Base):
+    def test_import_idempotent_and_mapped(self):
+        s1 = self.import_fixture()
+        self.assertEqual(s1["rows_seen"], 9)
+        self.assertEqual(s1["inserted"], 9)
+        self.assertEqual(s1["unmapped_remote_ids"], 1)  # ...003 is not linked in clips
+        s2 = self.import_fixture()
+        self.assertEqual(s2["inserted"], 0)
+        self.assertEqual(s2["updated"], 9)
+        self.assertEqual(s2["comments_total_own"], 9)
+        conn = cdb.connect(self.cdb_path)
+        r = conn.execute("SELECT * FROM comments WHERE comment_id='syn-c1'").fetchone()
+        self.assertEqual(r["clip_id"], "syn_clip_1")
+        self.assertEqual(r["category"], "criticism")
+        self.assertEqual(r["commented_at_is_approx"], 1)
+        self.assertEqual(r["commented_at_utc"], cdb.iso(T_NOW - timedelta(hours=2)))
+        self.assertEqual(r["reply_count"], 2)
+        # parent_text resolution links the creator reply to its parent thread
+        linked = conn.execute("SELECT parent_comment_id FROM comments WHERE text='esse trecho rendeu'").fetchone()
+        self.assertEqual(linked[0], "syn-c7")
+        self.assertEqual(conn.execute("SELECT likes FROM comments WHERE comment_id='syn-c7'").fetchone()[0], 1200)
+        conn.close()
+
+    def test_classifier(self):
+        cases = {
+            "onde ele fala isso?": "question",
+            "qual o nome do livro": "question",
+            "ah mas ele esqueceu da inflação": "criticism",
+            "kkkkkkk": "humor",
+            "falou tudo 👏": "praise",
+            ".": "noise",
+            "up": "noise",
+            "😂😂": "noise",
+            "isso vale pra todo mundo": "opinion",
+        }
+        for text, cat in cases.items():
+            self.assertEqual(cdb.classify_comment(text)["category"], cat, text)
+        self.assertTrue(cdb.classify_comment("seu idiota")["is_toxic"])
+        self.assertFalse(cdb.classify_comment("qual o nome do livro")["is_toxic"])
+
+    def test_relative_time_parsing(self):
+        base = T_NOW
+        self.assertEqual(cdb.resolve_commented_at({"commented_at_relative": "há 3 dias"}, base)[0],
+                         cdb.iso(base - timedelta(days=3)))
+        self.assertEqual(cdb.resolve_commented_at({"commented_at_relative": "45m"}, base)[0],
+                         cdb.iso(base - timedelta(minutes=45)))
+        exact, approx = cdb.resolve_commented_at({"commented_at_utc": "2026-12-01T10:00:00Z"}, base)
+        self.assertEqual((exact, approx), ("2026-12-01T10:00:00+00:00", 0))
+        self.assertIsNotNone(cdb.resolve_commented_at({"commented_at_relative": "28-11"}, base)[0])
+
+
+class TestExperimentAndCaps(Base):
+    def test_block_randomization_balanced_and_deterministic(self):
+        for k in range(20):
+            seq = cdb.block_sequence("A|ge60", k, 4, 1)
+            self.assertEqual(Counter(seq)["control_holdout"], 1)
+            self.assertEqual(seq, cdb.block_sequence("A|ge60", k, 4, 1))
+
+    def test_assignment_immutable_and_control_blocks_reply(self):
+        a1 = cdb.assign_clip("syn_clip_1", self.cdb_path, self.vdb_path, now=T_NOW)
+        a2 = cdb.assign_clip("syn_clip_1", self.cdb_path, self.vdb_path, now=T_NOW + timedelta(hours=1))
+        self.assertTrue(a1["newly_assigned"])
+        self.assertFalse(a2["newly_assigned"])
+        self.assertEqual(a1["treatment_group"], a2["treatment_group"])
+        self.assertEqual(a1["stratum"], "U|ge60")
+        conn = cdb.connect(self.cdb_path)
+        with conn:
+            conn.execute("UPDATE comment_experiments SET treatment_group='control_holdout' WHERE clip_id='syn_clip_1'")
+        conn.close()
+        res = cdb.log_reply(clip_id="syn_clip_1", reply_text="onde ele fala isso no vídeo?", fetch_t0=False,
+                            force_caps=True, db_path=self.cdb_path, clip_db_path=self.vdb_path, now=T_NOW)
+        self.assertFalse(res["logged"])
+        self.assertIn("control_holdout", res["error"])
+
+    def test_caps_daily_video_thread(self):
+        self.import_fixture()
+        conn = cdb.connect(self.cdb_path)
+        with conn:
+            conn.execute("INSERT INTO comment_experiments (clip_id, assigned_at_utc, treatment_group) VALUES ('syn_clip_1', ?, 'treated')",
+                         (cdb.iso(T_NOW),))
+        conn.close()
+        # syn-c1 thread already has a creator reply in the fixture
+        conn = cdb.connect(self.cdb_path)
+        st = cdb.cap_status(conn, "syn_clip_1", "syn-c1", T_NOW)
+        self.assertIn("thread_already_has_creator_reply", st["reasons"])
+        st = cdb.cap_status(conn, "syn_clip_1", "syn-c4", T_NOW)
+        self.assertTrue(st["allowed"], st)
+        conn.close()
+        ok = cdb.log_reply(clip_id="syn_clip_1", target_comment_id="syn-c4", reply_text="tá na descrição, achou lá?",
+                           t0_override={"views": 1000, "comments": 10, "likes": 50}, fetch_t0=False,
+                           db_path=self.cdb_path, clip_db_path=self.vdb_path, now=T_NOW)
+        self.assertTrue(ok["logged"], ok)
+        self.assertEqual(ok["reply"]["experiment_group"], "treated")
+        again = cdb.log_reply(clip_id="syn_clip_1", target_comment_id="syn-c4", reply_text="outra resposta qualquer",
+                              fetch_t0=False, db_path=self.cdb_path, clip_db_path=self.vdb_path, now=T_NOW)
+        self.assertFalse(again["logged"])
+        self.assertIn("thread_already_replied", again["caps"]["reasons"])
+        conn = cdb.connect(self.cdb_path)
+        st = cdb.cap_status(conn, "syn_clip_1", None, T_NOW, daily_cap=1)
+        self.assertIn("daily_cap_reached:1/1", st["reasons"])
+        conn.close()
+
+
+class TestIntradayAndOutcomes(Base):
+    def _fetcher(self, views: int, comments: int):
+        return lambda: {
+            "9000000000000000001": {"remote_id": "9000000000000000001", "views": views, "likes": views // 10,
+                                    "comments": comments, "shares": 1, "published_at_utc": None},
+            "9000000000000000099": {"remote_id": "9000000000000000099", "views": 5, "likes": 0, "comments": 0,
+                                    "shares": 0, "published_at_utc": cdb.iso(T_NOW - timedelta(days=30))},
+        }
+
+    def test_slots(self):
+        # 13:00 UTC = 10:00 Recife -> slot 10; 12:59 UTC = 09:59 -> previous day's 21:00 slot
+        self.assertEqual(tdb.current_slot(T_NOW), ("2026-12-05@10", "10:00"))
+        self.assertEqual(tdb.current_slot(T_NOW - timedelta(minutes=1))[0], "2026-12-04@21")
+        self.assertEqual(tdb.current_slot(T_NOW + timedelta(hours=11))[0], "2026-12-05@21")
+
+    def test_idempotent_slot_and_old_clip_skip(self):
+        r1 = tdb.intraday_snapshot(self.vdb_path, self.cdb_path, now=T_NOW, fetcher=self._fetcher(1000, 10))
+        self.assertEqual(r1["status"], "captured")
+        self.assertEqual(r1["captured"], 1)
+        self.assertEqual(r1["skipped_older_than_max_age"], 1)
+        r2 = tdb.intraday_snapshot(self.vdb_path, self.cdb_path, now=T_NOW + timedelta(hours=2),
+                                   fetcher=self._fetcher(1500, 12))
+        self.assertEqual(r2["status"], "already_captured")
+        conn = sqlite3.connect(self.vdb_path)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM intraday_metrics").fetchone()[0], 1)
+        conn.close()
+
+    def test_reply_and_experiment_checkpoints_interpolated(self):
+        conn = cdb.connect(self.cdb_path)
+        with conn:
+            conn.execute(
+                "INSERT INTO comment_experiments (clip_id, assigned_at_utc, treatment_group, views_at_assignment, "
+                "comments_at_assignment) VALUES ('syn_clip_1', ?, 'treated', 1000, 10)", (cdb.iso(T_NOW),))
+        conn.close()
+        cdb.log_reply(clip_id="syn_clip_1", reply_text="onde ele fala isso no vídeo?",
+                      t0_override={"views": 1000, "comments": 10, "likes": 100}, fetch_t0=False, force_caps=True,
+                      db_path=self.cdb_path, clip_db_path=self.vdb_path, now=T_NOW)
+        tdb.intraday_snapshot(self.vdb_path, self.cdb_path, now=T_NOW, fetcher=self._fetcher(1000, 10))
+        # slot 16:00 missed; next snapshot at 21:00 Recife (= T0 + 11h)
+        r = tdb.intraday_snapshot(self.vdb_path, self.cdb_path, now=T_NOW + timedelta(hours=11),
+                                  fetcher=self._fetcher(2100, 21))
+        self.assertEqual(r["reply_outcomes"]["reply_checkpoints_locked"], 1)
+        conn = cdb.connect(self.cdb_path)
+        o = conn.execute("SELECT * FROM reply_outcomes WHERE horizon_h = 6").fetchone()
+        self.assertEqual(o["method"], "interpolated")
+        self.assertEqual(o["video_views_delta"], 600)  # 1000 + 6/11 * 1100
+        self.assertEqual(o["video_comments_delta"], 6)
+        e = conn.execute("SELECT * FROM experiment_outcomes WHERE horizon_h = 6").fetchone()
+        self.assertEqual(e["views_delta"], 600)
+        w = conn.execute("SELECT video_views_delta_6h, video_views_delta_24h FROM v_our_replies_wide").fetchone()
+        self.assertEqual((w[0], w[1]), (600, None))
+        conn.close()
+        # 24h checkpoint must wait for an observation at/after T0+24h
+        later = cdb.update_outcomes(self.cdb_path, self.vdb_path, now=T_NOW + timedelta(hours=30))
+        self.assertEqual(later["reply_checkpoints_locked"], 0)
+
+    def test_link_post_rekeys_placeholder(self):
+        f = lambda: {"9000000000000000077": {"remote_id": "9000000000000000077", "views": 50, "likes": 1,  # noqa: E731
+                                             "comments": 0, "shares": 0,
+                                             "published_at_utc": cdb.iso(T_NOW - timedelta(hours=3))}}
+        tdb.intraday_snapshot(self.vdb_path, self.cdb_path, now=T_NOW, fetcher=f)
+        tdb.link_post(clip_id="syn_clip_77", remote_id="9000000000000000077", db_path=self.vdb_path)
+        conn = sqlite3.connect(self.vdb_path)
+        self.assertEqual(conn.execute("SELECT clip_id FROM intraday_metrics").fetchone()[0], "syn_clip_77")
+        conn.close()
+
+    def test_merge_intraday(self):
+        other = Path(self.tmp.name) / "other.db"
+        tdb.link_post(clip_id="syn_clip_1", remote_id="9000000000000000001", db_path=other)
+        oc = tdb.connect_db(other)
+        with oc:
+            oc.execute("UPDATE clips SET published_at = ?", (cdb.iso(T_NOW - timedelta(hours=30)),))
+        oc.close()
+        tdb.intraday_snapshot(other, self.cdb_path, now=T_NOW, fetcher=self._fetcher(1000, 10))
+        tdb.intraday_snapshot(self.vdb_path, self.cdb_path, now=T_NOW + timedelta(hours=4),
+                              fetcher=self._fetcher(1200, 11))
+        res = tdb.merge_intraday_from(other, self.vdb_path)
+        self.assertEqual(res["rows_added"], 0)  # same (clip, slot) -> ignored, no duplicates
+        tdb.intraday_snapshot(other, self.cdb_path, now=T_NOW + timedelta(hours=8), fetcher=self._fetcher(1500, 12))
+        self.assertEqual(tdb.merge_intraday_from(other, self.vdb_path)["rows_added"], 1)
+
+
+class TestLiftAndLabels(Base):
+    def test_lift_report_and_treatment_labels(self):
+        conn = cdb.connect(self.cdb_path)
+        with conn:
+            for i in range(12):
+                grp = "treated" if i % 2 == 0 else "control_holdout"
+                conn.execute("INSERT INTO comment_experiments (clip_id, assigned_at_utc, treatment_group, n_replies) "
+                             "VALUES (?, ?, ?, ?)", (f"x{i}", cdb.iso(T_NOW), grp, 1 if grp == "treated" else 0))
+                g = 0.30 if grp == "treated" else 0.10
+                conn.execute("INSERT INTO experiment_outcomes (clip_id, horizon_h, log_views_growth, log_comments_growth) "
+                             "VALUES (?, 24, ?, ?)", (f"x{i}", g + 0.001 * i, g))
+        conn.close()
+        rep = cdb.lift_report(self.cdb_path, self.vdb_path)
+        itt = rep["horizons"]["24h"]["log_views_growth_itt"]
+        self.assertAlmostEqual(itt["tau_hat"], 0.199, places=3)
+        self.assertLess(itt["ci95"][0], itt["tau_hat"])
+        self.assertEqual(rep["horizons"]["6h"]["log_views_growth_itt"]["status"], "insufficient_n")
+        labels = cdb.treatment_labels(self.cdb_path, self.vdb_path)
+        self.assertEqual(labels["x0"]["status"], "treated")
+        self.assertEqual(labels["x1"]["status"], "control_holdout")
+        self.assertEqual(labels["syn_clip_1"]["status"], "none")
+        self.assertTrue(cdb.pair_allowed("none", "control_holdout"))
+        self.assertFalse(cdb.pair_allowed("treated", "none"))
+        self.assertTrue(cdb.pair_allowed("treated", "treated"))
+        self.assertAlmostEqual(cdb.deconfound_log_target(5.0, "treated", 0.2), 4.8)
+        self.assertEqual(cdb.deconfound_log_target(5.0, "control_holdout", 0.2), 5.0)
+
+    def test_historical_creator_replies_marked(self):
+        self.import_fixture()
+        labels = cdb.treatment_labels(self.cdb_path, self.vdb_path)
+        self.assertEqual(labels["syn_clip_1"]["status"], "replied_outside_experiment")
+
+
+class TestGatesAndGeneration(unittest.TestCase):
+    COMMENT = "ah mas o cara acha que todo plano de saúde é ruim"
+
+    def gate(self, text, style="concrete_question", cat="criticism", recent=None):
+        return rs.gate_reply(rs.naturalize(text, TRANSCRIPT), style, TRANSCRIPT, TITLE,
+                             self.COMMENT, cat, recent)
+
+    def test_good_replies_pass(self):
+        self.assertEqual(self.gate("onde ele fala isso no vídeo?"), (True, []))
+        self.assertEqual(self.gate("ele fala dos planos populares com menos cobertura, não de todo plano",
+                                   style="clip_detail_hook"), (True, []))
+
+    def test_rejections(self):
+        bad = {
+            "Ótimo ponto! Vale lembrar que ele critica o sistema.": "ai_cliche",
+            "ele critica — e muito — os planos?": None,  # dashes are naturalized, so this one may pass
+            "eu disse no vídeo que não é bem assim?": "persona_speaks_as_speaker",
+            "vai estudar antes de comentar, onde ele fala isso?": "aggressive_or_lecturing",
+            "kkkkk onde ele fala isso?": "mocking_laughter_on_criticism",
+            "ele citou 47% dos planos, viu onde?": "invented_number",
+            "o Haddad falou disso também, viu?": "name_not_in_clip",
+            "olha aos 0:35, viu essa parte?": "timecode_unverifiable",
+            "ok?": "too_short",
+            "kkkkkkkkkkkkkkkkkkkkkkkk": "char_spam",
+            "ahaha ahahah que isso, onde ele fala?": "laughter_spam",
+            "você tem razão, onde ele fala isso?": "concedes_criticism_premise",
+            "ele fala dos planos de saúde 'golpes": "unbalanced_quote",
+            "ele chama os planos de golpe, viu essa parte?": "attributed_claim_not_in_transcript",
+            "ele cita 'planos milagrosos' no final, viu?": "quote_not_in_transcript",
+            "a" * 150 + "?": "too_long",
+            "ele acha que todo plano de saúde é ruim?": "parrots_comment",
+        }
+        for text, reason in bad.items():
+            ok, reasons = self.gate(text)
+            if reason is None:
+                continue
+            self.assertFalse(ok, text)
+            self.assertTrue(any(r.startswith(reason) for r in reasons), (text, reasons))
+        ok, reasons = self.gate("isso aí é verdade, rendeu", style="concrete_question", cat="praise")
+        self.assertIn("style_question_without_question_mark", reasons)
+        ok, reasons = self.gate("curti demais essa parte aqui", style="clip_detail_hook", cat="praise")
+        self.assertIn("hook_not_grounded_in_transcript", reasons)
+        ok, reasons = self.gate("onde ele fala sobre corrupção no SUS no vídeo?")
+        self.assertNotIn("attributed_claim_not_in_transcript", reasons)  # asking, not asserting
+        ok, reasons = self.gate("onde ele fala isso no vídeo?", recent=["onde ele fala isso no vídeo"])
+        self.assertIn("near_duplicate_of_recent_reply", reasons)
+
+    def test_naturalizer(self):
+        self.assertEqual(rs.naturalize('"Onde ele fala isso no vídeo?"', TRANSCRIPT), "onde ele fala isso no vídeo?")
+        self.assertEqual(rs.naturalize("Repara na parte da fila.", TRANSCRIPT), "repara na parte da fila")
+        self.assertEqual(rs.naturalize("SUS é o tema — né", TRANSCRIPT), "SUS é o tema, né")
+        self.assertTrue(rs.naturalize("Brasil tem isso", TRANSCRIPT).startswith("Brasil"))
+
+    def test_generation_with_mock_llm(self):
+        outputs = {
+            "concrete_question": ["Onde ele fala isso no vídeo?", "Ótima pergunta! Vale lembrar...", "qual parte?"],
+            "clip_detail_hook": ["ele fala dos planos populares, com menos cobertura", "eu disse isso no vídeo",
+                                 "repara que ele usa o exemplo da consulta, não fala da saúde inteira"],
+            "light_banter": ["kkkk relaxa", "esse corte sempre puxa debate bom aqui"],
+        }
+
+        def fake_llm(prompt: str):
+            for style, guide in rs.STYLE_GUIDE.items():
+                if guide in prompt:
+                    return {"respostas": outputs[style]}, None
+            return None, "no_style"
+
+        res = rs.generate_replies(self.COMMENT, TRANSCRIPT, TITLE, llm_call=fake_llm,
+                                  anchors={})
+        styles = {c["style"]: c["text"] for c in res["candidates"]}
+        self.assertEqual(styles["concrete_question"], "onde ele fala isso no vídeo?")
+        self.assertIn("planos populares", styles["clip_detail_hook"])
+        self.assertEqual(styles["light_banter"], "esse corte sempre puxa debate bom aqui")  # laughter rejected
+        self.assertGreater(len(res["rejected"]), 0)
+        copied = [r for r in res["rejected"] if "copied_fewshot_example" in r["reasons"]]
+        self.assertEqual(len(copied), 1)
+        self.assertTrue(all(20 <= c["chars"] <= 140 for c in res["candidates"]))
+
+    def test_excerpt_targets_comment(self):
+        long_t = ("abertura do corte. " * 30) + "aqui ele fala da inflação dos alimentos. " + ("fecho. " * 60)
+        ex = rs.relevant_excerpt(long_t, "e a inflação dos alimentos?", max_chars=600)
+        self.assertIn("inflação dos alimentos", ex)
+
+
+class TestQueue(Base):
+    def test_queue_respects_triage_caps_and_assigns(self):
+        self.import_fixture()
+        q = rs.build_queue(self.cdb_path, self.vdb_path, now=T_NOW)
+        texts = [i["comment_text"] for i in q["queue"]]
+        self.assertNotIn("seu idiota", texts)        # toxic
+        self.assertNotIn(".", texts)                 # noise
+        self.assertNotIn("ah mas o cara acha que todo plano de saúde é ruim", texts)  # thread already answered
+        self.assertGreaterEqual(len(q["new_assignments"]), 1)
+        for item in q["queue"]:
+            self.assertEqual(item["experiment_group"], "treated")
+        conn = cdb.connect(self.cdb_path)
+        groups = dict(conn.execute("SELECT clip_id, treatment_group FROM comment_experiments").fetchall())
+        conn.close()
+        for cid in q["control_clips_skipped"]:
+            self.assertEqual(groups[cid], "control_holdout")
+
+
+class TestAnalyzerAndHarvest(Base):
+    def test_analyzer_small_n(self):
+        self.import_fixture()
+        out = Path(self.tmp.name) / "anchors.json"
+        rep = analyze_comments.analyze(self.cdb_path, out)
+        self.assertEqual(rep["external"]["status"], "no_data_imported")
+        self.assertIn("small_n", rep["own"]["status"])
+        self.assertEqual(rep["own"]["creator_replies"]["n_creator_replies"], 2)
+        anchors = json.loads(out.read_text())["anchors"]
+        self.assertTrue(any(a["reply_text"] == "onde ele fala isso no vídeo?" for a in anchors))
+
+    def test_external_harvest_with_mock(self):
+        corpus = Path(self.tmp.name) / "corpus.jsonl"
+        pub = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+        corpus.write_text("\n".join(json.dumps({"platform": "youtube_shorts", "video_id": f"v{i}", "channel_id": "UCsyn",
+                                                "channel": "Canal Sintético", "published_at": pub,
+                                                "metrics": {"comments": 30}}) for i in range(3)))
+        info = {"id": "v0", "channel_id": "UCsyn", "channel": "Canal Sintético", "uploader_id": "@sintetico",
+                "view_count": 1000, "comment_count": 3, "title": "t", "comments": [
+                    {"id": "p1", "parent": "root", "text": "qual o nome do livro?", "like_count": 10, "author_id": "u1"},
+                    {"id": "r1", "parent": "p1", "text": "tá na descrição", "like_count": 4, "author_is_uploader": True},
+                    {"id": "r2", "parent": "p1", "text": "valeu", "like_count": 0, "author_id": "u1"}]}
+        res = hec.harvest(self.cdb_path, corpus, max_videos=2, per_channel=2, sleep_sec=0,
+                          fetcher=lambda url: {**info, "id": url.split("/")[-1]})
+        self.assertEqual(res["harvested_ok"], 2)
+        self.assertEqual(res["creator_replies_found"], 2)
+        conn = cdb.connect(self.cdb_path)
+        ch = conn.execute("SELECT * FROM external_channels").fetchone()
+        self.assertEqual(ch["creator_reply_rate"], 1.0)
+        self.assertEqual(conn.execute("SELECT reply_count FROM comments WHERE comment_id='p1'").fetchone()[0], 2)
+        conn.close()
+        res2 = hec.harvest(self.cdb_path, corpus, max_videos=5, sleep_sec=0, fetcher=lambda url: {**info, "id": url.split("/")[-1]})
+        self.assertEqual(res2["planned_videos"], 1)  # v0/v1 harvested recently -> skipped
+
+
+if __name__ == "__main__":
+    unittest.main()

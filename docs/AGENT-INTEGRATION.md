@@ -17,8 +17,9 @@ All models share the **`Prism`** family using **`Prism <Archetype> <MAJOR>.<MINO
 | **Prism Duel 1.0** (`prism-duel-1.0`) | Head-to-head **A-vs-B semantic tie-breaker** (zero-shot symmetric logit) | `.venv/bin/python scripts/judge_v3.py` | **Active Tie-Breaker** (`60.0%` blind `>=60s`; `prism-duel-1.0-qlora` gated off) |
 | **Prism Quill 1.0** (`prism-quill-1.0`) | Grounded **hook & title writer**, Stage-1.5 triage & EN-export advisor | `python3 scripts/hook_studio.py` (local Ollama `qwen2.5:3b`) | **Active Studio** (`92%` factual-overlap gate pass rate) |
 | **Prism Cutter 1.0** (`prism-cutter-1.0`) | Post-edit **film critic & adaptive edit policy** for rendered `.mp4` files | `python3 scripts/analyze_edit.py` (`models/edit_policy.json`) | **Active Post-Edit Critic** (`~2s` CPU `ffmpeg`+NumPy; optional `--vision` VL mode) |
+| **Prism Reply 1.0** (`prism-reply-1.0`) | Calm, **ultra-natural PT-BR comment replies** (3–5/day) grounded in the clip + randomized **reply-lift experiment** | `python3 scripts/reply_studio.py` (+ `comments_db.py`, `data/comments_telemetry.db`) | **Draft Mode (human review)** — no fine-tuning; hard anti-AI/persona/grounding gates; `25%` control holdout |
 | **Episode Scanner** | Fast `<0.2s` CPU sliding-window transcript pre-scanner | `python3 scripts/scan_transcript.py` | **Active** (`--window 40` and `--window 70`) |
-| **SQLite Telemetry & `1d`/`1w` Tracker** | Daily view/comment curves, `edit_metrics`, and `1d`/`1w` calibration | `scripts/telemetry_db.py` (`data/clip_telemetry.db`) + `scripts/prediction_tracker.py` | **Active — Mandatory for `Oracle 2.1` / `2.2` / `Cutter 1.1`** |
+| **SQLite Telemetry & `1d`/`1w` Tracker** | Daily view/comment curves, **3×/day `intraday_metrics`**, `edit_metrics`, and `1d`/`1w` calibration | `scripts/telemetry_db.py` (`data/clip_telemetry.db`) + `scripts/prediction_tracker.py` | **Active — Mandatory for `Oracle 2.1` / `2.2` / `Cutter 1.1` / `Reply`** |
 
 > **Why `prism-duel-1.0-qlora` is NOT default:** On blind evaluation ([REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md)), `r=16` LoRA overfit noisy `3.2×` external pairs (`train 81.8%` vs. `val 50.7%`). Do **not** pass `--use-adapter` to `judge_v3.py` in production.
 
@@ -107,7 +108,7 @@ python3 scripts/score_candidates.py --model models/ranker_v2.json \
 ```
 
 ### Stage 3 — MANDATORY Data-Gathering Protocol (Per-Clip + Daily SQLite Telemetry)
-To ensure **`v2.1`** and **`v2.2`** have clean growth trajectories (`1d → 3d → 7d → 30d`), source-lane attribution, and prospective predicted-vs-actual labels, the production agent MUST follow these three checkpoints:
+To ensure **`v2.1`** and **`v2.2`** have clean growth trajectories (`1d → 3d → 7d → 30d`), source-lane attribution, and prospective predicted-vs-actual labels, the production agent MUST follow these checkpoints (A, A2, B, C, D; the comment-reply loop is in §3B):
 
 **CRITICAL ID RULE:** Use the exact `folder` / `clip_id` name that will exist in the production archive so automatic matching across `own_channel.jsonl`, `prediction_calibration_log.jsonl`, and `data/clip_telemetry.db` succeeds 100%.
 
@@ -169,9 +170,116 @@ python3 scripts/telemetry_db.py --daily-snapshot
 * `clips` — `clip_id`, `folder`, `remote_id`, `remote_url`, `source_group`, `source_lane`, `title`, `duration_sec`, `duration_bucket`, `published_at`, `comment_spark_proxy`, acoustic hook fields.
 * `daily_metrics` — `(clip_id, observed_date)` primary key with `age_hours`, `views`, `likes`, `comments`, `shares`, `saves`, `avg_watch_sec`, `completion_pct`, `new_followers` (enables full Day-1 vs Day-3 vs Day-7 growth-curve analysis).
 * `predictions` — `(clip_id, model_version)` primary key with `predicted_score_0_100`, `predicted_tier`, locked `d1_*` / `w1_*` actuals, residual errors (`d1_error_pct`, `w1_error_pct`), and `growth_1d_to_1w`.
+* `intraday_metrics` — `(clip_id, observed_at_utc)` primary key, unique per `(clip_id, slot_key)`; `slot_label` (`10:00` / `16:00` / `21:00` America/Recife, or ad-hoc `pre_reply` / `assignment`), `remote_id`, `age_hours`, `views`, `likes`, `comments`, `shares`. Only clips aged `<= 7 days` (plus clips with open Prism Reply checkpoints). `daily_metrics` is untouched.
 * `edit_metrics` — `clip_id` primary key storing post-edit audio (`first_speech_delay_sec`, `overall_rms_db`, `longest_mid_silence_sec`, `clipping_ratio`), visual pacing (`visual_changes_per_min`, `longest_static_shot_sec`, `opening_3s_visual_motion`), TikTok UI safe-zone collision risks, `edit_score_0_100`, `edit_status`, and optional VL `vision_feedback_json`.
 
+#### Checkpoint D — 3×/Day Intraday Snapshot (10:00 / 16:00 / 21:00 America/Recife)
+Headless, `~20s`, zero tokens, `--skip-download`, zero cookies. Captures active clips aged `<= 7 days` into `intraday_metrics` and locks any due Prism Reply `T+6h` / `T+24h` / `T+72h` checkpoints:
+```bash
+python3 scripts/telemetry_db.py --intraday-snapshot
+```
+* **Idempotent per slot:** a second run inside the same slot is a `0.1s` no-op (no network call). A late run (machine was off) is attributed to the most recent missed slot while storing its true `observed_at_utc`; checkpoints are linearly interpolated between bracketing observations, so missed slots cost precision, not validity.
+* **Recommended schedule:** run it **hourly** (cheap no-op when already captured) so missed slots self-heal, e.g. cron `CRON_TZ=America/Recife` + `5 * * * * cd /path/to/clip-ml-lab && python3 scripts/telemetry_db.py --intraday-snapshot >> /tmp/intraday.log 2>&1`.
+
 *(Note: Keep this playbook updated in sync on every future model or pipeline change.)*
+
+---
+
+## 3B. `Prism Reply 1.0` — Comment Engagement & Causal Reply-Lift Protocol
+
+**Goal:** reply selectively to **3–5 comments/day** (questions & constructive criticism first) in a calm, non-aggressive, ultra-natural PT-BR voice (lowercase sentence starts, short, no essay punctuation), as an **independent clips page** (never as the speaker), while measuring the **causal** effect of replying with a randomized control holdout so `Prism Oracle 2.1` stays free of post-treatment bias.
+
+**Why no fine-tuning:** `prism-duel-1.0-qlora` proved that LoRA on small N memorizes and turns robotic. Phase 1 = local LLM drafts + grounded context + hard gates. Once `~50–100` interventions are graded, `Prism Reply 1.1` trains a small regularized **Best-of-N Reply Ranker** (Oracle-style pairwise probe) on the stored `reply_drafts` candidates × `reply_outcomes`.
+
+### Data store: `data/comments_telemetry.db` (gitignored, separate from video telemetry)
+Joinable with `data/clip_telemetry.db` on exact `clip_id` / `remote_id`:
+
+| Table | Grain / Key | Contents |
+| :--- | :--- | :--- |
+| `comments` | `comment_id` | own + external comments: `source_type` (`own`/`external`), `platform`, `channel_handle`, `clip_id`, `remote_id`, `parent_comment_id`, `root_comment_id`, `author_is_creator`, hashed `author_key`, `text`, `commented_at_utc` (+ `commented_at_is_approx`), `likes`, `reply_count`, `category` (`criticism`/`question`/`humor`/`praise`/`opinion`/`noise`, rule-based or `manual`), `is_toxic`, `collected_at_utc` |
+| `reply_drafts` | `draft_id` | every generated batch: all passing candidates + rejections with gate reasons (future ranker training pairs), review `status` |
+| `our_replies` | `reply_id` | posted reply: target comment, `reply_text`, `style_tag`, `model_version`, `draft_id`, `human_edited`, `experiment_group`, `replied_at_utc` + **T0 snapshot** `views_t0`, `comments_t0`, `likes_t0`, `video_age_hours_t0`, `t0_source` |
+| `reply_outcomes` | `(reply_id, horizon_h)` | `T+6h` / `T+24h` / `T+72h`: `video_views_delta`, `video_comments_delta`, `reply_likes`, `thread_replies_added`, interpolation `method` + `bracket_gap_hours` |
+| `comment_experiments` | `clip_id` | immutable assignment: `treatment_group` (`treated`/`control_holdout`), `stratum`, block index/position, `oracle_score_at_assignment`, `video_age_hours`, views/comments at assignment, `first_reply_at_utc`, `n_replies` |
+| `experiment_outcomes` | `(clip_id, horizon_h)` | clip-level ITT growth from assignment time (both arms): deltas + `log_views_growth`, `log_comments_growth` |
+| `external_channels`, `harvested_videos` | channel / video | external creator-reply rate per channel, harvest dedupe |
+| `v_our_replies_wide` (view) | `reply_id` | `reply_likes_6h`, `video_views_delta_24h`, … pivoted wide |
+
+**Design refinements vs. the original sketch:** (1) post-reply checkpoints live in a long `reply_outcomes` table (records the real interpolation lag per horizon; wide view provided); (2) **intent-to-treat anchor**: outcomes are measured from `assigned_at_utc` for **both** arms, so reply-timing differences cannot bias `tau_hat`; (3) **stratified permuted-block randomization** (Oracle tier × `<60s`/`>=60s`, 1 control per block of 4, salted-hash seeded → reproducible and balanced even at small N) instead of independent coin flips; (4) randomization happens **inside the daily queue, in priority order**, only for clips we would actually reply to, so controls come from the same pool and compliance stays high; (5) `intraday_metrics` lives in `clip_telemetry.db` because it is video-grain telemetry like `daily_metrics`.
+
+### Step 1 — Own-comment collection (NEW staging step; TikTok Studio export)
+`yt-dlp` cannot read TikTok comments without cookies (verified: `0` of `44` returned; TikTok's comment API needs signed request parameters), and zero cookies is a hard rule, so the production agent exports comments from the TikTok Studio comments page (its existing logged-in browser session, read-only) into a staging file, then imports it:
+
+```bash
+python3 scripts/comments_db.py --import-own data/staging/own_comments_2026-12-05.jsonl
+```
+
+**Own-comment staging format** (`data/staging/own_comments_*.jsonl`, gitignored; one JSON object per comment):
+
+| Field | Required | Notes |
+| :--- | :--- | :--- |
+| `remote_id` | yes (or `clip_id`) | TikTok video id; mapped to `clip_id` via the `clips` table |
+| `text` | yes | comment text as shown |
+| `comment_id` | recommended | platform id if visible; otherwise a stable hash of `(remote_id, parent, author, text)` is used for dedupe |
+| `parent_comment_id` *or* `parent_text` | for replies | `null` for top-level; `parent_text` is resolved to the parent automatically |
+| `author_is_creator` | yes | `true` for the page's own replies |
+| `author` | optional | display name/handle, **hashed** on import (never stored raw) |
+| `commented_at_utc` *or* `commented_at_relative` | one of | exact ISO time, or Studio relative strings (`"2h"`, `"há 3 dias"`, `"ontem"`, `"28-11"`) resolved against `collected_at_utc` and flagged approximate |
+| `collected_at_utc` | yes | export time (ISO UTC) |
+| `likes`, `reply_count` | yes | `"1,2k"` style counts accepted |
+
+The import is idempotent (re-exports update likes/reply counts, refine approximate times, keep manual categories). A synthetic example lives in `tests/fixtures/synthetic_own_comments.jsonl`. Re-export daily (or at least before each `T+24h`/`T+72h` checkpoint) so `reply_likes` / `thread_replies_added` stay fresh.
+
+**Step-1 analyzer** (runs on whatever is imported; reports `small_n` gracefully):
+```bash
+python3 scripts/analyze_comments.py
+```
+Category × likes/thread-reply tables, creator-reply vs. no-reply thread comparison (matched by parent-likes bucket; observational only), speech-register profile (length p10/p50/p90, lowercase-start, question, no-final-period, laughter, emoji rates, top openers), Spearman of reply style features vs. reply likes, and mined few-shot anchors → `data/reply_style_anchors.json` (gitignored: real third-party text).
+
+### Step 2 — Daily reply loop (draft mode for the first 2–3 days)
+```bash
+# 1. Build today's queue: triage (skips noise/insults/own/answered threads), caps (<=5/day, <=2/video,
+#    1/thread), randomizes newly reached clips (25% control_holdout -> skipped), drafts 3 styles each.
+python3 scripts/reply_studio.py --queue --generate
+#    Higher-quality drafts (GPU, recommended when free):
+.venv/bin/python scripts/reply_studio.py --queue --generate --backend transformers
+
+# 2. Single comment (manual pick / re-draft)
+python3 scripts/reply_studio.py --clip-id "post-178-example-slug" --comment "ah mas o cara acha X"
+
+# 3. Gate-check a human-written or edited reply before posting
+python3 scripts/reply_studio.py --check "onde ele fala isso no vídeo?"   --clip-id "post-178-example-slug" --comment "ah mas o cara acha X" --style concrete_question
+
+# 4. Immediately after posting: log it (captures the exact T0 public snapshot; refuses control clips & cap violations)
+python3 scripts/comments_db.py --log-reply --clip-id "post-178-example-slug"   --target-comment-id "<comment_id from queue>" --reply-text "onde ele fala isso no vídeo?"   --style-tag concrete_question --draft-id "<draft_id>" [--human-edited]
+```
+* **Styles (A/B-testable):** `concrete_question` (calm concrete question back), `clip_detail_hook` (a real detail from the clip / caption that answers or reframes), `light_banter` (light, never mocking). Category-aware ranking prefers questions for criticism, grounded details for questions, banter for humor/praise.
+* **Hard gates (auto-reject → regenerate):** `20–140` chars, `<=2` sentences; PT-BR AI-cliché blocklist (`ótimo ponto`, `excelente reflexão`, `vale lembrar`, `de fato`, `sem dúvida`, `obrigado pelo comentário`, formal connectives…); em/en dashes & semicolons; `>1` emoji / `!`; hashtags, mentions, URLs; **persona** (`eu disse`, `meu argumento`… never speak as the speaker); aggression/lecturing; laughter on criticism/questions, laughter spam, char spam, low content; conceding a criticism's premise; invented numbers, names (capitalized tokens), quotes, timecodes; **claims attributed to the speaker** (`ele fala X`) must be supported by the transcript; `clip_detail_hook` must overlap the transcript/caption; parroting the comment; copying few-shot examples; near-duplicates of our last 40 replies. Lowercase names are not caught by the name gate, so keep human review on during draft mode.
+* **Autonomy switch:** after 2–3 days of reviewed drafts with near-zero edits, the agent may post the top candidate directly, but must still run `--log-reply` for every post. This script never posts on its own.
+* **Never reply on `control_holdout` clips** (`--log-reply` hard-blocks them, even with `--force-caps`). Do not skip queue items to "choose" clips; the queue order is the randomization order.
+
+### Step 3 — Causal measurement & de-confounding for `Prism Oracle 2.1`
+```bash
+python3 scripts/comments_db.py --update-outcomes          # also run automatically by --intraday-snapshot
+python3 scripts/comments_db.py --lift-report              # tau_hat per horizon (ITT + per-protocol, bootstrap CI, 12h pre-period placebo)
+python3 scripts/comments_db.py --export-treatment data/reply_treatment_labels.json
+```
+* `tau_hat(h) = mean log-growth(treated) − mean log-growth(control)` over `[assignment, assignment + h]`; reported only when each arm has `>= 5` clips.
+* **Zero leakage:** reply counts, reply likes and thread activity are **never** `Prism Oracle` input features.
+* **Oracle 2.1 training options** (helpers in `comments_db.py`): `pair_allowed(status_a, status_b, "same_treatment")` keeps only treated-vs-treated / untreated-vs-untreated pairs (untreated = `none` + `control_holdout`); or `deconfound_log_target(log_target, status, tau_hat)` subtracts the estimated lift from treated (and historically replied) clips before pairing.
+* **Modular forecast:** `Total Forecast = Prism Oracle (pre-publication clip score) + Expected Reply Lift (tau_hat / future Prism Reply lift model)`, kept additive and separately versioned.
+
+### Step 4 — Weekly external comment harvest (YouTube Shorts)
+Runs automatically inside `weekly_harvest.py` (`--comments-max-videos 24`, `--skip-comments` to disable), or manually:
+```bash
+python3 scripts/harvest_external_comments.py --max-videos 24 --per-channel 2
+```
+Public `yt-dlp --write-comments --skip-download -J` (nothing written to disk) over recent PT-BR Shorts from `data/viral_public.jsonl` (+ `--url` extras). `author_is_uploader` flags creator replies; channels with a measured creator-reply rate are prioritized, then unexplored channels; videos are re-harvested at most every 21 days.
+
+### Always-on collector host (VPS / old laptop / phone) & SQLite sync
+* **Minimal requirements:** Python `>= 3.10` (stdlib only: `sqlite3`, `zoneinfo`), the `yt-dlp` binary on `PATH`, `~50 MB` disk, outbound HTTPS. No GPU, NumPy, ffmpeg, browser, media or cookies. Files needed: `scripts/{telemetry_db,comments_db,public_metrics,storage_guard}.py` + `.env` (`CLIP_ML_TIKTOK_PROFILE_URL`). `intraday_metrics` grows `~8 MB/year`.
+* **Recommended topology — single writer:** the always-on host owns `data/clip_telemetry.db` and `data/comments_telemetry.db` writes for `--intraday-snapshot`; the production agent runs `comments_db.py --log-reply` / `--import-own` against the same host (e.g. `ssh host 'cd clip-ml-lab && python3 scripts/comments_db.py --log-reply ...'`). The workstation pulls consistent read-only copies for analysis/training with `sqlite3 data/clip_telemetry.db "VACUUM INTO '/tmp/clip_telemetry.snapshot.db'"` + `rsync` (never copy a live DB file mid-write).
+* **Alternative — split writers:** if the workstation keeps writing its own `clip_telemetry.db` (daily snapshot, edit metrics), copy the host's DB snapshot over and merge only the append-only intraday points: `python3 scripts/telemetry_db.py --merge-intraday-from /path/to/host_snapshot.db` (`INSERT OR IGNORE`, dedupes per `(clip_id, slot_key)`, re-keys `remote:<id>` placeholders), then run `python3 scripts/comments_db.py --update-outcomes`.
 
 ---
 
@@ -184,6 +292,7 @@ Runs **2×/week** (every 3.5 days via scheduled agent task, or runnable manually
 python3 scripts/storage_guard.py
 
 # 2. Twice-weekly own-channel behavior snapshot + external harvest + GPU ephemeral ASR & acoustics
+#    (+ Prism Reply external YouTube Shorts comment harvest & analyze_comments.py anchor refresh)
 python3 scripts/weekly_harvest.py \
   --yt-pt-max-new 80 --yt-en-max-new 45 --tiktok-max-per-channel 28 \
   --asr-limit-pt 70 --asr-limit-tt 70 --asr-limit-en 40
@@ -205,6 +314,9 @@ python3 scripts/cleanup_media.py
 | `data/viral_public.jsonl`, `data/viral_tiktok_public.jsonl`, `data/viral_en_public.jsonl` | Multi-platform external benchmark corpus (`1,811+` clips across `108+` channels, `95.7%` transcribed, plus zero-retention `acoustics` on all new harvests) |
 | `data/qwen3_4b_embeddings.npz` | Local cache of frozen 2,560-dim `Qwen3-4B-Instruct-2507` hidden embeddings (reused across retraining runs in seconds) |
 | `REPORTS/weekly_harvest_log.jsonl` | Audit log of every harvest run (net new clips, ASR count, disk space, cleanup audit) |
+| `data/comments_telemetry.db` | Prism Reply: own + external comments, drafts, posted replies with T0 snapshots, randomized experiment, `T+6h/24h/72h` outcomes |
+| `data/reply_style_anchors.json` | Real creator replies that pass the Prism Reply gates (few-shot anchors; local only) |
+| `data/staging/own_comments_*.jsonl` | TikTok Studio own-comment exports awaiting/after `--import-own` |
 
 ---
 
@@ -229,7 +341,7 @@ Any agent auditing history, baselines, or rejected experiments should read:
 2. **Zero retained media files:** Never leave `.mp4`, `.mov`, `.mkv`, `.webm`, `.mp3`, `.m4a`, `.wav`, or `.opus` inside this repository or `/tmp/clip-ml-tmp/`. Always verify `cleanup_media.py` returns `found_count == 0`.
 3. **Zero cookies / zero anti-bot bypasses / zero paid scraping APIs:** Use `--skip-download` public metadata + local ephemeral `faster-whisper` only.
 4. **Zero data leakage:** Always evaluate challengers on source-episode-grouped 5-Fold CV (`source_group`) AND untouched source-disjoint temporal hold-out + channel-disjoint unseen creators. Never promote a challenger that fails blind anti-regression gates.
-5. **Portfolio sterilization for any git commit:** Never commit `.env`, `data/*.jsonl`, `data/*.npz`, `data/*.json`, runtime logs, personal names, specific private channel handles, or local filesystem paths into tracked files (`README.md`, `docs/*`, `REPORTS/0*.md`, `scripts/*`, `models/*.json`).
+5. **Portfolio sterilization for any git commit:** Never commit `.env`, `data/*.jsonl`, `data/*.npz`, `data/*.json`, `data/*.db*` (incl. `data/comments_telemetry.db`), `data/staging/`, real comment text, runtime logs, personal names, specific private channel handles, or local filesystem paths into tracked files (`README.md`, `docs/*`, `REPORTS/0*.md`, `scripts/*`, `models/*.json`).
 
 ---
 
@@ -243,5 +355,6 @@ Any agent auditing history, baselines, or rejected experiments should read:
 | :--- | :--- | :--- | :--- |
 | **Prism Oracle 2.0** | **Complete** | `163` own · `1,734` ASR | Frozen `Qwen3-4B-Instruct-2507` PCA-24 + Stylometry-11 Champion (`models/v2_0_probe.json`), zero-retention acoustic hook extractor enabled in `transcribe_ephemeral.py`. |
 | **Prism Cutter 1.1** | **~Dec 12–18** | `>= 30` edit-tracked mature clips | Auto-learned `models/edit_policy.json` thresholds from real SQLite `edit_metrics × views/comments`. |
-| **Prism Oracle 2.1** | **~Dec 18–21** | `~290–310` own (`>=60` locked `1d`/`1w` grades) · `~2,600–3,000` ASR | Retrain fused probe incorporating **acoustic delivery features**, `>=10×` contrast external pairs, and `top_surprises_for_retraining` from `prediction_tracker.py`. |
+| **Prism Oracle 2.1** | **~Dec 18–21** | `~290–310` own (`>=60` locked `1d`/`1w` grades) · `~2,600–3,000` ASR | Retrain fused probe incorporating **acoustic delivery features**, `>=10×` contrast external pairs, and `top_surprises_for_retraining` from `prediction_tracker.py`; **de-confounded against Prism Reply interventions** (same-treatment pairs or `tau_hat`-adjusted targets; reply features never used as inputs). |
+| **Prism Reply 1.1** | after `~50–100` graded interventions | `reply_drafts` × `reply_outcomes` + external creator replies | Learned Best-of-N Reply Ranker (regularized pairwise probe) replacing the heuristic pick; promote only if it beats the heuristic on held-out human preference / reply engagement. |
 | **Prism Oracle 2.2** | **~Jan 2–5** | `~400–430` own (`>=150–200` locked `1w` grades) · `~3,800–4,500` ASR | Full multimodal-lite ensemble (**Stylometry + Acoustics + Vision + Frozen LLM Probe**) + optional short cloud GPU bake-off testing a larger backbone (`Qwen3.5-9B` / `Qwen4-35B-A3B`) head-to-head against local `Qwen3-4B`. Promote only if it wins blind hold-out. |

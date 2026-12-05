@@ -12,7 +12,10 @@ Designed to run unattended via systemd user timer (or cron) with ZERO LLM token 
      on untranscribed external clips (audio deleted immediately in `finally:`).
   5. Recomputes pre-publication stylometry (`refresh_stylometry.py`) and verifies zero
      residual media files (`cleanup_media.py`).
-  6. Appends a compact audit entry to `REPORTS/weekly_harvest_log.jsonl`.
+  6. Prism Reply: harvests public external YouTube Shorts comments + creator replies into
+     `data/comments_telemetry.db` (`harvest_external_comments.py`, zero cookies) and refreshes the
+     Step-1 analyzer / few-shot anchors (`analyze_comments.py`).
+  7. Appends a compact audit entry to `REPORTS/weekly_harvest_log.jsonl`.
 """
 
 from __future__ import annotations
@@ -154,6 +157,8 @@ def main() -> int:
     parser.add_argument("--skip-asr", action="store_true", help="Skip ephemeral Whisper transcription.")
     parser.add_argument("--skip-external", action="store_true", help="Only refresh primary channel metrics.")
     parser.add_argument("--asr-model", type=str, default="small", help="faster-whisper model size.")
+    parser.add_argument("--comments-max-videos", type=int, default=24, help="Max external Shorts for comment harvest.")
+    parser.add_argument("--skip-comments", action="store_true", help="Skip the external comment harvest.")
     args = parser.parse_args()
 
     # 1. Disk/RAM pre-flight gate
@@ -236,6 +241,12 @@ def main() -> int:
     steps["refresh_stylometry"] = _run_step([py, "scripts/refresh_stylometry.py"], timeout=180)
     steps["sync_telemetry_db"] = _run_step([py, "scripts/telemetry_db.py", "--sync"], timeout=60)
     steps["learn_edit_policy"] = _run_step([py, "scripts/analyze_edit.py", "--learn-policy"], timeout=60)
+    if not args.skip_comments and not args.skip_external:
+        steps["harvest_external_comments"] = _run_step(
+            [py, "scripts/harvest_external_comments.py", "--max-videos", str(args.comments_max_videos)],
+            timeout=1500,
+        )
+    steps["analyze_comments"] = _run_step([py, "scripts/analyze_comments.py"], timeout=120)
     cleanup_audit = purge_forbidden_media(dry_run=False)
     after_stats = _corpus_stats()
 

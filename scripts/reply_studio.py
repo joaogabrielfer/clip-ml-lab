@@ -1,0 +1,832 @@
+#!/usr/bin/env python3
+"""Prism Reply 1.0 — local, grounded, ultra-natural PT-BR comment reply drafts (zero cloud tokens).
+
+Pipeline (Phase 1, no fine-tuning):
+  1. Triage / daily queue (`--queue`): picks 3–5 reply-worthy comments/day (questions & constructive
+     criticism first), skips noise / insults / own comments / already-answered threads, enforces
+     caps (<=5/day, <=2/video, 1/thread) and randomizes each newly reached clip into
+     `treated` | `control_holdout` (control clips are never replied to).
+  2. Generation: a local LLM (default Ollama `qwen2.5:3b`; optional `--backend transformers` with the
+     lab's frozen `Qwen/Qwen3-4B-Instruct-2507` in `.venv`) writes N drafts per style
+     (`concrete_question`, `clip_detail_hook`, `light_banter`), prompted with the most relevant
+     transcript excerpt + synthetic seed few-shots + optional local anchors mined from real human
+     creator replies (`data/reply_style_anchors.json`, gitignored, from `analyze_comments.py`).
+  3. Light naturalizer (deterministic): strips quotes / labels / hashtags, swaps dashes for commas,
+     drops the trailing period and lowercases the sentence start when it is not a proper noun.
+  4. Hard gates (auto-reject, regenerate up to `--rounds`): 20–140 chars, <=2 sentences, PT-BR AI-cliché
+     blocklist, formal connectives, em/en dashes & semicolons, emoji/hashtag/mention/URL limits,
+     persona boundary (never speak as the clip's speaker), aggression/lecturing, mocking laughter on
+     criticism, invented numbers / names / quotes / timecodes vs. the transcript, transcript overlap
+     for `clip_detail_hook`, parroting the comment, and near-duplicates of our recent replies.
+  5. Heuristic Best-of-N pick per style (placeholder for the future learned Reply Ranker). All
+     candidates + rejections are saved to `reply_drafts` (the training pairs for that ranker).
+
+Outputs JSON for a human-reviewed draft mode; this script never posts anything itself.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import re
+import time
+import urllib.error
+import urllib.request
+from datetime import timedelta
+from pathlib import Path
+from typing import Any, Callable
+
+from comments_db import (
+    CLIP_DB_PATH,
+    COMMENTS_DB_PATH,
+    DATA_DIR,
+    DEFAULT_DAILY_CAP,
+    DEFAULT_PER_VIDEO_CAP,
+    EMOJI_RE,
+    LAUGH_RE,
+    TOXIC_RE,
+    REPLY_MODEL_VERSION,
+    REPLY_STYLES,
+    assign_clip,
+    cap_status,
+    classify_comment,
+    connect,
+    connect_clip_db,
+    fold,
+    iso,
+    norm_text,
+    parse_ts,
+    utc_now,
+)
+from stylometry import parse_srt_or_vtt
+
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+DEFAULT_LLM = "qwen2.5:3b"
+DEFAULT_HF_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
+ANCHORS_PATH = DATA_DIR / "reply_style_anchors.json"
+OWN_JSONL = DATA_DIR / "own_channel.jsonl"
+
+MIN_CHARS, MAX_CHARS = 20, 140
+
+STYLE_GUIDE = {
+    "concrete_question": (
+        "uma pergunta curta e genuína de volta pra pessoa, bem concreta (qual parte, onde no vídeo, o que "
+        "ela acha que faltou). curiosidade real, sem ironia, sem rebater"
+    ),
+    "clip_detail_hook": (
+        "aponta um detalhe que está de fato no trecho do corte e que conversa com o comentário, de um jeito "
+        "que dá vontade de rever ou responder. sem dar aula, sem resumir o vídeo"
+    ),
+    "light_banter": (
+        "resposta leve e simpática, meio brincalhona mas nunca debochada, como alguém da página trocando "
+        "ideia. se o comentário for crítica, nada de risada nem ironia"
+    ),
+}
+
+# Synthetic seed few-shots (written for this repo; NOT real comments). Real anchors are local-only.
+SEED_FEWSHOTS: dict[str, list[tuple[str, str]]] = {
+    "concrete_question": [
+        ("ah mas o cara acha que todo empresário é vilão", "onde ele fala isso no vídeo?"),
+        ("esses números aí não batem", "qual número você acha que não bate?"),
+        ("faltou falar do outro lado", "qual lado você acha que ficou de fora?"),
+        ("não concordo com nada disso", "discorda de qual parte? fiquei curioso"),
+        ("isso é muito simplista", "simplista em que ponto? o corte é curto mesmo, mas qual parte pegou"),
+    ],
+    "clip_detail_hook": [
+        ("ele não explica de onde vem o dinheiro", "ele chega nisso no final, quando fala dos planos mais baratos"),
+        ("resumindo: a culpa é do governo", "no corte ele até separa as duas coisas, a fila e o preço"),
+        ("cadê a fonte disso?", "a conversa inteira tá linkada na descrição, esse trecho começa logo depois da pergunta sobre a fila"),
+        ("ele tá exagerando", "repara que ele usa o exemplo da consulta, não fala da saúde inteira"),
+    ],
+    "light_banter": [
+        ("kkkkk a cara dele no final", "o final desse corte é o melhor kkkk"),
+        ("assisti três vezes", "na terceira dá pra pegar o detalhe do começo"),
+        ("esse cara não erra uma", "esse foi só um pedaço, a conversa inteira rende"),
+        ("finalmente alguém falando disso", "né? esse assunto sempre rende comentário bom aqui"),
+    ],
+}
+
+# PT-BR "AI voice" & formal-register blocklist (accent-insensitive substring match on folded text).
+AI_CLICHES = (
+    "otimo ponto", "excelente ponto", "bom ponto", "excelente reflexao", "otima reflexao", "excelente pergunta",
+    "otima pergunta", "boa pergunta", "excelente observacao", "otima observacao", "ponto interessante",
+    "reflexao interessante", "perspectiva interessante", "observacao interessante", "vale lembrar",
+    "vale ressaltar", "vale destacar", "vale mencionar", "de fato", "sem duvida", "sem sombra de duvida",
+    "e importante", "e fundamental", "e essencial", "e crucial", "crucial", "primordial", "nesse sentido",
+    "neste sentido", "alem disso", "em suma", "em resumo", "por outro lado", "no entanto", "contudo",
+    "todavia", "portanto", "dessa forma", "desta forma", "obrigado pelo comentario", "obrigada pelo comentario",
+    "agradeco", "agradecemos", "que bom que", "fico feliz", "ficamos felizes", "entendo seu ponto",
+    "entendo sua", "compreendo", "concordo plenamente", "concordo totalmente", "espero ter ajudado",
+    "fique a vontade", "nao hesite", "convido voce", "convidamos", "debate saudavel", "enriquecedor",
+    "certamente", "absolutamente", "prezado", "caro seguidor", "querido seguidor", "em primeiro lugar",
+    "vamos refletir", "mergulhar", "jornada", "como modelo de linguagem", "como ia", "assistente virtual",
+    "excelente comentario", "otimo comentario", "parabens pelo comentario", "interessante notar",
+    "e interessante", "convem", "ademais", "outrossim", "nao obstante", "a saber",
+)
+AGGRESSION = (
+    "burro", "idiota", "ignorante", "imbecil", "lacrou", "mimimi", "chora mais", "se informe", "vai estudar",
+    "estuda mais", "pesquisa antes", "aprende a ler", "interpretacao de texto", "voce nao entendeu nada",
+    "voce precisa", "voce deveria", "deixa de ser", "cala a boca", "lixo", "otario", "vergonha alheia",
+)
+PERSONA_RE = re.compile(
+    r"\b(eu (disse|falei|expliquei|defendo|defendi|quis dizer|argumentei|mencionei|afirmei|acredito que)|"
+    r"(meu|minha) (argumento|fala|posicao|ponto|video|live|podcast|entrevista|palestra)|"
+    r"como (eu )?(disse|falei) no video|no meu (video|corte))\b"
+)
+URL_RE = re.compile(r"(https?://|www\.|\.com\b|\.br\b)")
+TIMECODE_RE = re.compile(r"\b\d{1,2}:\d{2}\b|\bminuto \d+|\b\d+ ?(min|seg)\b")
+DIGIT_RE = re.compile(r"\d+(?:[.,]\d+)?")
+QUOTE_RE = re.compile(r"[\"“”']([^\"“”']{3,})[\"“”']")
+ATTRIBUTION_RE = re.compile(
+    r"\b(?:ele|ela|o cara|o convidado)\s+(?:até\s+|ate\s+|só\s+|so\s+)?(?:fala|falou|diz|disse|cita|citou|explica|"
+    r"explicou|mostra|mostrou|comenta|comentou|menciona|mencionou|chama|chamou|defende|defendeu|critica|criticou|"
+    r"usa|usou|compara|comparou|separa|separou|expõe|expoe|expôs|expos|aponta|apontou|lembra|lembrou|conta|"
+    r"contou|argumenta|argumentou|coloca|colocou|foca|focou|liga|ligou|relaciona|relacionou|destaca|destacou)\b"
+    r"([^.!?,;]*)"
+)
+INTERROGATIVE_RE = re.compile(r"^(onde|qual|quais|em que|que parte|que trecho|quando|será|sera|cadê|cade|em qual)\b")
+CATEGORY_STYLE_PRIOR = {
+    "criticism": {"concrete_question": 0.30, "clip_detail_hook": 0.10, "light_banter": -0.20},
+    "question": {"clip_detail_hook": 0.30, "concrete_question": -0.20, "light_banter": 0.0},
+    "opinion": {"concrete_question": 0.15, "clip_detail_hook": 0.10, "light_banter": 0.0},
+    "humor": {"light_banter": 0.30, "clip_detail_hook": 0.05, "concrete_question": -0.10},
+    "praise": {"light_banter": 0.20, "clip_detail_hook": 0.15, "concrete_question": -0.05},
+}
+STOPWORDS = set(
+    "a o os as um uma uns umas de da do das dos em na no nas nos por pra pro para com sem que se e é ou mas "
+    "não nao sim ele ela eles elas isso esse essa este esta aquilo aqui ali la lá tem ter tá ta foi ser era "
+    "como mais menos muito pouco quando onde qual quais quem porque pq por que sobre até ate também tambem "
+    "então entao já ja só so todo toda tudo nada cara gente você voce vc seu sua dele dela fala falou vídeo "
+    "video corte parte coisa assim bem mesmo ainda depois antes agora sempre nunca acho acha ficou".split()
+)
+
+
+# ---------------------------------------------------------------------------
+# Context helpers
+# ---------------------------------------------------------------------------
+
+def load_clip_context(clip_id: str | None, transcript_file: Path | None = None, title: str = "",
+                      transcript: str = "", caption: str = "") -> dict[str, str]:
+    if transcript_file and transcript_file.exists():
+        raw = transcript_file.read_text(encoding="utf-8", errors="replace")
+        if transcript_file.suffix.lower() in (".srt", ".vtt"):
+            transcript = parse_srt_or_vtt(raw)["transcript"] or transcript
+        else:
+            transcript = raw.strip()
+    if clip_id and (not transcript or not title) and OWN_JSONL.exists():
+        for line in OWN_JSONL.read_text(encoding="utf-8").splitlines():
+            if not line.strip() or clip_id not in line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("clip_id") == clip_id:
+                txt = rec.get("text") or {}
+                transcript = transcript or (txt.get("transcript") or "")
+                title = title or (txt.get("title") or "")
+                caption = caption or (txt.get("caption") or "")
+                break
+    return {"transcript": transcript or "", "title": title or "", "caption": caption or ""}
+
+
+def content_words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", fold(text)) if len(w) >= 4 and w not in STOPWORDS}
+
+
+def relevant_excerpt(transcript: str, comment: str, max_chars: int = 1100) -> str:
+    """Opening of the clip + the transcript window most lexically related to the comment."""
+    if len(transcript) <= max_chars:
+        return transcript
+    sents = re.split(r"(?<=[.!?])\s+", transcript)
+    cw = content_words(comment)
+    best_i, best_s = 0, -1.0
+    for i, s in enumerate(sents):
+        score = len(content_words(s) & cw)
+        if score > best_s:
+            best_i, best_s = i, score
+    head = transcript[:280]
+    window: list[str] = []
+    j = max(0, best_i - 2)
+    while j < len(sents) and sum(len(x) for x in window) < max_chars - len(head) - 20:
+        window.append(sents[j])
+        j += 1
+    body = " ".join(window)
+    return head if body and body in head else f"{head} [...] {body}"
+
+
+def load_anchors(path: Path = ANCHORS_PATH) -> dict[str, list[dict[str, Any]]]:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for a in data.get("anchors", []):
+        out.setdefault(a.get("style", "clip_detail_hook"), []).append(a)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Naturalizer + gates + heuristic score
+# ---------------------------------------------------------------------------
+
+STARTERS = set(
+    "acho ali aliás alias bem boa cara certo como concorda curioso cê ce depois discorda e é ela ele eles "
+    "então entao esse essa exato faltou faz fala gente hmm isso já ja juro justamente mano mas mesmo na nao "
+    "não né ne nem no nossa o a olha onde os as pior poxa pois porque qual quais quem rapaz repara sério "
+    "serio sim só so também tambem tem tipo ué uai uma um verdade vc você voce vish hein aqui esse esses".split()
+)
+
+
+def _common_lower(sources_text: str) -> set[str]:
+    words = {fold(w) for w in re.findall(r"\b[a-zà-öø-ÿ][\wà-öø-ÿ]*\b", sources_text or "")}
+    return words | {fold(w) for w in STOPWORDS} | {fold(w) for w in STARTERS}
+
+
+def _proper_nouns(text: str, common: set[str]) -> set[str]:
+    """Capitalized tokens / acronyms that are not ordinary lowercase vocabulary."""
+    out = set()
+    for m in re.finditer(r"\b([A-ZÀ-Ö][a-zà-öø-ÿ]{2,}|[A-Z]{2,6})\b", text or ""):
+        w = m.group(1)
+        if w.isupper() or fold(w) not in common:
+            out.add(fold(w))
+    return out
+
+
+def naturalize(text: str, sources_text: str) -> str:
+    t = (text or "").strip()
+    t = re.sub(r"^(resposta|reply|r)\s*\d*\s*[:\-]\s*", "", t, flags=re.I)
+    t = t.strip()
+    for q_open, q_close in (('"', '"'), ("“", "”"), ("'", "'"), ("«", "»")):
+        if len(t) > 2 and t.startswith(q_open) and t.endswith(q_close):
+            t = t[1:-1].strip()
+    t = re.sub(r"#\w+", "", t)
+    t = re.sub(r"^@\S+\s*", "", t)
+    t = re.sub(r"\s*[—–]\s*", ", ", t)
+    t = re.sub(r"!{2,}", "!", t)
+    t = re.sub(r"\s+", " ", t).strip(" ,")
+    if t.endswith(".") and not t.endswith(".."):
+        t = t[:-1].rstrip()
+    common = _common_lower(sources_text)
+
+    def _lower_start(m: re.Match[str]) -> str:
+        word = m.group(2)
+        if (word.isupper() and len(word) > 1) or fold(word) not in common:
+            return m.group(0)  # acronym or possible proper noun: keep (and let the gate verify it)
+        return m.group(1) + word[0].lower() + word[1:]
+
+    return re.sub(r"(^|[.!?]\s+)([A-ZÀ-Ö][\wà-öø-ÿ]*)", _lower_start, t)
+
+
+def is_laugh_token(w: str) -> bool:
+    w = fold(w)
+    return bool(
+        re.fullmatch(r"k{3,}", w)
+        or (len(w) >= 4 and set(w) <= {"h", "a", "u", "s"} and "ha" in w or re.fullmatch(r"(rs){2,}", w))
+        or re.fullmatch(r"(ksk|kks|aush|asua|hsua)\w*", w)
+    )
+
+
+def sentence_count(text: str) -> int:
+    return len([s for s in re.split(r"[.!?]+(?:\s+|$)", text.strip()) if s.strip()])
+
+
+def jaccard(a: str, b: str) -> float:
+    sa, sb = set(re.findall(r"\w+", fold(a))), set(re.findall(r"\w+", fold(b)))
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / len(sa | sb)
+
+
+def gate_reply(
+    text: str,
+    style: str,
+    transcript: str,
+    title: str,
+    comment: str,
+    target_category: str | None = None,
+    recent_replies: list[str] | None = None,
+    caption: str = "",
+) -> tuple[bool, list[str]]:
+    reasons: list[str] = []
+    t = text.strip()
+    f = fold(t)
+    n = len(t)
+    if n < MIN_CHARS:
+        reasons.append(f"too_short:{n}")
+    if n > MAX_CHARS:
+        reasons.append(f"too_long:{n}")
+    if sentence_count(t) > 2:
+        reasons.append("more_than_2_sentences")
+    hits = [c for c in AI_CLICHES if re.search(rf"(^|\W){re.escape(c)}(\W|$)", f)]
+    if hits:
+        reasons.append(f"ai_cliche:{hits[0]}")
+    if re.search(r"[—–;]", t):
+        reasons.append("formal_punctuation_dash_or_semicolon")
+    if t.count("!") > 1:
+        reasons.append("excessive_exclamation")
+    if len(EMOJI_RE.findall(t)) > 1:
+        reasons.append("too_many_emojis")
+    if "#" in t or re.search(r"(^|\s)@\w", t):
+        reasons.append("hashtag_or_mention")
+    if URL_RE.search(f):
+        reasons.append("url")
+    if PERSONA_RE.search(f):
+        reasons.append("persona_speaks_as_speaker")
+    agg = [a for a in AGGRESSION if re.search(rf"(^|\W){re.escape(a)}(\W|$)", f)]
+    if agg:
+        reasons.append(f"aggressive_or_lecturing:{agg[0]}")
+    laughs = [w for w in re.findall(r"\w+", f) if is_laugh_token(w)] + re.findall("[😂🤣]", t)
+    if target_category == "criticism" and laughs:
+        reasons.append("mocking_laughter_on_criticism")
+    elif target_category == "question" and laughs:
+        reasons.append("laughter_on_question")
+    if len(laughs) > 1:
+        reasons.append("laughter_spam")
+    if target_category == "criticism" and re.search(r"\b(tem razao|concordo|verdade,? ele)\b", f):
+        reasons.append("concedes_criticism_premise")
+    if TOXIC_RE.search(t.lower()):
+        reasons.append("toxic_or_slur_word")
+    if re.search(r"(.)\1{5,}", f):
+        reasons.append("char_spam")
+    real_words = [w for w in re.findall(r"[a-z]+", f) if not is_laugh_token(w)]
+    if len(real_words) < 3:
+        reasons.append("low_content")
+    if re.search(r"\b(prezad|senhor|senhora|vossa)\w*", f):
+        reasons.append("formal_register")
+    if t[:1].isupper() and t.split()[0].lower() in {"olá", "ola", "oi,", "olá,"}:
+        reasons.append("greeting_opener")
+
+    sources = f"{transcript}\n{title}\n{comment}\n{caption}"
+    fsrc = fold(sources)
+    src_nums = {d.replace(",", ".") for d in DIGIT_RE.findall(sources)}
+    invented = sorted({d.replace(",", ".") for d in DIGIT_RE.findall(t)} - src_nums)
+    if invented:
+        reasons.append(f"invented_number:{','.join(invented)}")
+    if TIMECODE_RE.search(f):
+        reasons.append("timecode_unverifiable")
+    names = [w for w in _proper_nouns(t, _common_lower(sources)) if w not in fsrc]
+    if names:
+        reasons.append(f"name_not_in_clip:{names[0]}")
+    for q in QUOTE_RE.findall(t):
+        if norm_text(q) not in norm_text(transcript):
+            reasons.append("quote_not_in_transcript")
+            break
+    if (t.count('"') % 2) or (t.count("“") != t.count("”")) or (len(re.findall(r"(?<!\w)'|'(?!\w)", t)) % 2):
+        reasons.append("unbalanced_quote")
+    # Claims attributed to the speaker ("ele fala X") must be supported by the transcript.
+    tr_stems = {w[:5] for w in content_words(transcript)}
+    for sent in re.split(r"(?<=[.!?])\s+", f):
+        st = sent.strip()
+        if st.endswith("?") and (INTERROGATIVE_RE.search(st) or "," not in st):
+            continue  # "onde ele fala isso?" asks, it does not assert ("ele fala X, viu?" still checked)
+        for clause in ATTRIBUTION_RE.findall(sent):
+            words = content_words(clause)
+            if words and sum(1 for w in words if w[:5] in tr_stems) / len(words) < 0.6:
+                reasons.append("attributed_claim_not_in_transcript")
+                break
+        if reasons and reasons[-1] == "attributed_claim_not_in_transcript":
+            break
+
+    if style == "concrete_question" and "?" not in t:
+        reasons.append("style_question_without_question_mark")
+    if style == "clip_detail_hook":
+        overlap = content_words(t) & (content_words(transcript) | content_words(caption))
+        if not overlap:
+            reasons.append("hook_not_grounded_in_transcript")
+    if comment and jaccard(t, comment) > 0.6:
+        reasons.append("parrots_comment")
+    for prev in recent_replies or []:
+        if jaccard(t, prev) >= 0.8:
+            reasons.append("near_duplicate_of_recent_reply")
+            break
+    return (not reasons), reasons
+
+
+def heuristic_score(text: str, style: str, transcript: str, comment: str, target_category: str | None = None) -> float:
+    t = text.strip()
+    n = len(t)
+    s = 1.0
+    s += 0.30 if 25 <= n <= 90 else (0.10 if n <= 140 else 0.0)
+    s += 0.15 if t[:1].islower() else 0.0
+    s += 0.05 if not t.endswith(".") else 0.0
+    s += 0.10 if sentence_count(t) == 1 else 0.0
+    if style == "concrete_question":
+        s += 0.20 if t.endswith("?") else 0.05
+    if style == "clip_detail_hook":
+        s += 0.10 * min(3, len(content_words(t) & content_words(transcript)))
+    s -= 0.5 * jaccard(t, comment)
+    s -= 0.05 * max(0, len(EMOJI_RE.findall(t)))
+    s += CATEGORY_STYLE_PRIOR.get(target_category or "", {}).get(style, 0.0)
+    return round(s, 4)
+
+
+# ---------------------------------------------------------------------------
+# LLM backends
+# ---------------------------------------------------------------------------
+
+def call_ollama(prompt: str, model: str = DEFAULT_LLM, url: str = DEFAULT_OLLAMA_URL,
+                temperature: float = 0.85, timeout: int = 120) -> tuple[dict[str, Any] | None, str | None]:
+    payload = json.dumps({
+        "model": model, "prompt": prompt, "format": "json", "stream": False,
+        "options": {"temperature": temperature, "top_p": 0.92, "num_ctx": 3072, "num_predict": 260},
+    }).encode("utf-8")
+    req = urllib.request.Request(f"{url.rstrip('/')}/api/generate", data=payload,
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return None, f"ollama_unreachable: {exc}"
+    return _parse_json_obj(body.get("response") or "")
+
+
+_HF_CACHE: dict[str, Any] = {}
+
+
+def call_transformers(prompt: str, model_id: str = DEFAULT_HF_MODEL, temperature: float = 0.85,
+                      ) -> tuple[dict[str, Any] | None, str | None]:
+    """Optional `.venv` backend reusing the lab's local Qwen3-4B-Instruct (GPU, 4-bit when available)."""
+    try:
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+    except ImportError as exc:
+        return None, f"transformers_backend_unavailable: {exc} (run with .venv/bin/python)"
+    if model_id not in _HF_CACHE:
+        kwargs: dict[str, Any] = {"device_map": "auto", "torch_dtype": torch.bfloat16}
+        try:
+            from transformers import BitsAndBytesConfig
+
+            kwargs["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch.bfloat16)
+        except Exception:
+            pass
+        tok = AutoTokenizer.from_pretrained(model_id)
+        mdl = AutoModelForCausalLM.from_pretrained(model_id, **kwargs)
+        _HF_CACHE[model_id] = (tok, mdl)
+    tok, mdl = _HF_CACHE[model_id]
+    msgs = [{"role": "user", "content": prompt}]
+    text = tok.apply_chat_template(msgs, add_generation_prompt=True, tokenize=False)
+    ids = tok(text, return_tensors="pt").input_ids.to(mdl.device)
+    with torch.no_grad():
+        gen = mdl.generate(ids, max_new_tokens=260, do_sample=True, temperature=temperature, top_p=0.92,
+                           pad_token_id=tok.eos_token_id)
+    return _parse_json_obj(tok.decode(gen[0, ids.shape[1]:], skip_special_tokens=True))
+
+
+def _parse_json_obj(raw: str) -> tuple[dict[str, Any] | None, str | None]:
+    raw = (raw or "").strip()
+    try:
+        return json.loads(raw), None
+    except json.JSONDecodeError:
+        m = re.search(r"\{.*\}", raw, re.S)
+        if m:
+            try:
+                return json.loads(m.group(0)), None
+            except json.JSONDecodeError:
+                pass
+    return None, f"invalid_json: {raw[:160]}"
+
+
+# ---------------------------------------------------------------------------
+# Prompt + generation
+# ---------------------------------------------------------------------------
+
+def build_prompt(style: str, comment: str, title: str, excerpt: str, n: int,
+                 anchors: dict[str, list[dict[str, Any]]], caption: str = "") -> str:
+    shots = list(SEED_FEWSHOTS[style])
+    for a in sorted(anchors.get(style, []), key=lambda x: -(x.get("score") or 0))[:3]:
+        if a.get("parent_text") and a.get("reply_text"):
+            shots.append((a["parent_text"][:120], a["reply_text"][:140]))
+    shot_txt = "\n".join(f'comentário: "{c}"\nresposta: "{r}"' for c, r in shots[-7:])
+    return (
+        "Você responde comentários no TikTok de uma página independente de cortes. Você NÃO é a pessoa que fala "
+        "no vídeo: nunca fale como se fosse ela em primeira pessoa (nada de 'eu disse', 'meu argumento').\n"
+        "Jeito de escrever: igual brasileiro comum comentando no celular. frase curta e direta, começa com letra "
+        "minúscula, sem ponto final, sem travessão, sem ponto e vírgula, sem hashtag, no máximo 1 emoji (de "
+        "preferência nenhum). tom calmo, curioso, zero agressividade, zero sermão, zero formalidade.\n"
+        "Objetivo: a pessoa (e outros) querer responder de volta. não discuta, não dê aula, não elogie o comentário.\n"
+        "Use SÓ o que aparece no trecho do corte. não invente fatos, números, nomes nem citações.\n"
+        "PROIBIDO: 'ótimo ponto', 'excelente reflexão', 'boa pergunta', 'vale lembrar', 'de fato', 'sem dúvida', "
+        "'obrigado pelo comentário', 'além disso', 'no entanto', qualquer cara de redação ou de robô.\n"
+        f"ESTILO DESTA VEZ: {STYLE_GUIDE[style]}.\n\n"
+        f"exemplos de tom (inventados, só pra referência de jeito):\n{shot_txt}\n\n"
+        f"TÍTULO DO CORTE: {title or '(sem título)'}\n"
+        + (f"DESCRIÇÃO DO POST (fonte, nome do programa etc.): {caption[:500]}\n" if caption else "")
+        + f"TRECHO DO CORTE: {excerpt}\n\n"
+        f'COMENTÁRIO PRA RESPONDER: "{comment}"\n\n'
+        f"Escreva {n} respostas diferentes entre si, cada uma com 20 a 120 caracteres.\n"
+        'Retorne só JSON válido: {"respostas": ["...", "..."]}'
+    )
+
+
+def generate_replies(
+    comment: str,
+    transcript: str,
+    title: str = "",
+    target_category: str | None = None,
+    styles: tuple[str, ...] = REPLY_STYLES,
+    n_per_style: int = 3,
+    rounds: int = 2,
+    llm_call: Callable[[str], tuple[dict[str, Any] | None, str | None]] | None = None,
+    recent_replies: list[str] | None = None,
+    anchors: dict[str, list[dict[str, Any]]] | None = None,
+    caption: str = "",
+) -> dict[str, Any]:
+    llm_call = llm_call or (lambda p: call_ollama(p))
+    anchors = anchors if anchors is not None else load_anchors()
+    target_category = target_category or classify_comment(comment)["category"]
+    excerpt = relevant_excerpt(transcript, comment)
+    sources_text = f"{transcript}\n{title}\n{caption}"
+    best: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    passed_all: list[dict[str, Any]] = []
+    errors: list[str] = []
+    t0 = time.perf_counter()
+    seen: set[str] = set()
+    # Context-specific few-shots must never be copied (generic ones like "onde ele fala isso no vídeo?"
+    # are fine; their overuse is caught by the recent-reply near-duplicate gate).
+    shot_replies = [r for _c, r in SEED_FEWSHOTS["clip_detail_hook"]]
+    shot_replies += [a.get("reply_text", "") for lst in anchors.values() for a in lst]
+    for style in styles:
+        style_pass: list[dict[str, Any]] = []
+        for _round in range(max(1, rounds)):
+            out, err = llm_call(build_prompt(style, comment, title, excerpt, n_per_style, anchors, caption))
+            if err or not out:
+                errors.append(f"{style}:{err}")
+                continue
+            raw = out.get("respostas") or out.get("replies") or out.get("respostas_curtas") or []
+            if isinstance(raw, str):
+                raw = [raw]
+            for cand in raw:
+                txt = naturalize(str(cand), sources_text)
+                key = norm_text(txt)
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                ok, reasons = gate_reply(txt, style, transcript, title, comment, target_category, recent_replies,
+                                         caption)
+                if any(jaccard(txt, sr) >= 0.6 for sr in shot_replies if sr):
+                    ok, reasons = False, reasons + ["copied_fewshot_example"]
+                item = {"style": style, "text": txt, "chars": len(txt), "raw": str(cand)}
+                if ok:
+                    item["score"] = heuristic_score(txt, style, transcript, comment, target_category)
+                    style_pass.append(item)
+                else:
+                    item["reasons"] = reasons
+                    rejected.append(item)
+            if style_pass:
+                break
+        style_pass.sort(key=lambda x: -x["score"])
+        passed_all.extend(style_pass)
+        if style_pass:
+            best.append(style_pass[0])
+    best.sort(key=lambda x: -x["score"])
+    return {
+        "target_category": target_category,
+        "candidates": best,
+        "all_passed": passed_all,
+        "rejected": rejected,
+        "n_generated": len(passed_all) + len(rejected),
+        "gate_pass_rate": round(len(passed_all) / max(1, len(passed_all) + len(rejected)), 3),
+        "errors": errors,
+        "latency_sec": round(time.perf_counter() - t0, 2),
+    }
+
+
+def recent_reply_texts(db_path: Path = COMMENTS_DB_PATH, limit: int = 40) -> list[str]:
+    if not db_path.exists():
+        return []
+    conn = connect(db_path)
+    rows = [r[0] for r in conn.execute("SELECT reply_text FROM our_replies ORDER BY replied_at_utc DESC LIMIT ?", (limit,))]
+    conn.close()
+    return rows
+
+
+def save_draft(result: dict[str, Any], clip_id: str | None, remote_id: str | None, comment_id: str | None,
+               comment: str, backend: str, db_path: Path = COMMENTS_DB_PATH) -> str:
+    draft_id = "d_" + hashlib.sha1(f"{clip_id}|{comment_id}|{comment}|{iso(utc_now())}".encode()).hexdigest()[:14]
+    conn = connect(db_path)
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO reply_drafts (draft_id, created_at_utc, clip_id, remote_id, target_comment_id,
+                target_comment_text, target_category, model_version, llm_backend, candidates_json, rejected_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (draft_id, iso(utc_now()), clip_id, remote_id, comment_id, comment, result.get("target_category"),
+             REPLY_MODEL_VERSION, backend, json.dumps(result.get("all_passed"), ensure_ascii=False),
+             json.dumps(result.get("rejected"), ensure_ascii=False)),
+        )
+    conn.close()
+    return draft_id
+
+
+# ---------------------------------------------------------------------------
+# Daily queue (triage + caps + randomized assignment)
+# ---------------------------------------------------------------------------
+
+CATEGORY_WEIGHT = {"question": 1.0, "criticism": 1.0, "opinion": 0.55, "humor": 0.4, "praise": 0.25}
+
+
+def build_queue(
+    db_path: Path = COMMENTS_DB_PATH,
+    clip_db_path: Path = CLIP_DB_PATH,
+    limit: int | None = None,
+    daily_cap: int = DEFAULT_DAILY_CAP,
+    per_video_cap: int = DEFAULT_PER_VIDEO_CAP,
+    max_clip_age_h: float = 168.0,
+    do_assign: bool = True,
+    snapshot_fetcher: Callable[[str], dict[str, Any] | None] | None = None,
+    now: Any = None,
+) -> dict[str, Any]:
+    now = now or utc_now()
+    conn = connect(db_path)
+    clip_conn = connect_clip_db(clip_db_path)
+    clips: dict[str, dict[str, Any]] = {}
+    if clip_conn is not None:
+        clips = {r["clip_id"]: dict(r) for r in clip_conn.execute("SELECT clip_id, remote_id, title, published_at FROM clips")}
+    status0 = cap_status(conn, "__none__", None, now, daily_cap, per_video_cap)
+    remaining = max(0, daily_cap - status0["replies_today"])
+    limit = remaining if limit is None else min(limit, remaining)
+
+    rows = conn.execute(
+        """
+        SELECT c.* FROM comments c
+        WHERE c.source_type = 'own' AND c.parent_comment_id IS NULL AND c.author_is_creator = 0
+          AND c.is_toxic = 0 AND c.category != 'noise' AND c.clip_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM comments k WHERE k.root_comment_id = c.comment_id AND k.author_is_creator = 1)
+          AND NOT EXISTS (SELECT 1 FROM our_replies r WHERE r.target_comment_id = c.comment_id
+                          OR r.target_root_comment_id = c.comment_id)
+        """
+    ).fetchall()
+    scored = []
+    skipped_age = 0
+    for r in rows:
+        clip = clips.get(r["clip_id"], {})
+        pub = parse_ts(clip.get("published_at"))
+        age_h = (now - pub).total_seconds() / 3600 if pub else None
+        if age_h is None or age_h > max_clip_age_h:
+            skipped_age += 1
+            continue
+        cdt = parse_ts(r["commented_at_utc"])
+        c_age = (now - cdt).total_seconds() / 3600 if cdt else 48.0
+        recency = 1.0 / (1.0 + max(0.0, c_age) / 24.0)
+        pr = CATEGORY_WEIGHT.get(r["category"], 0.3) * (1 + math.log1p(r["likes"] or 0)) * (0.5 + 0.5 * recency)
+        pr *= 1 + 0.1 * min(5, r["reply_count"] or 0) / 5
+        scored.append((round(pr, 4), dict(r), clip, age_h))
+    scored.sort(key=lambda x: -x[0])
+
+    picked: list[dict[str, Any]] = []
+    per_clip: dict[str, int] = {}
+    skipped_control: set[str] = set()
+    assignments: list[dict[str, Any]] = []
+    for pr, c, clip, age_h in scored:
+        if len(picked) >= limit:
+            break
+        cid = c["clip_id"]
+        if cid in skipped_control:
+            continue
+        caps = cap_status(conn, cid, c["comment_id"], now, daily_cap, per_video_cap)
+        group = caps["experiment_group"]
+        if group is None and do_assign:
+            a = assign_clip(cid, db_path, clip_db_path, trigger_comment_id=c["comment_id"], now=now,
+                            snapshot_fetcher=snapshot_fetcher)
+            assignments.append({k: a.get(k) for k in ("clip_id", "treatment_group", "stratum", "oracle_score_at_assignment")})
+            group = a["treatment_group"]
+        if group == "control_holdout":
+            skipped_control.add(cid)
+            continue
+        hard = [x for x in caps["reasons"] if not x.startswith("clip_in_control")]
+        if hard or per_clip.get(cid, 0) + caps["replies_on_clip"] >= per_video_cap:
+            continue
+        per_clip[cid] = per_clip.get(cid, 0) + 1
+        picked.append({
+            "priority": pr, "clip_id": cid, "remote_id": clip.get("remote_id"), "clip_title": clip.get("title"),
+            "clip_age_hours": round(age_h, 1), "experiment_group": group, "comment_id": c["comment_id"],
+            "comment_text": c["text"], "category": c["category"], "likes": c["likes"], "reply_count": c["reply_count"],
+        })
+    conn.close()
+    if clip_conn:
+        clip_conn.close()
+    return {
+        "generated_at_utc": iso(now),
+        "replies_today": status0["replies_today"],
+        "daily_cap": daily_cap,
+        "remaining_today": remaining,
+        "eligible_comments": len(scored),
+        "skipped_clip_too_old_or_unknown_age": skipped_age,
+        "new_assignments": assignments,
+        "control_clips_skipped": sorted(skipped_control),
+        "queue": picked,
+    }
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="Prism Reply 1.0 — local natural PT-BR comment reply drafts.")
+    p.add_argument("--queue", action="store_true", help="Build today's reply queue (triage + caps + randomization).")
+    p.add_argument("--generate", action="store_true", help="With --queue: also draft replies for each target.")
+    p.add_argument("--check", type=str, default=None, help="Only run the gates on a human-written reply text.")
+    p.add_argument("--clip-id", default=None)
+    p.add_argument("--comment", default="", help="Target comment text.")
+    p.add_argument("--comment-id", default=None)
+    p.add_argument("--title", default="")
+    p.add_argument("--transcript-file", type=Path, default=None, help="Clip .srt/.vtt/.txt (else own_channel.jsonl).")
+    p.add_argument("--style", choices=REPLY_STYLES, default=None, help="Restrict to one style (default: all 3).")
+    p.add_argument("--n-per-style", type=int, default=3)
+    p.add_argument("--rounds", type=int, default=2, help="Regeneration rounds per style when all drafts fail gates.")
+    p.add_argument("--backend", choices=["ollama", "transformers"], default="ollama")
+    p.add_argument("--llm", default=DEFAULT_LLM, help="Ollama model (default qwen2.5:3b).")
+    p.add_argument("--hf-model", default=DEFAULT_HF_MODEL)
+    p.add_argument("--ollama-url", default=DEFAULT_OLLAMA_URL)
+    p.add_argument("--temperature", type=float, default=0.85)
+    p.add_argument("--limit", type=int, default=None)
+    p.add_argument("--daily-cap", type=int, default=DEFAULT_DAILY_CAP)
+    p.add_argument("--per-video-cap", type=int, default=DEFAULT_PER_VIDEO_CAP)
+    p.add_argument("--max-clip-age-hours", type=float, default=168.0)
+    p.add_argument("--no-assign", action="store_true", help="Queue without randomizing new clips (dry look).")
+    p.add_argument("--no-fetch", action="store_true", help="No yt-dlp snapshot at assignment time.")
+    p.add_argument("--no-save", action="store_true", help="Do not persist drafts to reply_drafts.")
+    p.add_argument("--db", type=Path, default=COMMENTS_DB_PATH)
+    p.add_argument("--clip-db", type=Path, default=CLIP_DB_PATH)
+    args = p.parse_args()
+
+    if args.backend == "transformers":
+        llm_call = lambda pr: call_transformers(pr, args.hf_model, args.temperature)  # noqa: E731
+        backend_tag = f"transformers:{args.hf_model}"
+    else:
+        llm_call = lambda pr: call_ollama(pr, args.llm, args.ollama_url, args.temperature)  # noqa: E731
+        backend_tag = f"ollama:{args.llm}"
+    styles = (args.style,) if args.style else REPLY_STYLES
+    recent = recent_reply_texts(args.db)
+
+    if args.check is not None:
+        ctx = load_clip_context(args.clip_id, args.transcript_file, args.title)
+        cat = classify_comment(args.comment)["category"] if args.comment else None
+        txt = naturalize(args.check, f"{ctx['transcript']}\n{ctx['title']}\n{ctx['caption']}")
+        res = {}
+        for st in styles:
+            ok, reasons = gate_reply(txt, st, ctx["transcript"], ctx["title"], args.comment, cat, recent, ctx["caption"])
+            res[st] = {"passed": ok, "reasons": reasons}
+        print(json.dumps({"naturalized": txt, "chars": len(txt), "target_category": cat,
+                          "transcript_loaded": bool(ctx["transcript"]), "gates": res}, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.queue:
+        fetcher = None
+        if not args.no_fetch and not args.no_assign:
+            from public_metrics import fetch_video_metrics as fetcher  # type: ignore[assignment]
+        q = build_queue(args.db, args.clip_db, args.limit, args.daily_cap, args.per_video_cap,
+                        args.max_clip_age_hours, do_assign=not args.no_assign, snapshot_fetcher=fetcher)
+        if args.generate:
+            for item in q["queue"]:
+                ctx = load_clip_context(item["clip_id"])
+                if not ctx["transcript"]:
+                    item["drafts"] = {"error": "no_transcript_for_clip"}
+                    continue
+                res = generate_replies(item["comment_text"], ctx["transcript"], ctx["title"] or item["clip_title"] or "",
+                                       item["category"], styles, args.n_per_style, args.rounds, llm_call, recent,
+                                       caption=ctx["caption"])
+                if not args.no_save and res["candidates"]:
+                    res["draft_id"] = save_draft(res, item["clip_id"], item["remote_id"], item["comment_id"],
+                                                 item["comment_text"], backend_tag, args.db)
+                item["drafts"] = {k: res[k] for k in ("draft_id", "candidates", "gate_pass_rate", "errors") if k in res}
+        q["review_required"] = True
+        print(json.dumps(q, indent=2, ensure_ascii=False))
+        return 0
+
+    if not args.comment:
+        raise SystemExit("--comment (target comment text) is required (or use --queue / --check)")
+    ctx = load_clip_context(args.clip_id, args.transcript_file, args.title)
+    if not ctx["transcript"]:
+        raise SystemExit("no transcript found: pass --transcript-file or a --clip-id present in own_channel.jsonl")
+    cat = classify_comment(args.comment)
+    out: dict[str, Any] = {"clip_id": args.clip_id, "comment": args.comment, "comment_triage": cat,
+                           "backend": backend_tag, "review_required": True}
+    if cat["is_toxic"] or cat["category"] == "noise":
+        out["skipped"] = "toxic_or_noise_comment: do not reply"
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0
+    if args.clip_id and args.db.exists():
+        conn = connect(args.db)
+        out["caps"] = cap_status(conn, args.clip_id, args.comment_id, None, args.daily_cap, args.per_video_cap)
+        conn.close()
+    res = generate_replies(args.comment, ctx["transcript"], ctx["title"], cat["category"], styles,
+                           args.n_per_style, args.rounds, llm_call, recent, caption=ctx["caption"])
+    out.update(res)
+    if not args.no_save and res["candidates"]:
+        remote_id = None
+        out["draft_id"] = save_draft(res, args.clip_id, remote_id, args.comment_id, args.comment, backend_tag, args.db)
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

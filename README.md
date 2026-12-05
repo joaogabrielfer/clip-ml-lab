@@ -16,6 +16,7 @@ All models follow **`Prism <Archetype> <MAJOR>.<MINOR>`** (`prism-<archetype>-<M
 | **Prism Sieve 1.2** (`prism-sieve-1.2`) | **Fast CPU sifter** — rejects obvious Tier C duds in `<1 ms` before GPU or editor review | `Stylometry-11` comment-spark L2 Bradley–Terry + `2,368` same-channel PT-BR transfer pairs (`5.7 KB` class) | **`57.36%`** 5-Fold CV (`>=60s: 62.72%`) · **`30.8×`** Tier A/B vs. Tier C avg views · **`13.3×`** comments | **Active Fast Filter** ([`score_candidates.py`](scripts/score_candidates.py)) |
 | **Prism Duel 1.0** (`prism-duel-1.0`) | **Head-to-head tie-breaker** — compares Clip A vs. Clip B symmetrically | Zero-Shot position-debiased single-forward-pass logit probability (no text generation) | **`51.14%`** blind (`>=60s: 60.0%`) · **`52.7%`** unseen creators (`<60s: 68.2%` on `Qwen2.5-3B`) | **Active Tie-Breaker** ([`judge_v3.py`](scripts/judge_v3.py)) |
 | **Prism Quill 1.0** (`prism-quill-1.0`) | **Grounded writer** — Best-of-N title/hook rewriter, Stage-1.5 narrative triage & EN-export advisor | Local Ollama `qwen2.5:3b` + hard factual-overlap anti-reward-hacking gate | **`92.0%`** factual-gate pass rate · **`0.0`** title-only score inflation | **Active Studio** ([`hook_studio.py`](scripts/hook_studio.py)) |
+| **Prism Reply 1.0** (`prism-reply-1.0`) | **Comment engagement** — calm, ultra-natural PT-BR replies (3–5/day) grounded in the clip, plus a randomized control-holdout experiment measuring causal reply lift | Local LLM drafts (Ollama `qwen2.5:3b` / `.venv` `Qwen3-4B`) + hard anti-AI, persona & transcript-grounding gates + heuristic Best-of-N (no fine-tuning) | Draft mode; `tau_hat` reported once each arm has `>=5` clips | **Draft Mode** ([`reply_studio.py`](scripts/reply_studio.py)) |
 | **Prism Cutter 1.0** (`prism-cutter-1.0`) | **Post-edit film critic** — audits rendered `.mp4` pacing, audio & UI safe zones before upload | Deterministic `ffprobe`/`ffmpeg` + NumPy (`~2s` CPU) + adaptive SQLite `edit_policy.json` + optional `--vision` VL | Actionable timestamped fixes (`PASS`/`WARN`/`FAIL`); auto-adapts into **Prism Cutter 1.1** at `>=30` mature edits | **Active Critic** ([`analyze_edit.py`](scripts/analyze_edit.py)) |
 
 *Archived / Legacy:* `Prism Sieve 1.0` (`models/ranker_v1.json`, Phase 1 baseline) · `Prism Duel 1.0-qlora` (experimental `r=16` QLoRA fine-tune — **rejected by blind promotion gate** after overfitting `81.8%` train vs `50.7%` unseen).
@@ -29,6 +30,7 @@ All models follow **`Prism <Archetype> <MAJOR>.<MINOR>`** (`prism-<archetype>-<M
 * **Diagnosed & Fixed Target Confounding:** Discovered that standard sublinear age-normalization ($\alpha = 0.65$) over-penalized mature TikTok posts (`Spearman(age, vpd) = -0.151`), inflating recent low-view clips by `2.6×`. Switching mature (`>=24h`) pairs to intra-bucket `log1p(views)` eliminated recency leakage and lifted held-out accuracy across every generation.
 * **Monetizable `>=60s` Balance & Comment-Spark Modeling:** Curated corpus maintains `60.0%` `>=60s` representation with zero/negligible duration penalty, while pre-publication comment-spark features (`pop_culture_hits`, `comment_spark_proxy`, `binary_debate_marker`, `opinion_stance_hits`) drive strong comment correlation (`ρ = +0.276`).
 * **Local SQLite Telemetry + `1d` / `1w` Prospective Calibration:** [`telemetry_db.py`](scripts/telemetry_db.py) (`data/clip_telemetry.db`) tracks daily view/comment growth curves (`clips`, `daily_metrics`, `predictions`, `edit_metrics`), while [`prediction_tracker.py`](scripts/prediction_tracker.py) grades pre-publication predictions at **1 day (`>=24h`)** and **1 week (`>=168h`)**, flagging high-surprise clips (`|error| >= 30 pct`) for `Prism Oracle 2.1` & `2.2`.
+* **Causally Clean Comment Engagement (`Prism Reply`):** A dedicated `comments_telemetry.db` logs every reply with an exact T0 snapshot, 3×/day `intraday_metrics` lock `T+6h/24h/72h` deltas by interpolation (tolerant of missed slots), and stratified permuted-block randomization holds out `25%` of eligible clips. Reply features are kept out of `Prism Oracle` inputs; treatment labels only filter same-treatment training pairs or subtract the estimated lift `tau_hat` (no post-treatment bias).
 * **Zero-Retention Ephemeral Pipeline:** Strict `--skip-download` metadata harvesting, in-RAM `ffmpeg` audio/frame decoding, immediate `finally:` deletion of `/tmp` audio, zero-retention acoustic delivery extraction, and automated `cleanup_media.py` audits guaranteeing `0` residual media files.
 
 ---
@@ -42,6 +44,7 @@ All models follow **`Prism <Archetype> <MAJOR>.<MINOR>`** (`prism-<archetype>-<M
 | **Wave 1 & 2 — Corpus Scale & `Prism Sieve 1.2`** | Expanded corpus to **1,811 clips across 108 channels** (`60.0%` `>=60s`, `1,734` = `95.7%` GPU-transcribed), comment-spark stylometry, `2,368` transfer pairs (`57.36%` CV, `30.8×` Tier lift), automated harvest & SQLite telemetry | **Complete** ([Report 05](REPORTS/05-milestone1-ranker-v2.md), [Report 06](REPORTS/06-wave2-1800-corpus-and-weekly-pipeline.md)) |
 | **Phase 3 & `Prism Oracle 2.0` + `Prism Cutter 1.0`** | Diagnosed `Prism Duel 1.0-qlora` overfitting, shipped **Prism Duel 1.0**, promoted **Prism Oracle 2.0** (`60.27%` CV / `76.14%` blind), wired zero-retention acoustic hooks, and shipped **Prism Cutter 1.0** post-edit QA critic | **Complete** ([Report 07](REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md), [Report 08](REPORTS/08-v2-0-frozen-qwen3-4b-probe.md)) |
 | **`Prism Cutter 1.1` & `Prism Oracle 2.1`** *(~Dec 12–21)* | Data-driven `edit_policy.json` from `>=30` edit-tracked posts; retrain `Oracle` with acoustic delivery features, `>=10×` pairs, and `>=60` locked `1d`/`1w` prospective surprises | Scheduled (2×/week harvest active) |
+| **`Prism Reply 1.0` → `1.1`** | Local grounded reply drafts + randomized reply-lift experiment (shipped, draft mode) → learned Best-of-N Reply Ranker after `~50–100` graded interventions | In progress |
 | **`Prism Oracle 2.2`** *(~Jan 2–5)* | Full multimodal-lite ensemble (text + acoustics + vision) + optional cloud GPU bake-off comparing a larger backbone (`Qwen3.5-9B` / `Qwen4-35B-A3B`) against local `Qwen3-4B` | Planned |
 
 ---
@@ -75,7 +78,12 @@ clip-ml-lab/
 │   ├── hook_studio.py                 # Prism Quill 1.0 local Ollama hook rewriter, triage & EN-export advisor
 │   ├── analyze_edit.py                # Prism Cutter 1.0 post-edit .mp4 critic & adaptive edit_policy learner
 │   ├── prediction_tracker.py          # 1-day (24h) & 1-week (168h) predicted-vs-actual calibration tracker
-│   ├── telemetry_db.py                # Local SQLite daily views/comments, predictions & edit_metrics DB manager
+│   ├── telemetry_db.py                # SQLite daily + 3x/day intraday metrics, predictions & edit_metrics DB manager
+│   ├── public_metrics.py              # Stdlib-only yt-dlp public metrics/comments fetchers (headless host friendly)
+│   ├── comments_db.py                 # Prism Reply comments DB, randomized experiment, T0/T+h outcomes & tau_hat
+│   ├── reply_studio.py                # Prism Reply 1.0 daily queue + grounded natural PT-BR reply drafts & gates
+│   ├── analyze_comments.py            # Step-1 comment/creator-reply analyzer & few-shot anchor miner
+│   ├── harvest_external_comments.py   # Weekly public YouTube Shorts comment + creator-reply harvest
 │   ├── weekly_harvest.py              # Automated harvest, ephemeral ASR, SQLite sync & edit policy update
 │   ├── train_ranker_v1.py             # Prism Sieve 1.0 trainer & OOF calibrator
 │   ├── train_ranker_v2.py             # Prism Sieve 1.2 comment-spark + transfer trainer
@@ -95,6 +103,9 @@ clip-ml-lab/
 │   ├── ranker_v1.json                 # Prism Sieve 1.0 legacy baseline (5.7 KB)
 │   ├── ranker_v1_eval.json            # Prism Sieve 1.0 benchmark metrics
 │   └── phase3_qlora_eval.json         # Prism Duel 1.0 vs. Prism Duel 1.0-qlora blind benchmark
+├── tests/
+│   ├── test_prism_reply.py            # Prism Reply unit tests (python3 -m unittest discover -s tests)
+│   └── fixtures/synthetic_own_comments.jsonl  # Synthetic (invented) own-comment staging example
 └── REPORTS/
     ├── 01-kickoff-dataset.md          # Initial dataset audit and exploratory stylometry findings
     ├── 02-ranker-v1-benchmark.md      # Target confounding fix & Prism Sieve 1.0 benchmark
@@ -147,6 +158,16 @@ python3 scripts/analyze_edit.py --learn-policy
 
 # 7. Daily SQLite telemetry snapshot & 1d/1w calibration grading (~15s, 0 LLM tokens)
 python3 scripts/telemetry_db.py --daily-snapshot
+
+# 8. 3x/day intraday snapshot (clips <=7d) + Prism Reply checkpoint locking (idempotent per slot)
+python3 scripts/telemetry_db.py --intraday-snapshot
+
+# 9. Prism Reply 1.0 — import own comments, build today's queue with drafts, log each posted reply
+python3 scripts/comments_db.py --import-own data/staging/own_comments_2026-12-05.jsonl
+python3 scripts/reply_studio.py --queue --generate
+python3 scripts/comments_db.py --log-reply --clip-id "post-178-slug" --target-comment-id "<cid>" \
+  --reply-text "onde ele fala isso no vídeo?" --style-tag concrete_question --draft-id "<did>"
+python3 scripts/comments_db.py --lift-report
 ```
 
 ---

@@ -10,6 +10,12 @@ Stores three normalized tables:
      are preserved cleanly.
   3. `predictions`: pre-publication scores per `(clip_id, model_version)` plus locked `1d` (`>=24h`)
      and `1w` (`>=168h`) actual outcomes and residual errors for `v2.1` / `v2.2` retraining.
+  4. `edit_metrics`: Prism Cutter post-edit QA metrics per clip.
+  5. `intraday_metrics`: 3x/day (10:00 / 16:00 / 21:00 America/Recife) public snapshots for clips
+     aged <= 7 days (+ ad-hoc `pre_reply` / `assignment` points), keyed by `(clip_id, observed_at_utc)`
+     and idempotent per `(clip_id, slot_key)`. Feeds Prism Reply causal lift checkpoints. It lives
+     here (not in comments_telemetry.db) because it is video-grain telemetry like `daily_metrics`;
+     `daily_metrics` stays untouched as the 1x/day long-term curve.
 """
 
 from __future__ import annotations
@@ -19,7 +25,7 @@ import json
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +128,23 @@ CREATE TABLE IF NOT EXISTS edit_metrics (
     vision_feedback_json TEXT
 );
 
+CREATE TABLE IF NOT EXISTS intraday_metrics (
+    clip_id TEXT NOT NULL,
+    observed_at_utc TEXT NOT NULL,
+    slot_key TEXT,
+    slot_label TEXT,
+    remote_id TEXT,
+    age_hours REAL,
+    views INTEGER,
+    likes INTEGER,
+    comments INTEGER,
+    shares INTEGER,
+    source TEXT,
+    PRIMARY KEY (clip_id, observed_at_utc)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_intraday_slot ON intraday_metrics(clip_id, slot_key) WHERE slot_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_intraday_remote ON intraday_metrics(remote_id);
 CREATE INDEX IF NOT EXISTS idx_daily_metrics_date ON daily_metrics(observed_date);
 CREATE INDEX IF NOT EXISTS idx_clips_remote_id ON clips(remote_id);
 CREATE INDEX IF NOT EXISTS idx_predictions_model ON predictions(model_version);
@@ -131,8 +154,9 @@ CREATE INDEX IF NOT EXISTS idx_edit_metrics_status ON edit_metrics(edit_status);
 
 def connect_db(db_path: Path = DB_PATH) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(db_path), timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000")
     conn.executescript(SCHEMA_SQL)
     return conn
 
@@ -366,6 +390,12 @@ def link_post(
             """,
             (clip_id, clip_id, remote_id or None, remote_url or None, source_lane or None, source_group or None, title or None, duration_sec, now_iso),
         )
+        if remote_id:
+            # Re-key intraday points captured before the clip was linked (`remote:<id>` placeholders).
+            conn.execute(
+                "UPDATE OR IGNORE intraday_metrics SET clip_id = ? WHERE remote_id = ? AND clip_id = ?",
+                (clip_id, remote_id, f"remote:{remote_id}"),
+            )
     row = dict(conn.execute("SELECT * FROM clips WHERE clip_id = ?", (clip_id,)).fetchone())
     conn.close()
     return row
@@ -387,11 +417,144 @@ def run_daily_snapshot(db_path: Path = DB_PATH) -> dict[str, Any]:
     return summary
 
 
+SLOT_HOURS_LOCAL = (10, 16, 21)
+
+
+def current_slot(now: datetime) -> tuple[str, str]:
+    """Latest scheduled slot at or before `now` (America/Recife) -> (slot_key, slot_label).
+
+    A late run (machine was off) is attributed to the most recent missed slot; its real
+    `observed_at_utc` is always stored, so interpolation stays exact.
+    """
+    from comments_db import LOCAL_TZ
+
+    local = now.astimezone(LOCAL_TZ)
+    past = [h for h in SLOT_HOURS_LOCAL if local.hour >= h]
+    if past:
+        day, hour = local.date(), past[-1]
+    else:
+        day, hour = (local - timedelta(days=1)).date(), SLOT_HOURS_LOCAL[-1]
+    return f"{day.isoformat()}@{hour:02d}", f"{hour:02d}:00"
+
+
+def intraday_snapshot(
+    db_path: Path = DB_PATH,
+    comments_db_path: Path | None = None,
+    now: datetime | None = None,
+    force: bool = False,
+    max_age_days: float = 7.0,
+    fetcher: Any = None,
+) -> dict[str, Any]:
+    """Headless 3x/day public snapshot (stdlib + yt-dlp; no GPU, media, browser or cookies).
+
+    Idempotent per slot: if the current slot is already captured it skips the network call and only
+    refreshes due Prism Reply checkpoints. Missed slots are tolerated (catch-up on next run).
+    """
+    import os
+
+    from comments_db import COMMENTS_DB_PATH, clips_needing_tracking, update_outcomes
+
+    comments_db_path = comments_db_path or COMMENTS_DB_PATH
+    now = now or datetime.now(timezone.utc)
+    slot_key, slot_label = current_slot(now)
+    conn = connect_db(db_path)
+    already = conn.execute("SELECT COUNT(*) FROM intraday_metrics WHERE slot_key = ?", (slot_key,)).fetchone()[0]
+    out: dict[str, Any] = {"slot_key": slot_key, "slot_label": slot_label, "observed_at_utc": now.isoformat(timespec="seconds")}
+
+    if already and not force:
+        out["status"] = "already_captured"
+        out["rows_in_slot"] = already
+    else:
+        if fetcher is None:
+            from public_metrics import fetch_profile_metrics
+
+            profile = os.environ.get("CLIP_ML_TIKTOK_PROFILE_URL", "").strip()
+            fetcher = lambda: fetch_profile_metrics(profile)  # noqa: E731
+        items = fetcher() or {}
+        if not items:
+            out["status"] = "fetch_failed_or_empty"
+        else:
+            by_remote = {str(r["remote_id"]): dict(r) for r in conn.execute(
+                "SELECT clip_id, remote_id, published_at FROM clips WHERE remote_id IS NOT NULL")}
+            tracked = clips_needing_tracking(comments_db_path, now)
+            captured = skipped_old = unmapped = 0
+            with conn:
+                for rid, m in items.items():
+                    clip = by_remote.get(rid)
+                    clip_id = clip["clip_id"] if clip else f"remote:{rid}"
+                    pub_raw = (clip or {}).get("published_at") or m.get("published_at_utc")
+                    pub = None
+                    if pub_raw:
+                        try:
+                            pub = datetime.fromisoformat(str(pub_raw).replace("Z", "+00:00"))
+                            if pub.tzinfo is None:
+                                pub = pub.replace(tzinfo=timezone.utc)
+                        except ValueError:
+                            pub = None
+                    age_h = round((now - pub).total_seconds() / 3600, 2) if pub else None
+                    if clip_id not in tracked and (age_h is None or age_h > max_age_days * 24):
+                        skipped_old += 1
+                        continue
+                    if clip is None:
+                        unmapped += 1
+                    if force:
+                        conn.execute("DELETE FROM intraday_metrics WHERE clip_id = ? AND slot_key = ?", (clip_id, slot_key))
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO intraday_metrics (
+                            clip_id, observed_at_utc, slot_key, slot_label, remote_id, age_hours,
+                            views, likes, comments, shares, source
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'tiktok_public_ytdlp_flat')
+                        """,
+                        (clip_id, now.isoformat(timespec="seconds"), slot_key, slot_label, rid, age_h,
+                         m.get("views"), m.get("likes"), m.get("comments"), m.get("shares")),
+                    )
+                    captured += 1
+            out.update({"status": "captured", "profile_items": len(items), "captured": captured,
+                        "skipped_older_than_max_age": skipped_old, "unmapped_remote_ids": unmapped})
+    conn.close()
+    out["reply_outcomes"] = update_outcomes(comments_db_path, db_path, now)
+    return out
+
+
+def merge_intraday_from(src_path: Path, db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Append-only merge of intraday_metrics from another host's DB copy (INSERT OR IGNORE)."""
+    conn = connect_db(db_path)
+    before = conn.execute("SELECT COUNT(*) FROM intraday_metrics").fetchone()[0]
+    conn.execute("ATTACH DATABASE ? AS src", (str(src_path),))
+    with conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO intraday_metrics
+            SELECT s.clip_id, s.observed_at_utc, s.slot_key, s.slot_label, s.remote_id, s.age_hours,
+                   s.views, s.likes, s.comments, s.shares, s.source
+            FROM src.intraday_metrics s
+            """
+        )
+        conn.execute(
+            """
+            UPDATE OR IGNORE intraday_metrics SET clip_id = (
+                SELECT c.clip_id FROM clips c WHERE c.remote_id = intraday_metrics.remote_id
+            ) WHERE clip_id LIKE 'remote:%'
+              AND EXISTS (SELECT 1 FROM clips c WHERE c.remote_id = intraday_metrics.remote_id)
+            """
+        )
+    after = conn.execute("SELECT COUNT(*) FROM intraday_metrics").fetchone()[0]
+    conn.execute("DETACH DATABASE src")
+    conn.close()
+    return {"rows_before": before, "rows_after": after, "rows_added": after - before}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="SQLite daily telemetry & 1d/1w calibration DB manager.")
     parser.add_argument("--sync", action="store_true", help="Sync data/own_channel.jsonl & prediction logs into SQLite.")
     parser.add_argument("--daily-snapshot", action="store_true", help="Refresh public metrics, grade 1d/1w predictions, and update SQLite.")
     parser.add_argument("--link-post", action="store_true", help="Register/tag a published clip's remote_id and source_lane.")
+    parser.add_argument("--intraday-snapshot", action="store_true", help="3x/day public snapshot (clips <=7d) + Prism Reply checkpoint update. Idempotent per slot.")
+    parser.add_argument("--force", action="store_true", help="With --intraday-snapshot: re-capture the current slot.")
+    parser.add_argument("--max-age-days", type=float, default=7.0)
+    parser.add_argument("--merge-intraday-from", type=Path, default=None, help="Merge intraday_metrics from another DB copy (append-only).")
+    parser.add_argument("--comments-db", type=Path, default=None)
     parser.add_argument("--clip-id", type=str, default="")
     parser.add_argument("--remote-id", type=str, default="")
     parser.add_argument("--remote-url", type=str, default="")
@@ -416,6 +579,15 @@ def main() -> int:
             db_path=args.db,
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.intraday_snapshot:
+        res = intraday_snapshot(args.db, args.comments_db, force=args.force, max_age_days=args.max_age_days)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.merge_intraday_from:
+        print(json.dumps(merge_intraday_from(args.merge_intraday_from, args.db), indent=2))
         return 0
 
     if args.daily_snapshot:

@@ -23,13 +23,14 @@ All models share the **`Prism`** family using **`Prism <Archetype> <MAJOR>.<MINO
 | **Prism Duel 1.0** (`prism-duel-1.0`) | Head-to-head A-vs-B semantic tie-breaker (zero-shot symmetric logit) | `.venv/bin/python scripts/judge_v3.py` | **Active Tie-Breaker** (`60.0%` blind `>=60s`; `prism-duel-1.0-qlora` rejected & gated off) |
 | **Prism Quill 1.0** (`prism-quill-1.0`) | Grounded Best-of-N hook/title writer, Stage-1.5 triage & EN-export advisor | `python3 scripts/hook_studio.py` (local Ollama `qwen2.5:3b`) | **Active Studio** (`92%` factual-overlap gate pass rate) |
 | **Prism Cutter 1.0** (`prism-cutter-1.0`) | Post-edit `.mp4` QA critic (dead air, loudness, jump-cuts, static shots, UI safe zones + optional `--vision`) | `python3 scripts/analyze_edit.py` (`models/edit_policy.json`) | **Active Post-Edit Critic** (`~2s` CPU; auto-adapts into `Prism Cutter 1.1` once `>=30` edit-tracked clips mature) |
+| **Prism Reply 1.0** (`prism-reply-1.0`) | Calm, ultra-natural PT-BR comment replies (3–5/day) grounded in the clip + randomized control-holdout reply-lift experiment | `python3 scripts/reply_studio.py` (+ `comments_db.py`, `data/comments_telemetry.db`) | **Draft Mode** (human review; no fine-tuning; hard anti-AI/persona/grounding gates) |
 
 ---
 
 ## 3. Runtime Environments & Local Configuration
 
-* **System Python (`python3`):** Pure stdlib + NumPy — used for fast CPU scripts (`scan_transcript.py`, `score_candidates.py`, `analyze_edit.py`, `telemetry_db.py`, `prediction_tracker.py`, `weekly_harvest.py`, `cleanup_media.py`, `storage_guard.py`, `hook_studio.py`).
-* **Local Virtualenv (`.venv/bin/python`):** PyTorch CUDA + `transformers` + `peft` + `bitsandbytes` + `faster-whisper` — required for GPU inference/training (`score_v2_0.py`, `judge_v3.py`, `train_v2_embedding_probe.py`, `train_phase3_qlora.py`, `transcribe_ephemeral.py`, and `analyze_edit.py --vision`).
+* **System Python (`python3`):** Pure stdlib + NumPy — used for fast CPU scripts (`scan_transcript.py`, `score_candidates.py`, `analyze_edit.py`, `telemetry_db.py`, `prediction_tracker.py`, `weekly_harvest.py`, `cleanup_media.py`, `storage_guard.py`, `hook_studio.py`). Prism Reply scripts (`comments_db.py`, `reply_studio.py`, `analyze_comments.py`, `harvest_external_comments.py`, `public_metrics.py`) are **stdlib-only**; the intraday collector also runs on a tiny always-on host (Python + `yt-dlp`).
+* **Local Virtualenv (`.venv/bin/python`):** PyTorch CUDA + `transformers` + `peft` + `bitsandbytes` + `faster-whisper` — required for GPU inference/training (`score_v2_0.py`, `judge_v3.py`, `train_v2_embedding_probe.py`, `train_phase3_qlora.py`, `transcribe_ephemeral.py`, `analyze_edit.py --vision`, and `reply_studio.py --backend transformers`).
 * **Private local config (`.env`, gitignored):** Defines `CLIP_ML_ARCHIVE_DIR` (read-only external archive) and `CLIP_ML_TIKTOK_PROFILE_URL`. See `.env.example`.
 
 ---
@@ -40,7 +41,8 @@ All models share the **`Prism`** family using **`Prism <Archetype> <MAJOR>.<MINO
 2. **Mature TikTok targets must NOT divide by `age_days^0.65`:** Age-rate normalization introduced `-0.151` negative age confounding on mature (`>=24h`) clips. Always rank mature clips within duration strata using `log1p(views)` (+ `0.20 * log1p(comments)` for training).
 3. **Preserve monetizable `>=60s` balance:** Never bias models toward `<30s`-only clips. Keep intra-duration-bucket stratification and zero/negligible duration penalty.
 4. **Comment velocity is a primary viral signal:** Pre-publication comment-spark features (`pop_culture_hits`, `comment_spark_proxy`, `binary_debate_marker`, `opinion_stance_hits`) consistently rank among the top positive drivers.
-5. **All rejected experiments & full benchmarks are documented in `REPORTS/01`–`08`:** Read `REPORTS/08-v2-0-frozen-qwen3-4b-probe.md` and `REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md` before proposing new model architectures.
+5. **Reply interventions are post-treatment:** Never feed reply counts / reply likes / thread activity into `Prism Oracle`. Use `comments_db.py --export-treatment` labels only to filter same-treatment pairs or subtract `tau_hat`, and keep a randomized `control_holdout` (never reply on those clips).
+6. **All rejected experiments & full benchmarks are documented in `REPORTS/01`–`08`:** Read `REPORTS/08-v2-0-frozen-qwen3-4b-probe.md` and `REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md` before proposing new model architectures.
 
 ---
 
@@ -50,7 +52,7 @@ All models share the **`Prism`** family using **`Prism <Archetype> <MAJOR>.<MINO
 2. **Zero retained media files:** Never leave `.mp4`, `.mov`, `.mkv`, `.webm`, `.mp3`, `.m4a`, `.wav`, or `.opus` in this repo or `/tmp/clip-ml-tmp/`. Always run `python3 scripts/storage_guard.py` before collection/ASR and verify `python3 scripts/cleanup_media.py` returns `found_count == 0`.
 3. **Zero cookies, zero anti-bot bypasses, zero paid scraping APIs:** Use public metadata (`--skip-download`) and local ephemeral `/tmp` audio decoding only.
 4. **Zero data leakage:** Every model evaluation must use source-episode-grouped 5-Fold CV (`source_group`), untouched source-disjoint temporal hold-out, and channel-disjoint unseen creators, with all scaling/PCA/imputation fit strictly inside each training fold. Never promote a challenger that fails blind anti-regression gates.
-5. **Strict public-repo sterilization:** Never commit `.env`, `data/*.jsonl`, `data/*.json`, `data/*.npz`, `data/*.db`, heavy model weights (`*.safetensors`, `*.bin`, `*.pt`), runtime logs, personal names, private channel handles, personal filesystem paths, or unnecessary personal hardware specs into any tracked file.
+5. **Strict public-repo sterilization:** Never commit `.env`, `data/*.jsonl`, `data/*.json`, `data/*.npz`, `data/*.db*` (incl. `data/comments_telemetry.db`), `data/staging/`, real comment text, heavy model weights (`*.safetensors`, `*.bin`, `*.pt`), runtime logs, personal names, private channel handles, personal filesystem paths, or unnecessary personal hardware specs into any tracked file.
 6. **Keep documentation in sync on EVERY change:** Whenever a model, script, registry entry, or telemetry schema changes, update [`models/registry.json`](models/registry.json), [`docs/AGENT-INTEGRATION.md`](docs/AGENT-INTEGRATION.md), [`AGENTS.md`](AGENTS.md), and [`README.md`](README.md) in the same commit.
 
 ---
@@ -60,13 +62,16 @@ All models share the **`Prism`** family using **`Prism <Archetype> <MAJOR>.<MINO
 * **Before publishing each clip:** Run `.venv/bin/python scripts/score_v2_0.py --clip-id <id> --title "..." --transcript-file clip.txt --duration <sec> --log-prediction` (logs `prism-oracle-2.0` pre-pub score for `1d`/`1w` grading).
 * **After rendering `.mp4` & BEFORE uploading/deleting:** Run `python3 scripts/analyze_edit.py clip.mp4 --clip-id <id> --log-db` (`Prism Cutter 1.0` catches dead air, loudness, static shots, and TikTok UI collisions, persisting `edit_metrics` into SQLite before `.mp4` deletion).
 * **Right after publishing:** Run `python3 scripts/telemetry_db.py --link-post --clip-id <id> --remote-id <id> --source-lane <timely_news|personal_catalog|debate_podcast>`.
+* **3×/day (10:00 / 16:00 / 21:00 America/Recife; safe to run hourly, idempotent per slot):** Run `python3 scripts/telemetry_db.py --intraday-snapshot` (clips `<=7d` into `intraday_metrics` + locks Prism Reply `T+6h/24h/72h` checkpoints).
+* **Daily comment loop (3–5 replies):** Export TikTok Studio comments → `python3 scripts/comments_db.py --import-own data/staging/own_comments_<date>.jsonl` → `python3 scripts/reply_studio.py --queue --generate` (human-reviewed drafts for the first 2–3 days) → right after each post `python3 scripts/comments_db.py --log-reply --clip-id <id> --target-comment-id <cid> --reply-text "..." --style-tag <style> --draft-id <did>`. Never reply on `control_holdout` clips.
 * **Once per day (~15s, 0 tokens):** Run `python3 scripts/telemetry_db.py --daily-snapshot` to record daily view/comment trajectories and lock `1d` (`>=24h`) and `1w` (`>=168h`) calibration grades.
-* **Twice per week (scheduled):** Run `python3 scripts/weekly_harvest.py` + `python3 scripts/prediction_tracker.py --grade` + `python3 scripts/cleanup_media.py`.
+* **Twice per week (scheduled):** Run `python3 scripts/weekly_harvest.py` (now also harvests external YouTube Shorts comments + refreshes `analyze_comments.py` anchors) + `python3 scripts/prediction_tracker.py --grade` + `python3 scripts/cleanup_media.py`.
 
 ---
 
 ## 7. Planned Evolution
 
 * **Prism Cutter 1.1 (`~Dec 12–18`):** Auto-learn `models/edit_policy.json` thresholds once `>=30` edit-tracked clips mature in SQLite.
-* **Prism Oracle 2.1 (`~Dec 18–21`):** Retrain fused probe with acoustic delivery features, `>=10×` contrast pairs, and `>=60` locked `1d`/`1w` prospective surprises.
+* **Prism Oracle 2.1 (`~Dec 18–21`):** Retrain fused probe with acoustic delivery features, `>=10×` contrast pairs, and `>=60` locked `1d`/`1w` prospective surprises, de-confounded against Prism Reply interventions.
+* **Prism Reply 1.1 (after `~50–100` graded interventions):** Learned Best-of-N Reply Ranker (regularized pairwise probe on `reply_drafts` × `reply_outcomes`) replacing the heuristic pick.
 * **Prism Oracle 2.2 (`~Jan 2–5`):** Full multimodal-lite ensemble (text + acoustics + vision) + short cloud GPU bake-off comparing a larger backbone (`Qwen3.5-9B` / `Qwen4-35B-A3B`) against local `Qwen3-4B` on blind hold-out.
