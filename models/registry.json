@@ -1,7 +1,7 @@
 {
   "schema_version": "2.0",
   "family": "Prism",
-  "updated_at_utc": "2026-12-05T15:00:00Z",
+  "updated_at_utc": "2026-12-05T22:00:00Z",
   "naming_convention": "Prism <Archetype> <MAJOR>.<MINOR> (machine id: prism-<archetype>-<MAJOR>.<MINOR>, no 'v' prefix). Archetypes: Sieve (fast CPU noise filter), Oracle (flagship viral & comment-spark predictor), Duel (head-to-head A/B tie-breaker), Quill (grounded hook/title writer), Cutter (post-edit video/audio critic & adaptive policy), Reply (grounded natural comment-reply drafter + randomized reply-lift experiment).",
   "models": [
     {
@@ -149,9 +149,25 @@
           20,
           140
         ],
-        "max_sentences": 2
+        "max_sentences": 2,
+        "assertion_grounding": "declarative content words must come from transcript/caption/title or page-discourse vocabulary",
+        "page_voice": "no first-person plural/possessives, no unattributed political statements",
+        "fluency": "deterministic noun_collage + per-sentence LLM grammar judge (temperature 0, fail-open)",
+        "queue_category_weights": {
+          "question": 1.0,
+          "criticism": 0.85,
+          "humor": 0.35,
+          "opinion": 0.3,
+          "praise": 0.15
+        }
       },
-      "leakage_rule": "Post-publication reply features are NEVER Prism Oracle inputs; comments_db.py --export-treatment labels are used only for same-treatment pair filtering or tau_hat target adjustment."
+      "leakage_rule": "Post-publication reply features are NEVER Prism Oracle inputs; comments_db.py --export-treatment labels are used only for same-treatment pair filtering or tau_hat target adjustment.",
+      "styles": [
+        "concrete_question",
+        "clip_detail_hook",
+        "light_banter",
+        "community_handoff"
+      ]
     }
   ],
   "planned_versions": [

@@ -266,7 +266,8 @@ def _anchor(text: str, parent: dict[str, Any], likes: int, after: int, source: s
         return None
     txt = naturalize(text, "")
     ok, reasons = gate_reply(txt, "light_banter", "", "", parent["text"], parent.get("category"))
-    reasons = [r for r in reasons if not r.startswith(("name_not_in_clip", "invented_number"))]
+    # Transcript-dependent grounding gates can't apply without the clip; voice/stance gates still do.
+    reasons = [r for r in reasons if not r.startswith(("name_not_in_clip", "invented_number", "ungrounded_claim"))]
     if reasons:
         return None
     return {

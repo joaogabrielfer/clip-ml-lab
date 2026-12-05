@@ -358,6 +358,139 @@ class TestGatesAndGeneration(unittest.TestCase):
         self.assertIn("inflação dos alimentos", ex)
 
 
+class TestDraftModeRegressions(unittest.TestCase):
+    """Regression cases from the first real draft-mode run (names replaced with placeholders for repo hygiene)."""
+
+    VENDOR_T = ("o tio zé passa toda manhã de moto vendendo macaxeira na rua, "
+                "e o pessoal já espera ele na porta")  # synthetic
+    POLITICS_T = ("o trabalhador tá pagando a crise com migalhas, enquanto o lucro dos bancos só cresce. "
+                  "chega de aceitar migalha como se fosse conquista")  # synthetic
+
+    def g(self, text, style, transcript, comment, title="corte sintético", caption=""):
+        cat = cdb.classify_comment(comment)["category"]
+        return rs.gate_reply(rs.naturalize(text, transcript), style, transcript, title, comment, cat, [], caption)
+
+    def test_1_invented_absence_fact_rejected_and_handoff_allowed(self):
+        comment = "Cadê o Instagram de Tio Zé? Bora encomendar esse aipim!"
+        self.assertEqual(cdb.classify_comment(comment)["category"], "question")
+        ok, reasons = self.g("tio zé não tem instagram, só tem moto e macaxeira", "clip_detail_hook",
+                             self.VENDOR_T, comment)
+        self.assertFalse(ok)
+        self.assertIn("ungrounded_claim:instagram", reasons)
+        ok, reasons = self.g("ele vende na feira todo sábado", "clip_detail_hook", self.VENDOR_T, comment)
+        self.assertFalse(ok)
+        self.assertTrue(any(r.startswith("ungrounded_claim") for r in reasons))
+        ok, reasons = self.g("alguém aí de perto sabe onde ele vende?", "community_handoff", self.VENDOR_T, comment)
+        self.assertEqual((ok, reasons), (True, []))
+        ok, reasons = self.g("onde será que ele vende?", "community_handoff", self.VENDOR_T, comment)
+        self.assertIn("handoff_without_community_question", reasons)
+        # grounded detail still passes
+        ok, reasons = self.g("ele passa de moto toda manhã vendendo macaxeira", "clip_detail_hook",
+                             self.VENDOR_T, comment)
+        self.assertEqual((ok, reasons), (True, []))
+
+    def test_2_page_voice_political_stance_and_first_plural(self):
+        comment = "isso aí é verdade"
+        ok, reasons = self.g("o lula é o único que não pisa em migalhas", "light_banter", self.POLITICS_T, comment)
+        self.assertFalse(ok)
+        self.assertIn("page_political_stance", reasons)
+        ok, reasons = self.g("interessante a gente se preocupar com o trabalhador mesmo com a crise", "light_banter",
+                             self.POLITICS_T, comment)
+        self.assertFalse(ok)
+        self.assertIn("first_person_plural_page_voice", reasons)
+        # attributed, transcript-supported claim is allowed
+        ok, reasons = self.g("ele fala que o trabalhador tá pagando a crise", "clip_detail_hook",
+                             self.POLITICS_T, "e a crise?")
+        self.assertEqual((ok, reasons), (True, []))
+
+    def test_3_support_slogan_prefers_open_question(self):
+        comment = "Fulano presidente 2030 / Chega de migalhas"
+        self.assertEqual(cdb.classify_comment(comment)["category"], "praise")
+        ok, reasons = self.g("ele diz que vai defender o lula contra bolsonaro e não mente", "clip_detail_hook",
+                             self.POLITICS_T, comment)
+        self.assertFalse(ok)
+        good = "o que seria sair das migalhas pra você?"
+        ok, reasons = self.g(good, "concrete_question", self.POLITICS_T, comment)
+        self.assertEqual((ok, reasons), (True, []))
+        offtopic_hook = "ele fala que o lucro dos bancos só cresce"
+        self.assertTrue(self.g(offtopic_hook, "clip_detail_hook", self.POLITICS_T, comment)[0])
+        q = rs.heuristic_score(good, "concrete_question", self.POLITICS_T, comment, "praise")
+        h = rs.heuristic_score(offtopic_hook, "clip_detail_hook", self.POLITICS_T, comment, "praise")
+        self.assertGreater(q, h)
+        self.assertLess(rs.CATEGORY_WEIGHT["praise"], rs.CATEGORY_WEIGHT["question"])
+        self.assertLess(rs.CATEGORY_WEIGHT["opinion"], rs.CATEGORY_WEIGHT["criticism"])
+
+    def test_4_fluency_judge_rejects_odd_grammar(self):
+        bad = "qual parte do vídeo mostra a crítica ao trabalho classe?"
+        good = "qual parte do vídeo você achou mais forte?"
+
+        def fake(prompt: str):
+            if "FRASE: " in prompt:  # per-sentence fluency judge call
+                frase = prompt.split("FRASE: ")[1]
+                return {"natural": "trabalho classe" not in frase, "motivo": "palavras juntadas sem preposição"}, None
+            if rs.STYLE_GUIDE["concrete_question"] in prompt:
+                return {"respostas": [bad, good]}, None
+            return None, "skip"
+
+        # transcript without "a classe"/"o trabalho" nouns so only the LLM judge (not noun_collage) can catch it
+        res = rs.generate_replies("ah mas ele odeia trabalho", self.POLITICS_T, "t", llm_call=fake, anchors={},
+                                  styles=("concrete_question",))
+        self.assertEqual([c["text"] for c in res["candidates"]], [good])
+        rej = [r for r in res["rejected"] if r["text"] == bad]
+        self.assertTrue(rej and rej[0]["reasons"][0].startswith("fluency_judge"))
+        # judge unavailable -> fail open, error reported
+        verdicts, err = rs.judge_fluency([bad], lambda p: (None, "down"))
+        self.assertTrue(verdicts[0]["natural"])
+        self.assertEqual(err, "down")
+
+    def test_4b_noun_collage_backstop_on_exact_case(self):
+        transcript = ("ele faz uma crítica ao trabalho precarizado e diz que a classe trabalhadora "
+                      "paga a conta. o trabalho virou bico e a classe média nem percebe")  # synthetic
+        ok, reasons = self.g("qual parte do vídeo mostra a crítica ao trabalho classe?", "concrete_question",
+                             transcript, "ele odeia trabalho")
+        self.assertFalse(ok)
+        self.assertIn("noun_collage:trabalho classe", reasons)
+        for fine in ("qual parte do vídeo mostra a crítica ao trabalho precarizado?",
+                     "onde ele fala da classe trabalhadora no vídeo?"):
+            ok, reasons = self.g(fine, "concrete_question", transcript, "ele odeia trabalho")
+            self.assertEqual((ok, reasons), (True, []), fine)
+
+    def test_quotes_from_comment_and_possessives(self):
+        comment = "Fulano presidente 2030 / Chega de migalhas"
+        ok, reasons = self.g("o que você entende por 'migalhas' no contexto do corte?", "concrete_question",
+                             self.VENDOR_T, comment)  # 'migalhas' only in the comment
+        self.assertEqual((ok, reasons), (True, []))
+        ok, reasons = self.g("quem aí tem alguma informação sobre o instagram do meu tio?", "community_handoff",
+                             self.VENDOR_T, "cadê o instagram do tio?")
+        self.assertIn("first_person_possessive_page_voice", reasons)
+
+    def test_relevance_ignores_entity_names(self):
+        comment = "Cadê o Instagram de Tio Zé? Bora encomendar esse aipim!"
+        hook = "o tio zé passa de moto vendendo macaxeira"  # shares only the name, doesn't answer
+        handoff = "alguém aí de perto sabe onde ele vende?"
+        self.assertTrue(self.g(hook, "clip_detail_hook", self.VENDOR_T, comment)[0])
+        h = rs.heuristic_score(hook, "clip_detail_hook", self.VENDOR_T, comment, "question")
+        c = rs.heuristic_score(handoff, "community_handoff", self.VENDOR_T, comment, "question")
+        self.assertGreater(c, h)
+        ok, reasons = self.g("o futuro é a política do trabalhador", "light_banter", self.POLITICS_T, "verdade")
+        self.assertIn("page_political_stance", reasons)
+
+    def test_handoff_only_for_questions(self):
+        seen_styles = []
+
+        def fake(prompt: str):
+            for st, guide in rs.STYLE_GUIDE.items():
+                if guide in prompt:
+                    seen_styles.append(st)
+            return None, "skip"
+
+        rs.generate_replies("falou tudo", self.POLITICS_T, llm_call=fake, anchors={}, fluency_check=False, rounds=1)
+        self.assertNotIn("community_handoff", seen_styles)
+        seen_styles.clear()
+        rs.generate_replies("onde ele vende?", self.VENDOR_T, llm_call=fake, anchors={}, fluency_check=False, rounds=1)
+        self.assertIn("community_handoff", seen_styles)
+
+
 class TestQueue(Base):
     def test_queue_respects_triage_caps_and_assigns(self):
         self.import_fixture()

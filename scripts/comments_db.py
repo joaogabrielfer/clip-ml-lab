@@ -64,7 +64,7 @@ DEFAULT_BLOCK_SIZE = 4
 EXPERIMENT_SALT_VERSION = "prism-reply-exp-v1"
 REPLY_MODEL_VERSION = "prism-reply-1.0"
 CATEGORIES = ("criticism", "question", "humor", "praise", "opinion", "noise")
-REPLY_STYLES = ("concrete_question", "clip_detail_hook", "light_banter")
+REPLY_STYLES = ("concrete_question", "clip_detail_hook", "light_banter", "community_handoff")
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS comments (
@@ -354,6 +354,10 @@ TOXIC_RE = re.compile(
     r"\bpetralha|\bbolsominion|\besquerdopata|\bminion\b|\bmortadela\b|\bgado\b|\bcomunista de iphone\b|"
     r"\bcorno\b|\bmacaco\b|\bviad[oa]\b|\bbicha\b|\bputa\b|\bmerda\b)"
 )
+SLOGAN_RE = re.compile(  # support / campaign slogans ("fulano presidente 2030", "chega de X", "fora X")
+    r"(\b(presidente|governador|prefeito|senador|deputad[oa])\s+20\d\d\b|\bchega de\b|^fora \w+|\bviva (o|a)?\s*\w+|"
+    r"\b(vota|votem|voto)\s+n[oa]\b|\b20\d\d\s*(é|e)\s+(dele|dela)\b)"
+)
 NOISE_EXACT = {"up", "primeiro", "first", "salve", "opa", "eae", "e ai", "oi", "aa", "aaa", ".", "..", "...",
                "?", "!", "top", "boa", "vdd", "sim", "nao", "não", "ok", "kk", "rs"}
 
@@ -373,6 +377,8 @@ def classify_comment(text: str) -> dict[str, Any]:
         return {"category": "humor", "is_toxic": is_toxic}
     if CRITICISM_RE.search(low):
         return {"category": "criticism", "is_toxic": is_toxic}
+    if SLOGAN_RE.search(low):
+        return {"category": "praise", "is_toxic": is_toxic}  # slogans behave like support/praise
     if "?" in raw or QUESTION_START_RE.search(low):
         return {"category": "question", "is_toxic": is_toxic}
     if LAUGH_RE.search(low) or "😂" in raw or "🤣" in raw:
