@@ -1,0 +1,166 @@
+/* Prism Judge tokens.
+   Concept: the optometrist's "one or two?" — two lenses, pick the clearer one.
+   Color carries meaning only: lens A = cobalt, lens B = magenta (the two fringes of chromatic
+   aberration), neutral = tie. Everything else stays quiet frosted-glass grey. */
+
+:root {
+  --paper: #ebefed;
+  --paper-2: #f7f9f8;
+  --paper-3: #dfe5e2;
+  --ink: #17212a;
+  --ink-2: #4a5863;
+  --ink-3: #6f7c86;
+  --line: #c6d0cc;
+  --a: #1d5bd6;
+  --a-soft: #d9e4fa;
+  --a-ink: #ffffff;
+  --b: #b4247f;
+  --b-soft: #f6dcec;
+  --b-ink: #ffffff;
+  --tie: #6f7c86;
+  --tie-soft: #dde3e1;
+  --ok: #2d7a4b;
+  --warn: #9a5f0c;
+  --focus: #1d5bd6;
+
+  --font: "Atkinson Hyperlegible Next Variable", "Atkinson Hyperlegible Next", system-ui, sans-serif;
+  --step--1: 0.84rem;
+  --step-0: 1rem;
+  --step-1: 1.19rem;
+  --step-2: 1.42rem;
+  --step-3: 1.69rem;
+  --step-5: 3.2rem;
+
+  --r-lens: 16px;
+  --r-ctl: 10px;
+  --gutter: 16px;
+  --maxw: 1180px;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #0e1720;
+    --paper-2: #16222d;
+    --paper-3: #1d2b38;
+    --ink: #e4eaee;
+    --ink-2: #a3b1bb;
+    --ink-3: #7d8c97;
+    --line: #2a3a47;
+    --a: #82a8ff;
+    --a-soft: #1b2c4f;
+    --a-ink: #0b1630;
+    --b: #f27dc3;
+    --b-soft: #3e1b33;
+    --b-ink: #2a0b1e;
+    --tie: #8d9aa4;
+    --tie-soft: #22303c;
+    --ok: #6cc28f;
+    --warn: #e0a54a;
+    --focus: #82a8ff;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #0e1720;
+  --paper-2: #16222d;
+  --paper-3: #1d2b38;
+  --ink: #e4eaee;
+  --ink-2: #a3b1bb;
+  --ink-3: #7d8c97;
+  --line: #2a3a47;
+  --a: #82a8ff;
+  --a-soft: #1b2c4f;
+  --a-ink: #0b1630;
+  --b: #f27dc3;
+  --b-soft: #3e1b33;
+  --b-ink: #2a0b1e;
+  --tie: #8d9aa4;
+  --tie-soft: #22303c;
+  --ok: #6cc28f;
+  --warn: #e0a54a;
+  --focus: #82a8ff;
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  font-size: 17px;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: var(--step-0);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+a {
+  color: inherit;
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+kbd {
+  font-family: var(--font);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+  min-width: 1.35rem;
+  padding: 0.22rem 0.32rem;
+  border-radius: 5px;
+  border: 1px solid currentColor;
+  opacity: 0.7;
+  display: inline-flex;
+  justify-content: center;
+}
+
+@media (pointer: coarse) {
+  kbd {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}
