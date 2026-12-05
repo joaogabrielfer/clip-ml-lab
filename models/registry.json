@@ -116,7 +116,10 @@
       "status": "active_post_edit_critic",
       "metrics": {
         "learned_from_n_clips": 0
-      }
+      },
+      "changelog": [
+        "2026-12-05: punch-in/scale-change detector (local spikes of 1-ZNCC on central foreground box) unioned with global hard-cut detector; fixes zoom cuts over blurred-background composites being missed (scene_cuts_count 0-1, false static-shot warnings). edit_metrics rows logged before this date undercount punch-ins."
+      ]
     },
     {
       "display_name": "Prism Reply 1.0",

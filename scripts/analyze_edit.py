@@ -5,7 +5,9 @@ Runs AFTER editing and BEFORE publishing on any rendered `.mp4`/`.mov`/`.mkv`/`.
   1. Layer 1 (Fast deterministic `ffprobe` + `ffmpeg` in-RAM pipes + NumPy, ~1.5-2.5s/clip, 0 VRAM, 0 temp files):
      - Audio hook & pacing: first-speech delay (dead air), opening 3s silence, loudness (RMS dB),
        opening energy boost, vocal dynamic range, emphasis bursts/min, clipping distortion, mid-clip silences.
-     - Visual rhythm & framing: 9:16 vertical check, scene-cut / zoom / B-roll frequency (`visual_changes_per_min`),
+     - Visual rhythm & framing: 9:16 vertical check, scene-cut / zoom / B-roll frequency (`visual_changes_per_min`;
+       hard cuts via global frame diff + punch-in/scale changes via local spikes of 1-ZNCC on the central
+       foreground box, reported separately as `hard_cuts_count` / `punch_in_changes_count`),
        longest static shot (with exact start timestamp), opening 3s motion, caption-band activity, and
        TikTok UI safe-zone collision risk (bottom overlay + right button rail).
   2. Actionable Edit Gate: evaluates metrics against `models/edit_policy.json`, returns `edit_score_0_100`,
@@ -224,7 +226,28 @@ def analyze_visual_stream(video_path: Path, sample_fps: float = 2.0, w: int = 90
     med_m = float(np.median(frame_motion))
     mad_m = float(np.median(np.abs(frame_motion - med_m))) + 1e-4
     cut_thresh = max(0.11, med_m + 3.5 * mad_m)
-    cut_idxs = [i + 1 for i, m in enumerate(frame_motion) if m >= cut_thresh]
+    hard_cut_idxs = {i + 1 for i, m in enumerate(frame_motion) if m >= cut_thresh}
+
+    # Punch-in / scale-change detector. Zoom cuts over a blurred-background composite barely move the
+    # global mean diff (often < 0.11), but they rearrange structure inside the central foreground box.
+    # Lighting-invariant structural dissimilarity = 1 - ZNCC between consecutive samples, flagged as a
+    # change only when it is a local spike (talking-head motion raises the local baseline instead).
+    fg = frames[:, int(h * 0.18) : int(h * 0.80), int(w * 0.10) : int(w * 0.90)]
+    fg_z = (fg - fg.mean(axis=(1, 2), keepdims=True)) / (fg.std(axis=(1, 2), keepdims=True) + 1e-4)
+    struct_dissim = 1.0 - (fg_z[1:] * fg_z[:-1]).mean(axis=(1, 2))
+    zoom_idxs: set[int] = set()
+    n_steps = len(struct_dissim)
+    for i in range(n_steps):
+        nb = np.concatenate([struct_dissim[max(0, i - 5) : max(0, i - 1)], struct_dissim[i + 2 : i + 6]])
+        if nb.size < 3:
+            continue
+        loc_med = float(np.median(nb))
+        loc_mad = float(np.median(np.abs(nb - loc_med))) + 1e-3
+        d = float(struct_dissim[i])
+        if d >= 0.25 and d >= 1.8 * loc_med and d >= loc_med + max(0.15, 4.0 * loc_mad):
+            zoom_idxs.add(i + 1)
+    zoom_only = {z for z in zoom_idxs if not any(abs(z - c) <= 1 for c in hard_cut_idxs)}
+    cut_idxs = sorted(hard_cut_idxs | zoom_only)
 
     # Longest static shot (gap between consecutive visual changes)
     boundaries = [0] + cut_idxs + [n_frames - 1]
@@ -260,6 +283,8 @@ def analyze_visual_stream(video_path: Path, sample_fps: float = 2.0, w: int = 90
 
     return {
         "scene_cuts_count": len(cut_idxs),
+        "hard_cuts_count": len(hard_cut_idxs),
+        "punch_in_changes_count": len(zoom_only),
         "visual_changes_per_min": round(len(cut_idxs) / dur_min, 2),
         "longest_static_shot_sec": round(longest_static_sec, 2),
         "longest_static_shot_start_sec": round(longest_static_start, 2),
