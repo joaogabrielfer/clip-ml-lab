@@ -623,7 +623,7 @@ def call_ollama(prompt: str, model: str = DEFAULT_LLM, url: str = DEFAULT_OLLAMA
                 temperature: float = 0.85, timeout: int = 180) -> tuple[dict[str, Any] | None, str | None]:
     body_req: dict[str, Any] = {
         "model": model, "prompt": prompt, "format": "json", "stream": False,
-        "options": {"temperature": temperature, "top_p": 0.92, "num_ctx": 3072, "num_predict": 340},
+        "options": {"temperature": temperature, "top_p": 0.92, "num_ctx": 2048, "num_predict": 320},
     }
     if "qwen3" in (model or "").lower():
         body_req["think"] = False
@@ -759,7 +759,7 @@ def generate_replies(
     judge_call = judge_call or llm_call
     anchors = anchors if anchors is not None else load_anchors()
     target_category = target_category or classify_comment(comment)["category"]
-    excerpt = relevant_excerpt(transcript, comment)
+    excerpt = relevant_excerpt(transcript, comment, max_chars=800)
     sources_text = f"{transcript}\n{title}\n{caption}"
     best: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
@@ -873,14 +873,54 @@ CRITIC_PROMPT = (
 )
 
 
+CRITIC_BATCH_PROMPT = (
+    "Você revisa respostas da página nos comentários de um corte do TikTok (PT-BR).\n"
+    "Vídeo: '{title}'\n"
+    "COMENTÁRIO: '{comment}'\n\n"
+    "Avalie cada opção abaixo:\n"
+    "- `natural`: português falado/informal aceitável? (minúscula, 'tá', 'né', 'oxe', sem ponto final são OK; "
+    "frase truncada, concordância errada ou palavras coladas = false).\n"
+    "- `faz_sentido`: conversa DE VERDADE com o comentário e entende a ironia/piada/dúvida? (off-topic ou robô = false).\n"
+    "- `nota`: 1 (péssima/robô/nada a ver), 2 (fraca/genérica), 3 (ok), 4 (boa e natural), 5 (esperta e puxa conversa).\n\n"
+    "OPÇÕES:\n{options}\n\n"
+    'Responda só JSON válido com a lista na mesma ordem: {"avaliacoes": [{"i": 1, "natural": true, "faz_sentido": true, "nota": 4, "motivo": ""}]}'
+)
+
+
 def judge_fluency(texts: list[str], llm_call: Callable[[str], tuple[dict[str, Any] | None, str | None]],
                   comment: str = "", title: str = "") -> tuple[list[dict[str, Any]], str | None]:
-    """Per-sentence LLM grammar + relevance critic (use temperature 0). Casual register is fine.
+    """LLM grammar + relevance critic (use temperature 0). Casual register is fine.
 
-    When `comment` is provided, checks both PT-BR naturalness and comment relevance/quality (1-5); otherwise
-    runs the grammar-only FLUENCY_PROMPT. Fails open per item when the judge is unavailable or malformed.
+    When `comment` is provided and there are multiple candidates, tries a single batched critic call first (much
+    faster on 7B-9B local models) and falls back to per-sentence checks if the model doesn't return `avaliacoes`.
+    Fails open per item when the judge is unavailable or malformed.
     """
-    verdicts: list[dict[str, Any]] = []
+    if not texts:
+        return [], None
+    if comment and len(texts) > 1:
+        opts = "\n".join(f"{i}. '{t.replace(chr(39), '’')}'" for i, t in enumerate(texts, 1))
+        bprompt = (
+            CRITIC_BATCH_PROMPT.replace("{title}", (title or "(sem título)").replace("'", "’")[:120])
+            .replace("{comment}", comment.replace("'", "’")[:220])
+            .replace("{options}", opts)
+        )
+        out, err = llm_call(bprompt)
+        if not err and isinstance(out, dict) and isinstance(out.get("avaliacoes"), list) and len(out["avaliacoes"]) == len(texts):
+            verdicts: list[dict[str, Any]] = []
+            for row in out["avaliacoes"]:
+                if not isinstance(row, dict):
+                    verdicts.append({"natural": True})
+                    continue
+                nota_raw = row.get("nota")
+                nota = int(nota_raw) if isinstance(nota_raw, (int, float)) and 1 <= int(nota_raw) <= 5 else None
+                verdicts.append({
+                    "natural": row.get("natural") is not False,
+                    "faz_sentido": row.get("faz_sentido") is not False,
+                    "nota": nota,
+                    "motivo": str(row.get("motivo") or ""),
+                })
+            return verdicts, None
+    verdicts = []
     last_err = None
     for t in texts:
         safe_t = t.replace("'", "’")

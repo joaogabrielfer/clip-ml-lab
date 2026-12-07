@@ -199,7 +199,7 @@ def build_reply_pairs(n_new: int, pairs_per_draft: int = 3, llm: str | None = No
         for k, t in enumerate(targets, 1):
             ctx = rs.load_clip_context(t["clip_id"])
             t0 = time.perf_counter()
-            res = rs.generate_replies(t["text"], ctx["transcript"], ctx["title"], t["category"], rs.REPLY_STYLES, 3, 2,
+            res = rs.generate_replies(t["text"], ctx["transcript"], ctx["title"], t["category"], rs.REPLY_STYLES, 3, 1,
                                       llm_call, recent, anchors, ctx["caption"], True, judge_call, feedback)
             n_ok = len(res["all_passed"])
             if n_ok >= 2:
