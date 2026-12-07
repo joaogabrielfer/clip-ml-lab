@@ -58,13 +58,23 @@ raw accuracy, posterior mean, 95% credible interval and an evidence summary (jud
 Exports (`judge_db.py --export TASK`) carry `weight` = level weight × latency factor and a deterministic `fold` hashed from
 the item's group key (clip / clip pair), so any model trained on judgments is evaluated on other groups.
 
-## Owner feedback loop
+## Owner feedback loop & Reply Quality Upgrade (2026-12-07)
 
 "Nenhuma presta" opens a reason sheet (8 configurable tags + free text). Rewrites ("Reescrever") are stored as gold SFT
 examples, checked against the Prism Reply hard gates (informational, never blocking). `judge_feedback.py` condenses tags
-(14-day half-life), recent notes and rewrites into a short prompt block that `judge_pool.py --replies` passes to
-`generate_replies(feedback=...)`; drafts are tagged `|fb:<hash>` in `reply_drafts.llm_backend` so the rejection rate of
-batches with vs without each feedback version can be compared.
+(14-day half-life), recent notes and **(comment → owner rewrite)** pairs into a short prompt block that `judge_pool.py --replies`
+passes to `generate_replies(feedback=...)`; drafts are tagged `|fb:<hash>` in `reply_drafts.llm_backend` so the rejection rate
+of batches with vs without each feedback version can be compared. Marking `no_reply` on a `reply_ab` item automatically closes
+sibling unjudged pairs for the same comment (undo reopens them), and `pick_reply_comments` skips previously marked `no_reply`
+comments.
+
+After the first 54 owner judgments revealed severe quality issues in the initial `qwen2.5:3b` drafts (copied robotic templates,
+strangled `light_banter` via blanket word-whitelist grounding, and `46%` `no_reply` queue noise), we ran a 7-model local PT-BR
+bake-off (`qwen2.5:3b`, `gemma3:4b`, `Gemma-3-Gaia-PT-BR-4b`, `Qwen3-4B-Instruct`, `qwen2.5:7b`, `qwen3:8b`, `gemma2:9b`),
+harvested 1,906 additional external YouTube Shorts comments (4,132 total comments, 1,441 clean reply threads), promoted
+`gemma2:9b` as default generator, added subtext-first prompting (`leitura` → `respostas`) + PT-BR creator reply tips + anti-template
+gates + an LLM relevance/fluency critic, and trained `prism-reply-ranker-1.0` (`scripts/train_reply_ranker.py` →
+`models/reply_ranker.json`, `57.7%` clip-grouped OOF / `87.5%` owner held-out vs `42.8%` / `12.5%` heuristic).
 
 ## Known limitations & open questions
 

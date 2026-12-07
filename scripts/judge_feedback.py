@@ -23,23 +23,38 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from comments_db import parse_ts
+from comments_db import COMMENTS_DB_PATH, parse_ts
 from judge_weights import CONFIG_PATH, load_config
 from telemetry_db import DB_PATH, connect_db
 
 HALF_LIFE_DAYS = 14.0
 
 
-def collect(conn: sqlite3.Connection, now: datetime | None = None) -> dict[str, Any]:
+def _comment_texts(comment_ids: set[str], comments_db: Path | None) -> dict[str, str]:
+    if not comment_ids or not comments_db or not comments_db.exists():
+        return {}
+    try:
+        c = sqlite3.connect(f"file:{comments_db}?mode=ro", uri=True, timeout=15)
+        q = ",".join("?" for _ in comment_ids)
+        rows = c.execute(f"SELECT comment_id, text FROM comments WHERE comment_id IN ({q})", tuple(comment_ids)).fetchall()
+        c.close()
+        return {r[0]: str(r[1] or "").replace("\n", " ").strip() for r in rows}
+    except sqlite3.Error:
+        return {}
+
+
+def collect(conn: sqlite3.Connection, now: datetime | None = None,
+            comments_db: Path | None = COMMENTS_DB_PATH) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
     tags: Counter[str] = Counter()
     notes: list[tuple[float, str]] = []
-    gold: list[tuple[float, str]] = []
+    gold_raw: list[tuple[float, str, str | None]] = []
     n_neither = 0
     for j in conn.execute(
-        """SELECT action, extra_json, edited_text, created_at_utc FROM human_judgments
-           WHERE task_type = 'reply_ab' AND undone = 0 AND action IN ('neither_good', 'edit')
-           ORDER BY created_at_utc DESC LIMIT 400"""
+        """SELECT j.action, j.extra_json, j.edited_text, j.created_at_utc, i.ref_json
+           FROM human_judgments j LEFT JOIN judge_items i ON i.item_id = j.item_id
+           WHERE j.task_type = 'reply_ab' AND j.undone = 0 AND j.action IN ('neither_good', 'edit')
+           ORDER BY j.created_at_utc DESC LIMIT 400"""
     ):
         ts = parse_ts(j["created_at_utc"]) or now
         w = 0.5 ** (max(0.0, (now - ts).total_seconds() / 86400) / HALF_LIFE_DAYS)
@@ -52,16 +67,20 @@ def collect(conn: sqlite3.Connection, now: datetime | None = None) -> dict[str, 
             if note:
                 notes.append((w, note[:200]))
         if j["action"] == "edit" and (j["edited_text"] or "").strip():
-            gold.append((w, j["edited_text"].strip()[:140]))
+            cid = json.loads(j["ref_json"] or "{}").get("comment_id")
+            gold_raw.append((w, j["edited_text"].strip()[:140], cid))
+    ctexts = _comment_texts({cid for _, _, cid in gold_raw if cid}, comments_db)
+    gold = [(w, txt, ctexts.get(cid, "")[:140]) for w, txt, cid in gold_raw]
     return {"tags": tags, "notes": notes, "gold": gold, "n_neither": n_neither}
 
 
 def feedback_block(conn: sqlite3.Connection, cfg: dict[str, Any] | None = None, max_notes: int = 6,
-                   max_gold: int = 3, now: datetime | None = None) -> tuple[str, str]:
+                   max_gold: int = 5, now: datetime | None = None,
+                   comments_db: Path | None = COMMENTS_DB_PATH) -> tuple[str, str]:
     """Returns (prompt_block, hash). Empty block when there is no feedback yet."""
     cfg = cfg or load_config(CONFIG_PATH)
     reasons = {r["id"]: r for r in cfg["actions"].get("neither_good", {}).get("reasons", [])}
-    data = collect(conn, now)
+    data = collect(conn, now, comments_db=comments_db)
     lines: list[str] = []
     top = [t for t, w in data["tags"].most_common(4) if w >= 0.5 and t in reasons]
     if top:
@@ -71,10 +90,14 @@ def feedback_block(conn: sqlite3.Connection, cfg: dict[str, Any] | None = None, 
     if notes:
         lines.append("comentários dele sobre respostas ruins:")
         lines += [f'- "{n}"' for n in notes]
-    gold = [g for _w, g in sorted(data["gold"], key=lambda x: -x[0])[:max_gold]]
+    gold = sorted(data["gold"], key=lambda x: -x[0])[:max_gold]
     if gold:
-        lines.append("respostas que ele mesmo reescreveu (tom certo; não copie):")
-        lines += [f'- "{g}"' for g in gold]
+        lines.append("exemplos reais que o dono da página escreveu (esse é o tom e a pegada certos; não copie, aplique a mesma lógica):")
+        for _w, g, orig in gold:
+            if orig:
+                lines.append(f'- comentário: "{orig}" -> resposta do dono: "{g}"')
+            else:
+                lines.append(f'- "{g}"')
     if not lines:
         return "", ""
     block = "FEEDBACK DO DONO DA PÁGINA:\n" + "\n".join(lines)

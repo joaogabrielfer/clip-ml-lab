@@ -248,8 +248,9 @@ def main() -> int:
             timeout=1500,
         )
     steps["analyze_comments"] = _run_step([py, "scripts/analyze_comments.py"], timeout=120)
-    # Prism Reply Target Scorer: re-fit on untreated own comments (gate-protected; artifact has no comment text).
+    # Prism Reply Target Scorer & Reply Quality Ranker (gate-protected; artifacts have no comment text).
     steps["train_reply_target"] = _run_step([py, "scripts/train_reply_target.py"], timeout=180)
+    steps["train_reply_ranker"] = _run_step([py, "scripts/train_reply_ranker.py"], timeout=180)
     cleanup_audit = purge_forbidden_media(dry_run=False)
     after_stats = _corpus_stats()
 

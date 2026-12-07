@@ -190,7 +190,7 @@ python3 scripts/telemetry_db.py --intraday-snapshot
 
 **Goal:** reply selectively to **3–5 comments/day** (questions & constructive criticism first) in a calm, non-aggressive, ultra-natural PT-BR voice (lowercase sentence starts, short, no essay punctuation), as an **independent clips page** (never as the speaker), while measuring the **causal** effect of replying with a randomized control holdout so `Prism Oracle 2.1` stays free of post-treatment bias.
 
-**Why no fine-tuning:** `prism-duel-1.0-qlora` proved that LoRA on small N memorizes and turns robotic. Phase 1 = local LLM drafts + grounded context + hard gates. Once `~50–100` interventions are graded, `Prism Reply 1.1` trains a small regularized **Best-of-N Reply Ranker** (Oracle-style pairwise probe) on the stored `reply_drafts` candidates × `reply_outcomes`.
+**Why no small-N LoRA fine-tuning:** `prism-duel-1.0-qlora` proved that LoRA on small N memorizes and turns robotic. Instead, Prism Reply uses a strong PT-BR local model (`gemma2:9b` default in Ollama after a 7-model local bake-off), subtext-first prompting (`leitura` → `respostas`) with PT-BR creator reply tips, paired owner gold-edit feedback from Prism Judge, category-routed styles, anti-template/grounding gates, an LLM relevance+fluency critic, and a learned **Best-of-N Reply Quality Ranker** (`scripts/train_reply_ranker.py` → `models/reply_ranker.json`, clip-grouped 5-fold CV on within-video real engagement pairs + weighted owner judgments).
 
 ### Data store: `data/comments_telemetry.db` (gitignored, separate from video telemetry)
 Joinable with `data/clip_telemetry.db` on exact `clip_id` / `remote_id`:

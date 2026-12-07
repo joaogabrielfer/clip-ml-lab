@@ -119,20 +119,40 @@ def control_clips(cconn: sqlite3.Connection) -> set[str]:
     return {r[0] for r in cconn.execute("SELECT clip_id FROM comment_experiments WHERE treatment_group = 'control_holdout'")}
 
 
+def no_reply_comment_ids(clip_db: Path) -> set[str]:
+    """Comments the owner already marked 'wouldn't reply' in Prism Judge."""
+    if not clip_db.exists():
+        return set()
+    conn = connect_db(clip_db)
+    out: set[str] = set()
+    for r in conn.execute(
+        """SELECT i.ref_json FROM human_judgments j JOIN judge_items i ON i.item_id = j.item_id
+           WHERE j.task_type = 'reply_ab' AND j.action = 'no_reply' AND j.undone = 0"""
+    ):
+        cid = json.loads(r[0] or "{}").get("comment_id")
+        if cid:
+            out.add(cid)
+    conn.close()
+    return out
+
+
 def pick_reply_comments(n: int, comments_db: Path, clip_db: Path, rng: random.Random) -> list[dict[str, Any]]:
     """Eligible own comments for reply drafting: not low-value, clip has a transcript, not control_holdout,
-    no existing draft. Ranked by Target Scorer P(>=1 reply) with a little randomness for coverage."""
+    not already marked no_reply, no active draft. Ranked by Target Scorer P(>=1 reply) with coverage jitter."""
     from reply_target import is_low_value, load_artifact, load_rows, score_features
 
     own = {r.get("clip_id"): r for r in load_jsonl(OWN_JSONL)}
     cconn = connect(comments_db)
     ctrl = control_clips(cconn)
-    drafted = {r[0] for r in cconn.execute("SELECT target_comment_id FROM reply_drafts WHERE target_comment_id IS NOT NULL")}
+    drafted = {r[0] for r in cconn.execute(
+        "SELECT target_comment_id FROM reply_drafts WHERE target_comment_id IS NOT NULL AND status != 'retired'"
+    )}
     cconn.close()
+    skipped_owner = no_reply_comment_ids(clip_db)
     scorer = load_artifact()
     out = []
     for r in load_rows(comments_db, clip_db, training=False):
-        if r["clip_id"] in ctrl or r["comment_id"] in drafted or r["is_toxic"]:
+        if r["clip_id"] in ctrl or r["comment_id"] in drafted or r["comment_id"] in skipped_owner or r["is_toxic"]:
             continue
         if is_low_value(r["text"], r["category"]) or r["category"] == "noise":
             continue
@@ -145,24 +165,33 @@ def pick_reply_comments(n: int, comments_db: Path, clip_db: Path, rng: random.Ra
     return [{**r, "p_target": p} for _s, r, p in out[:n]]
 
 
-def build_reply_pairs(n_new: int, pairs_per_draft: int = 3, llm: str = "qwen2.5:3b", ollama_url: str | None = None,
+def build_reply_pairs(n_new: int, pairs_per_draft: int = 3, llm: str | None = None, ollama_url: str | None = None,
                       comments_db: Path = COMMENTS_DB_PATH, clip_db: Path = DB_PATH, seed: int | None = None,
                       llm_call: Callable[[str], Any] | None = None, judge_call: Callable[[str], Any] | None = None,
-                      log: Callable[[str], None] = print) -> dict[str, Any]:
+                      log: Callable[[str], None] = print, backend: str = "ollama") -> dict[str, Any]:
     import reply_studio as rs
+    from reply_target import is_low_value
 
+    llm = llm or rs.DEFAULT_LLM
     rng = random.Random(seed)
     generated, failed = 0, 0
     if n_new > 0:
-        url = ollama_url or rs.DEFAULT_OLLAMA_URL
-        llm_call = llm_call or (lambda pr: rs.call_ollama(pr, llm, url, 0.85))
-        judge_call = judge_call or (lambda pr: rs.call_ollama(pr, llm, url, 0.0))
+        if backend == "transformers":
+            hf_id = llm if "/" in llm else rs.DEFAULT_HF_MODEL
+            llm_call = llm_call or (lambda pr: rs.call_transformers(pr, hf_id, 0.8))
+            judge_call = judge_call or (lambda pr: rs.call_transformers(pr, hf_id, 0.05))
+            backend_tag = f"transformers:{hf_id}"
+        else:
+            url = ollama_url or rs.DEFAULT_OLLAMA_URL
+            llm_call = llm_call or (lambda pr: rs.call_ollama(pr, llm, url, 0.8))
+            judge_call = judge_call or (lambda pr: rs.call_ollama(pr, llm, url, 0.0))
+            backend_tag = f"ollama:{llm}"
         recent = rs.recent_reply_texts(comments_db)
         anchors = rs.load_anchors()
         from judge_feedback import feedback_block
 
         fconn = connect_db(clip_db)
-        feedback, fb_hash = feedback_block(fconn)
+        feedback, fb_hash = feedback_block(fconn, comments_db=comments_db)
         fconn.close()
         if feedback:
             log(f"using owner feedback block fb:{fb_hash}")
@@ -174,7 +203,8 @@ def build_reply_pairs(n_new: int, pairs_per_draft: int = 3, llm: str = "qwen2.5:
                                       llm_call, recent, anchors, ctx["caption"], True, judge_call, feedback)
             n_ok = len(res["all_passed"])
             if n_ok >= 2:
-                did = rs.save_draft(res, t["clip_id"], None, t["comment_id"], t["text"], f"ollama:{llm}" + (f"|fb:{fb_hash}" if feedback else ""), comments_db)
+                did = rs.save_draft(res, t["clip_id"], None, t["comment_id"], t["text"],
+                                    backend_tag + (f"|fb:{fb_hash}" if feedback else ""), comments_db)
                 c = connect(comments_db)
                 with c:
                     c.execute("UPDATE reply_drafts SET status = ? WHERE draft_id = ?", (POOL_STATUS, did))
@@ -183,16 +213,20 @@ def build_reply_pairs(n_new: int, pairs_per_draft: int = 3, llm: str = "qwen2.5:
             else:
                 failed += 1
             log(f"[{k}/{len(targets)}] {n_ok} candidates passed gates ({time.perf_counter() - t0:.1f}s){' ' + ';'.join(res['errors'])[:120] if res['errors'] else ''}")
-    # Pair every draft (new and pre-existing) that has >= 2 passing candidates.
+    # Pair every active draft (new and pre-existing) that has >= 2 passing candidates and isn't low-value/no_reply.
     c = connect(comments_db)
     ctrl = control_clips(c)
-    drafts = [dict(r) for r in c.execute("SELECT * FROM reply_drafts")]
+    drafts = [dict(r) for r in c.execute("SELECT * FROM reply_drafts WHERE status != 'retired'")]
     c.close()
+    skipped_owner = no_reply_comment_ids(clip_db)
     conn = connect_db(clip_db)
     inserted = 0
     with conn:
         for d in drafts:
-            if d["clip_id"] in ctrl or not d["target_comment_id"]:
+            if d["clip_id"] in ctrl or not d["target_comment_id"] or d["target_comment_id"] in skipped_owner:
+                continue
+            cat = classify_comment(d.get("target_comment_text") or "")["category"]
+            if is_low_value(d.get("target_comment_text") or "", cat):
                 continue
             for item in reply_items_from_draft(d, pairs_per_draft, rng):
                 inserted += int(upsert_item(conn, item))
@@ -472,14 +506,16 @@ def main() -> int:
     p.add_argument("--summary", choices=["extractive", "llm"], default="extractive")
     p.add_argument("--clip-scout", type=Path, default=None)
     p.add_argument("--refresh-outcomes", action="store_true")
-    p.add_argument("--llm", default="qwen2.5:3b")
+    p.add_argument("--backend", choices=["ollama", "transformers"], default="ollama")
+    p.add_argument("--llm", default=None, help="Ollama model or HF model id (default: reply_studio.DEFAULT_LLM).")
     p.add_argument("--seed", type=int, default=None)
     p.add_argument("--db", type=Path, default=DB_PATH)
     p.add_argument("--comments-db", type=Path, default=COMMENTS_DB_PATH)
     args = p.parse_args()
     out: dict[str, Any] = {}
     if args.replies is not None:
-        out["replies"] = build_reply_pairs(args.replies, args.pairs_per_draft, args.llm, None, args.comments_db, args.db, args.seed)
+        out["replies"] = build_reply_pairs(args.replies, args.pairs_per_draft, args.llm, None, args.comments_db, args.db,
+                                           args.seed, backend=args.backend)
     if args.worth:
         out["worth"] = build_worth_items(args.comments_db, args.db)
     if args.clips is not None:

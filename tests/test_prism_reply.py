@@ -284,9 +284,11 @@ class TestGatesAndGeneration(unittest.TestCase):
                              self.COMMENT, cat, recent)
 
     def test_good_replies_pass(self):
-        self.assertEqual(self.gate("onde ele fala isso no vídeo?"), (True, []))
+        self.assertEqual(self.gate("onde ele fala que todo plano é ruim?"), (True, []))
         self.assertEqual(self.gate("ele fala dos planos populares com menos cobertura, não de todo plano",
                                    style="clip_detail_hook"), (True, []))
+        # Natural conversational light_banter is allowed without being strangled by the clip word whitelist
+        self.assertEqual(self.gate("essa pergunta aí é armadilha kkk", style="light_banter", cat="humor"), (True, []))
 
     def test_rejections(self):
         bad = {
@@ -294,19 +296,22 @@ class TestGatesAndGeneration(unittest.TestCase):
             "ele critica — e muito — os planos?": None,  # dashes are naturalized, so this one may pass
             "eu disse no vídeo que não é bem assim?": "persona_speaks_as_speaker",
             "vai estudar antes de comentar, onde ele fala isso?": "aggressive_or_lecturing",
-            "kkkkk onde ele fala isso?": "mocking_laughter_on_criticism",
+            "kkkkk onde ele fala que todo plano é ruim?": "mocking_laughter_on_criticism",
             "ele citou 47% dos planos, viu onde?": "invented_number",
             "o Haddad falou disso também, viu?": "name_not_in_clip",
             "olha aos 0:35, viu essa parte?": "timecode_unverifiable",
             "ok?": "too_short",
             "kkkkkkkkkkkkkkkkkkkkkkkk": "char_spam",
             "ahaha ahahah que isso, onde ele fala?": "laughter_spam",
-            "você tem razão, onde ele fala isso?": "concedes_criticism_premise",
+            "você tem razão, onde ele fala que todo plano é ruim?": "concedes_criticism_premise",
             "ele fala dos planos de saúde 'golpes": "unbalanced_quote",
             "ele chama os planos de golpe, viu essa parte?": "attributed_claim_not_in_transcript",
             "ele cita 'planos milagrosos' no final, viu?": "quote_not_in_transcript",
             "a" * 150 + "?": "too_long",
             "ele acha que todo plano de saúde é ruim?": "parrots_comment",
+            "onde ele fala isso no vídeo?": "generic_template",
+            "qual parte do vídeo você acha que faltou?": "generic_template",
+            "ele ficava meio tolo tentando explicar isso?": "insults_speaker",
         }
         for text, reason in bad.items():
             ok, reasons = self.gate(text)
@@ -331,7 +336,7 @@ class TestGatesAndGeneration(unittest.TestCase):
 
     def test_generation_with_mock_llm(self):
         outputs = {
-            "concrete_question": ["Onde ele fala isso no vídeo?", "Ótima pergunta! Vale lembrar...", "qual parte?"],
+            "concrete_question": ["Onde ele fala que todo plano é ruim?", "Ótima pergunta! Vale lembrar...", "qual parte?"],
             "clip_detail_hook": ["ele fala dos planos populares, com menos cobertura", "eu disse isso no vídeo",
                                  "repara que ele usa o exemplo da consulta, não fala da saúde inteira"],
             "light_banter": ["kkkk relaxa", "esse corte sempre puxa debate bom aqui"],
@@ -344,9 +349,10 @@ class TestGatesAndGeneration(unittest.TestCase):
             return None, "no_style"
 
         res = rs.generate_replies(self.COMMENT, TRANSCRIPT, TITLE, llm_call=fake_llm,
+                                  styles=("concrete_question", "clip_detail_hook", "light_banter"),
                                   anchors={})
         styles = {c["style"]: c["text"] for c in res["candidates"]}
-        self.assertEqual(styles["concrete_question"], "onde ele fala isso no vídeo?")
+        self.assertEqual(styles["concrete_question"], "onde ele fala que todo plano é ruim?")
         self.assertIn("planos populares", styles["clip_detail_hook"])
         self.assertEqual(styles["light_banter"], "esse corte sempre puxa debate bom aqui")  # laughter rejected
         self.assertGreater(len(res["rejected"]), 0)
@@ -663,7 +669,7 @@ class TestAnalyzerAndHarvest(Base):
         self.assertIn("small_n", rep["own"]["status"])
         self.assertEqual(rep["own"]["creator_replies"]["n_creator_replies"], 2)
         anchors = json.loads(out.read_text())["anchors"]
-        self.assertTrue(any(a["reply_text"] == "onde ele fala isso no vídeo?" for a in anchors))
+        self.assertTrue(any(a["reply_text"] == "onde ele fala que todo plano é ruim?" for a in anchors))
 
     def test_viewer_reply_anchor_fallback(self):
         self.import_fixture()
@@ -721,6 +727,45 @@ class TestAnalyzerAndHarvest(Base):
         conn.close()
         res2 = hec.harvest(self.cdb_path, corpus, max_videos=5, sleep_sec=0, fetcher=lambda url: {**info, "id": url.split("/")[-1]})
         self.assertEqual(res2["planned_videos"], 1)  # v0/v1 harvested recently -> skipped
+
+
+class TestReplyRanker(Base):
+    def test_ranker_trains_and_stores_no_text(self):
+        import train_reply_ranker as trr
+
+        conn = cdb.connect(self.cdb_path)
+        with conn:
+            for v in range(10):
+                cid = f"rk_clip_{v}"
+                pid = f"rk_p_{v}"
+                conn.execute(
+                    "INSERT INTO comments (comment_id, source_type, platform, clip_id, remote_id, text, likes, "
+                    "commented_at_utc, collected_at_utc, category, is_toxic) VALUES (?, 'own', 'tiktok', ?, ?, "
+                    "'comunista jogando videogame de empresa bilionária kkk', 20, ?, ?, 'provocation', 0)",
+                    (pid, cid, f"88{v}", cdb.iso(T_NOW), cdb.iso(T_NOW)),
+                )
+                for k, (txt, lk) in enumerate([
+                    ("mas qual videogame que pode jogar então?", 25),
+                    ("jogar videogame virou ser capitalista agora?", 18),
+                    ("onde ele fala isso no vídeo? qual ponto específico?", 0),
+                    ("como você chegou a essa conclusão sobre o argumento específico do vídeo?", 0),
+                ]):
+                    conn.execute(
+                        "INSERT INTO comments (comment_id, source_type, platform, clip_id, remote_id, parent_comment_id, "
+                        "root_comment_id, text, likes, commented_at_utc, collected_at_utc, category, is_toxic) "
+                        "VALUES (?, 'own', 'tiktok', ?, ?, ?, ?, ?, ?, ?, ?, 'opinion', 0)",
+                        (f"{pid}_r{k}", cid, f"88{v}", pid, pid, txt, lk, cdb.iso(T_NOW), cdb.iso(T_NOW)),
+                    )
+        conn.close()
+        out = Path(self.tmp.name) / "reply_ranker.json"
+        art = trr.train(self.cdb_path, self.vdb_path, write=True, artifact_path=out)
+        self.assertTrue(out.exists())
+        raw = out.read_text(encoding="utf-8")
+        self.assertNotIn("videogame", raw)  # text-free artifact
+        self.assertGreater(art["metrics"]["oof_acc_all"], 0.7)
+        s_good = trr.score_reply_features(trr.extract_reply_features("jogar videogame virou ser capitalista?", "comunista jogando videogame", "provocation"), art)
+        s_bad = trr.score_reply_features(trr.extract_reply_features("como você chegou a essa conclusão sobre o argumento específico?", "comunista jogando videogame", "provocation"), art)
+        self.assertGreater(s_good, s_bad)
 
 
 if __name__ == "__main__":

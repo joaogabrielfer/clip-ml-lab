@@ -210,11 +210,25 @@ class DBFlow(unittest.TestCase):
                                              "extra": {"reason_tags": ["robotic", "generic"], "reason_text": "pergunta demais"}})
         jdb.record_judgment(self.conn, CFG, {"item_id": "ra_1", "action": "edit", "format": "pairwise5",
                                              "edited_text": "onde ele fala do aluguel no vídeo?"})
-        block, h = jfb.feedback_block(self.conn, CFG, now=datetime.now(timezone.utc))
+        block, h = jfb.feedback_block(self.conn, CFG, now=datetime.now(timezone.utc), comments_db=None)
         self.assertIn("parece robô", block)
         self.assertIn("pergunta demais", block)
         self.assertIn("aluguel", block)
         self.assertEqual(len(h), 8)
+
+    def test_no_reply_closes_sibling_pairs_and_undo_reopens(self) -> None:
+        with self.conn:
+            for iid in ("ra_sib1", "ra_sib2", "ra_other"):
+                cid = "c_same" if "sib" in iid else "c_diff"
+                jdb.upsert_item(self.conn, {"item_id": iid, "task_type": "reply_ab", "group_key": "g1",
+                                            "ref": {"comment_id": cid, "texts": {"a": "a", "b": "b"}}})
+        res = jdb.record_judgment(self.conn, CFG, {"item_id": "ra_sib1", "action": "no_reply", "format": "pairwise5"})
+        statuses = dict(self.conn.execute("SELECT item_id, status FROM judge_items WHERE item_id LIKE 'ra_%'").fetchall())
+        self.assertEqual(statuses["ra_sib2"], "closed_no_reply")
+        self.assertEqual(statuses["ra_other"], "open")
+        jdb.undo_judgment(self.conn, res["judgment_id"])
+        statuses2 = dict(self.conn.execute("SELECT item_id, status FROM judge_items WHERE item_id LIKE 'ra_%'").fetchall())
+        self.assertEqual(statuses2["ra_sib2"], "open")
 
 
 if __name__ == "__main__":

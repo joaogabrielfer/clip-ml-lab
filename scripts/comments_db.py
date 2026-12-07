@@ -359,7 +359,8 @@ TOXIC_RE = re.compile(
 SLOGAN_RE = re.compile(  # support / campaign slogans ("fulano presidente 2030", "chega de X", "fora X")
     r"(\b(presidente|governador|prefeito|senador|deputad[oa])\s+20\d\d\b|\bchega de\b|^fora \w+|\bviva (o|a)?\s*\w+|"
     r"\b(vota|votem|voto)\s+n[oa]\b|\b20\d\d\s*(é|e)\s+(dele|dela)\b|\bvot(ar|o|aria|arei)\b.{0,25}\b20\d\d\b|"
-    r"\b20\d\d\b.{0,15}\b(presidente|vote|votar)\b)"
+    r"\b20\d\d\b.{0,15}\b(presidente|vote|votar)\b|\b(meu|nosso)\s+presidente\b|\bpresidente\b.{0,25}\b20[23]\d\b|"
+    r"\b20[23]\d\s*!)"
 )
 # Ideology / contradiction lexicon: in own data, comments pointing out an ideological contradiction or
 # provocation ("comunista que joga X de empresa bilionária") are the strongest thread starters.

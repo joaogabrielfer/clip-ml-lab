@@ -343,6 +343,16 @@ def record_judgment(conn: sqlite3.Connection, cfg: dict[str, Any], body: dict[st
         )
         if not is_repeat:
             conn.execute("UPDATE judge_items SET n_judgments = n_judgments + 1 WHERE item_id = ?", (item["item_id"],))
+            # If the owner marked "wouldn't reply to this comment", close all sibling reply_ab pairs for the same comment.
+            if task_type == "reply_ab" and action == "no_reply":
+                cid = json.loads(item["ref_json"] or "{}").get("comment_id")
+                if cid:
+                    for sib in conn.execute(
+                        "SELECT item_id, ref_json FROM judge_items WHERE task_type = 'reply_ab' AND status = 'open' AND n_judgments = 0 AND item_id != ?",
+                        (item["item_id"],),
+                    ).fetchall():
+                        if json.loads(sib["ref_json"] or "{}").get("comment_id") == cid:
+                            conn.execute("UPDATE judge_items SET status = 'closed_no_reply' WHERE item_id = ?", (sib["item_id"],))
     return {"judgment_id": jid, **canon, "action": action}
 
 
@@ -354,6 +364,15 @@ def undo_judgment(conn: sqlite3.Connection, judgment_id: str) -> dict[str, Any] 
         conn.execute("UPDATE human_judgments SET undone = 1 WHERE judgment_id = ?", (judgment_id,))
         if not j["is_repeat"]:
             conn.execute("UPDATE judge_items SET n_judgments = MAX(0, n_judgments - 1) WHERE item_id = ?", (j["item_id"],))
+            if j["task_type"] == "reply_ab" and j["action"] == "no_reply":
+                it = conn.execute("SELECT ref_json FROM judge_items WHERE item_id = ?", (j["item_id"],)).fetchone()
+                cid = json.loads((it["ref_json"] if it else None) or "{}").get("comment_id")
+                if cid:
+                    for sib in conn.execute(
+                        "SELECT item_id, ref_json FROM judge_items WHERE task_type = 'reply_ab' AND status = 'closed_no_reply'",
+                    ).fetchall():
+                        if json.loads(sib["ref_json"] or "{}").get("comment_id") == cid:
+                            conn.execute("UPDATE judge_items SET status = 'open' WHERE item_id = ?", (sib["item_id"],))
     return dict(j)
 
 

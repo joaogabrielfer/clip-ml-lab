@@ -63,40 +63,75 @@ from comments_db import (
 from stylometry import parse_srt_or_vtt
 
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
-DEFAULT_LLM = "qwen2.5:3b"
+DEFAULT_LLM = "gemma2:9b"
 DEFAULT_HF_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 ANCHORS_PATH = DATA_DIR / "reply_style_anchors.json"
 OWN_JSONL = DATA_DIR / "own_channel.jsonl"
+RANKER_PATH = DATA_DIR.parent / "models" / "reply_ranker.json"
 
 MIN_CHARS, MAX_CHARS = 20, 140
 
 STYLE_GUIDE = {
     "concrete_question": (
-        "uma pergunta curta e genuína de volta pra pessoa, bem concreta (qual parte, onde no vídeo, o que "
-        "ela acha que faltou). curiosidade real, sem ironia, sem rebater"
+        "uma pergunta curta, esperta e específica sobre a premissa ou o ponto exato do comentário conectada ao "
+        "que acontece no corte (devolve a bola pra pessoa explicar a lógica dela). curiosidade real, zero "
+        "sermão, zero pergunta genérica tipo 'onde ele fala isso?'"
     ),
     "clip_detail_hook": (
-        "aponta um detalhe que está de fato no trecho do corte e que conversa com o comentário, de um jeito "
-        "que dá vontade de rever ou responder. sem dar aula, sem resumir o vídeo"
+        "aponta um detalhe concreto que está de fato no trecho do corte e que conversa direto com o comentário, "
+        "de um jeito que dá vontade de rever ou responder. sem dar aula, sem resumir o vídeo, sem inventar nada"
     ),
     "light_banter": (
-        "resposta leve e simpática, meio brincalhona mas nunca debochada, como alguém da página trocando "
-        "ideia. se o comentário for crítica, nada de risada nem ironia"
+        "resposta leve, esperta e natural de quem cuida da página trocando ideia no celular — pode entrar numa "
+        "piada ou trocadilho de leve, sem deboche pesado e sem ofender quem fala no vídeo. se o comentário for "
+        "crítica séria, nada de risada"
     ),
     "community_handoff": (
         "o trecho e a descrição NÃO respondem essa pergunta, então não invente nada: devolve a pergunta pra "
-        "comunidade de um jeito simpático (tipo 'alguém aí sabe ...?'), puxando quem sabe pra responder"
+        "comunidade de um jeito simpático (tipo 'alguém aí de perto sabe ...?'), puxando quem sabe pra responder"
     ),
 }
 # Category-specific steering appended to the prompt (what a good reply does for each comment type).
 CATEGORY_HINT = {
-    "question": "o comentário é uma pergunta: responda só se o trecho/descrição tiver a resposta; se não tiver, "
-                "não chute, passe a bola pra comunidade",
-    "praise": "o comentário é apoio/elogio/slogan: não concorde nem tome lado, faça uma pergunta aberta que convide "
-              "a pessoa a explicar o que ela quis dizer (ex: o que seria isso pra você?)",
-    "opinion": "o comentário é uma opinião: não concorde nem discorde, convide a pessoa a desenvolver a ideia",
-    "criticism": "o comentário é crítica: calma total, pergunte onde no vídeo ou aponte o que ele de fato fala",
-    "humor": "o comentário é brincadeira: entre na brincadeira de leve, sem deboche",
+    "provocation": (
+        "o comentário é provocação/ironia (ex: apontando suposta contradição ou alfinetada): zero sermão, zero "
+        "agressividade, zero defender político. devolva uma pergunta curta e calma que mire na premissa "
+        "específica do comentário usando o contexto do corte (ou um comentário leve sobre a ironia)"
+    ),
+    "side_taking_debate": (
+        "o comentário toma lado num debate cotidiano/leve: entre na conversa de leve puxando o outro lado ou "
+        "perguntando o porquê, de um jeito que faça mais gente responder"
+    ),
+    "question": (
+        "o comentário é uma pergunta: responda só se o trecho/descrição tiver a resposta; se não tiver, "
+        "não chute nem diga 'não tem X', passe a bola pra comunidade"
+    ),
+    "praise": (
+        "o comentário é apoio/elogio/slogan: não concorde nem tome lado, faça uma pergunta aberta e específica "
+        "que convide a pessoa a explicar o que ela quis dizer, sem se intrometer na vida pessoal dela"
+    ),
+    "opinion": (
+        "o comentário é uma opinião: não concorde nem discorde, responda ao detalhe exato que a pessoa trouxe "
+        "convidando a desenvolver a ideia"
+    ),
+    "criticism": (
+        "o comentário é crítica: calma total, pergunte sobre o ponto específico da crítica ou aponte o que o "
+        "corte de fato fala, sem rebater com raiva"
+    ),
+    "humor": (
+        "o comentário é brincadeira/trocadilho/piada: entre na brincadeira de leve em 1 frase curta, NÃO faça "
+        "interrogatório sério nem pergunte 'onde ele fala isso?'"
+    ),
+}
+# Default styles routed per comment category (only used when caller requests full default REPLY_STYLES).
+CATEGORY_STYLES: dict[str, tuple[str, ...]] = {
+    "provocation": ("concrete_question", "light_banter", "clip_detail_hook"),
+    "side_taking_debate": ("light_banter", "concrete_question", "clip_detail_hook"),
+    "criticism": ("concrete_question", "clip_detail_hook"),
+    "question": ("clip_detail_hook", "community_handoff", "concrete_question"),
+    "humor": ("light_banter", "clip_detail_hook"),
+    "praise": ("concrete_question", "light_banter"),
+    "opinion": ("concrete_question", "light_banter", "clip_detail_hook"),
 }
 # Page/discourse vocabulary a declarative reply may use without it being a factual claim about the world.
 META_VOCAB = set(
@@ -119,30 +154,29 @@ POLITICAL_RE = re.compile(
 FIRST_PLURAL_RE = re.compile(r"\b(a gente|nós|noss[oa]s?|conosco)\b")
 COMMUNITY_RE = re.compile(r"\b(algu[eé]m|quem a[ií]|galera|pessoal|gente a[ií]|voc[eê]s)\b")
 
-# Synthetic seed few-shots (written for this repo; NOT real comments). Real anchors are local-only.
+# Synthetic seed few-shots (topic-neutral, written for this repo; NOT real comments). Real anchors are local-only.
 SEED_FEWSHOTS: dict[str, list[tuple[str, str]]] = {
     "concrete_question": [
-        ("ah mas o cara acha que todo empresário é vilão", "onde ele fala isso no vídeo?"),
-        ("esses números aí não batem", "qual número você acha que não bate?"),
-        ("faltou falar do outro lado", "qual lado você acha que ficou de fora?"),
-        ("não concordo com nada disso", "discorda de qual parte? fiquei curioso"),
-        ("isso é muito simplista", "simplista em que ponto? o corte é curto mesmo, mas qual parte pegou"),
+        ("ah mas o cara acha que todo restaurante é caro", "mas ele falou de todos ou só dos de shopping?"),
+        ("esse cara pagando de humilde só porque pega ônibus kkk", "pagar de humilde por pegar ônibus?"),
+        ("faltou falar do outro lado da história", "qual ponto você acha que ficou faltando nessa conta?"),
+        ("esses números aí não fazem sentido nenhum", "qual dado ali te pareceu fora da realidade?"),
     ],
     "clip_detail_hook": [
         ("ele não explica de onde vem o dinheiro", "ele chega nisso no final, quando fala dos planos mais baratos"),
-        ("resumindo: a culpa é do governo", "no corte ele até separa as duas coisas, a fila e o preço"),
-        ("cadê a fonte disso?", "a conversa inteira tá linkada na descrição, esse trecho começa logo depois da pergunta sobre a fila"),
-        ("ele tá exagerando", "repara que ele usa o exemplo da consulta, não fala da saúde inteira"),
+        ("resumindo: a culpa é só do prefeito", "no corte ele até separa as duas coisas, a fila e o orçamento"),
+        ("cadê a fonte disso?", "a conversa inteira tá linkada na descrição, esse trecho vem logo depois da pergunta sobre a fila"),
+        ("ele tá exagerando demais", "repara que ele usa o exemplo da consulta, não fala da saúde inteira"),
     ],
     "community_handoff": [
         ("onde compra esse livro?", "alguém aí já achou esse livro pra vender?"),
         ("qual o nome da música do fundo?", "alguém aí reconheceu a música?"),
-        ("ele mora onde?", "quem aí é da região sabe responder?"),
+        ("ele atende em qual bairro?", "quem aí é da região sabe responder?"),
     ],
     "light_banter": [
-        ("kkkkk a cara dele no final", "o final desse corte é o melhor kkkk"),
+        ("kkkkk a cara dele no final", "a reação no final entregou tudo kkk"),
         ("assisti três vezes", "na terceira dá pra pegar o detalhe do começo"),
-        ("esse cara não erra uma", "esse foi só um pedaço, a conversa inteira rende"),
+        ("arroz vai por cima do feijão e pronto", "essa briga aí nunca termina em paz kkk"),
         ("finalmente alguém falando disso", "né? esse assunto sempre rende comentário bom aqui"),
     ],
 }
@@ -168,7 +202,18 @@ AGGRESSION = (
     "burro", "idiota", "ignorante", "imbecil", "lacrou", "mimimi", "chora mais", "se informe", "vai estudar",
     "estuda mais", "pesquisa antes", "aprende a ler", "interpretacao de texto", "voce nao entendeu nada",
     "voce precisa", "voce deveria", "deixa de ser", "cala a boca", "lixo", "otario", "vergonha alheia",
+    "babaca", "patetico", "ridiculo",
 )
+SPEAKER_INSULT_RE = re.compile(r"\b(meio\s+)?(tol[oa]|babaca|bob[oa]|besta|ridicul[oa]|patetic[oa]|palhac[oa])\b")
+GENERIC_TEMPLATE_RE = re.compile(
+    r"(^(onde|em que parte|em qual parte)\s+(ele|ela)\s+(fala|diz|falou|disse)\s+isso\b|"
+    r"^qual parte do video voce (acha que faltou|esta se referindo|gostou mais)\b|"
+    r"^qual (lado|parte) voce acha que (ficou de fora|faltou)\b|"
+    r"^qual numero voce acha que nao bate\b|"
+    r"^como voce chegou a (essa )?conclusao\b|"
+    r"^qual ponto especifico voce (quer discutir|discorda)\b)"
+)
+ABSENCE_CLAIM_RE = re.compile(r"\b(nao tem|nunca teve|so tem)\s+([\wà-öø-ÿ]{3,})")
 PERSONA_RE = re.compile(
     r"\b(eu (disse|falei|expliquei|defendo|defendi|quis dizer|argumentei|mencionei|afirmei|acredito que)|"
     r"(meu|minha) (argumento|fala|posicao|ponto|video|live|podcast|entrevista|palestra)|"
@@ -185,13 +230,15 @@ ATTRIBUTION_RE = re.compile(
     r"contou|argumenta|argumentou|coloca|colocou|foca|focou|liga|ligou|relaciona|relacionou|destaca|destacou)\b"
     r"([^.!?,;]*)"
 )
-INTERROGATIVE_RE = re.compile(r"^(onde|qual|quais|em que|que parte|que trecho|quando|será|sera|cadê|cade|em qual)\b")
+INTERROGATIVE_RE = re.compile(r"^(onde|aonde|qual|quais|em que|que parte|que trecho|quando|será|sera|cadê|cade|em qual)\b")
 CATEGORY_STYLE_PRIOR = {
-    "criticism": {"concrete_question": 0.30, "clip_detail_hook": 0.10, "light_banter": -0.20},
-    "question": {"clip_detail_hook": 0.30, "community_handoff": 0.20, "concrete_question": -0.20, "light_banter": -0.10},
-    "opinion": {"concrete_question": 0.25, "clip_detail_hook": -0.05, "light_banter": 0.05},
-    "humor": {"light_banter": 0.30, "clip_detail_hook": -0.05, "concrete_question": -0.10},
-    "praise": {"concrete_question": 0.30, "light_banter": 0.15, "clip_detail_hook": -0.20},
+    "provocation": {"concrete_question": 0.30, "light_banter": 0.15, "clip_detail_hook": 0.05},
+    "side_taking_debate": {"light_banter": 0.25, "concrete_question": 0.20, "clip_detail_hook": 0.0},
+    "criticism": {"concrete_question": 0.30, "clip_detail_hook": 0.15, "light_banter": -0.20},
+    "question": {"clip_detail_hook": 0.30, "community_handoff": 0.25, "concrete_question": -0.20, "light_banter": -0.10},
+    "opinion": {"concrete_question": 0.20, "light_banter": 0.15, "clip_detail_hook": 0.0},
+    "humor": {"light_banter": 0.35, "clip_detail_hook": 0.0, "concrete_question": -0.20},
+    "praise": {"concrete_question": 0.25, "light_banter": 0.15, "clip_detail_hook": -0.20},
 }
 HANDOFF_CATEGORIES = {"question"}  # community_handoff is only generated for viewer questions
 STOPWORDS = set(
@@ -407,6 +454,10 @@ def gate_reply(
     agg = [a for a in AGGRESSION if re.search(rf"(^|\W){re.escape(a)}(\W|$)", f)]
     if agg:
         reasons.append(f"aggressive_or_lecturing:{agg[0]}")
+    if SPEAKER_INSULT_RE.search(f):
+        reasons.append("insults_speaker")
+    if GENERIC_TEMPLATE_RE.search(f):
+        reasons.append("generic_template")
     laughs = [w for w in re.findall(r"\w+", f) if is_laugh_token(w)] + re.findall("[😂🤣]", t)
     if target_category == "criticism" and laughs:
         reasons.append("mocking_laughter_on_criticism")
@@ -478,11 +529,19 @@ def gate_reply(
         attributed = bool(ATTRIBUTION_RE.search(fs))
         if POLITICAL_RE.search(fs) and not attributed:
             reasons.append("page_political_stance")
-        # Every content word of a declarative sentence must come from the clip (transcript / caption / title)
-        # or the page's discourse vocabulary. Comment words do NOT ground a claim ("não tem instagram").
-        ungrounded = sorted(w for w in content_words(st) if w[:5] not in src_stems and w[:5] not in meta_stems)
-        if ungrounded:
-            reasons.append(f"ungrounded_claim:{ungrounded[0]}")
+        # Catch invented absence claims ("não tem instagram", "só tem X") across ALL styles.
+        for _neg, noun in ABSENCE_CLAIM_RE.findall(fs):
+            w = re.sub(r"[^a-z0-9]", "", noun)
+            if len(w) >= 4 and w not in STOPWORDS and w[:5] not in src_stems and w[:5] not in meta_stems:
+                reasons.append(f"ungrounded_claim:{w}")
+                break
+        # Strict word-by-word clip grounding applies to clip_detail_hook (factual clip assertions) and attributed
+        # speaker claims; light_banter is allowed natural PT-BR conversational vocabulary (while still gated on
+        # invented numbers, ungrounded names, quotes, absence claims, and political stance).
+        if style == "clip_detail_hook" or attributed:
+            ungrounded = sorted(w for w in content_words(st) if w[:5] not in src_stems and w[:5] not in meta_stems)
+            if ungrounded:
+                reasons.append(f"ungrounded_claim:{ungrounded[0]}")
     if style == "community_handoff" and ("?" not in t or not COMMUNITY_RE.search(t.lower())):
         reasons.append("handoff_without_community_question")
     if style == "concrete_question" and "?" not in t:
@@ -500,11 +559,31 @@ def gate_reply(
     return (not reasons), reasons
 
 
-def heuristic_score(text: str, style: str, transcript: str, comment: str, target_category: str | None = None) -> float:
+_RANKER_CACHE: dict[str, Any] | None = None
+_RANKER_MTIME: float | None = None
+
+
+def load_reply_ranker(path: Path = RANKER_PATH) -> dict[str, Any] | None:
+    global _RANKER_CACHE, _RANKER_MTIME
+    if not path.exists():
+        return None
+    try:
+        mt = path.stat().st_mtime
+        if _RANKER_CACHE is not None and _RANKER_MTIME == mt:
+            return _RANKER_CACHE
+        data = json.loads(path.read_text(encoding="utf-8"))
+        _RANKER_CACHE, _RANKER_MTIME = data, mt
+        return data
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def heuristic_score(text: str, style: str, transcript: str, comment: str, target_category: str | None = None,
+                    use_ranker: bool = True) -> float:
     t = text.strip()
     n = len(t)
     s = 1.0
-    s += 0.30 if 25 <= n <= 90 else (0.10 if n <= 140 else 0.0)
+    s += 0.30 if 25 <= n <= 85 else (0.10 if n <= 140 else 0.0)
     s += 0.15 if t[:1].islower() else 0.0
     s += 0.05 if not t.endswith(".") else 0.0
     s += 0.10 if sentence_count(t) == 1 else 0.0
@@ -513,7 +592,7 @@ def heuristic_score(text: str, style: str, transcript: str, comment: str, target
     if style == "clip_detail_hook":
         s += 0.10 * min(3, len(content_words(t) & content_words(transcript)))
     s -= 0.5 * jaccard(t, comment)
-    s -= 0.05 * max(0, len(EMOJI_RE.findall(t)))
+    s -= 0.08 * max(0, len(EMOJI_RE.findall(t)))
     # Topic relevance: a clip detail that shares nothing with the comment is a non-sequitur.
     meta_stems = {w[:5] for w in META_VOCAB}
     # topic words of the comment = content words that are not capitalized entity names ("Tio Fulano")
@@ -526,6 +605,13 @@ def heuristic_score(text: str, style: str, transcript: str, comment: str, target
             re.search(r"\b(voc[eê]|vc|pra ti|pra voce)\b", t.lower()):
         s += 0.10  # open question that invites the commenter to elaborate
     s += CATEGORY_STYLE_PRIOR.get(target_category or "", {}).get(style, 0.0)
+    if use_ranker:
+        ranker = load_reply_ranker()
+        if ranker and ranker.get("promoted"):
+            from train_reply_ranker import extract_reply_features, score_reply_features
+
+            p = score_reply_features(extract_reply_features(t, comment, target_category), ranker)
+            s += 0.70 * (p - 0.5)
     return round(s, 4)
 
 
@@ -534,11 +620,14 @@ def heuristic_score(text: str, style: str, transcript: str, comment: str, target
 # ---------------------------------------------------------------------------
 
 def call_ollama(prompt: str, model: str = DEFAULT_LLM, url: str = DEFAULT_OLLAMA_URL,
-                temperature: float = 0.85, timeout: int = 120) -> tuple[dict[str, Any] | None, str | None]:
-    payload = json.dumps({
+                temperature: float = 0.85, timeout: int = 180) -> tuple[dict[str, Any] | None, str | None]:
+    body_req: dict[str, Any] = {
         "model": model, "prompt": prompt, "format": "json", "stream": False,
-        "options": {"temperature": temperature, "top_p": 0.92, "num_ctx": 3072, "num_predict": 260},
-    }).encode("utf-8")
+        "options": {"temperature": temperature, "top_p": 0.92, "num_ctx": 3072, "num_predict": 340},
+    }
+    if "qwen3" in (model or "").lower():
+        body_req["think"] = False
+    payload = json.dumps(body_req).encode("utf-8")
     req = urllib.request.Request(f"{url.rstrip('/')}/api/generate", data=payload,
                                  headers={"Content-Type": "application/json"}, method="POST")
     try:
@@ -561,23 +650,30 @@ def call_transformers(prompt: str, model_id: str = DEFAULT_HF_MODEL, temperature
     except ImportError as exc:
         return None, f"transformers_backend_unavailable: {exc} (run with .venv/bin/python)"
     if model_id not in _HF_CACHE:
-        kwargs: dict[str, Any] = {"device_map": "auto", "torch_dtype": torch.bfloat16}
+        kwargs: dict[str, Any] = {"device_map": {"": 0} if torch.cuda.is_available() else "auto",
+                                  "torch_dtype": torch.bfloat16}
         try:
             from transformers import BitsAndBytesConfig
 
-            kwargs["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch.bfloat16)
+            kwargs["quantization_config"] = BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16
+            )
         except Exception:
             pass
         tok = AutoTokenizer.from_pretrained(model_id)
         mdl = AutoModelForCausalLM.from_pretrained(model_id, **kwargs)
+        mdl.eval()
         _HF_CACHE[model_id] = (tok, mdl)
     tok, mdl = _HF_CACHE[model_id]
     msgs = [{"role": "user", "content": prompt}]
     text = tok.apply_chat_template(msgs, add_generation_prompt=True, tokenize=False)
     ids = tok(text, return_tensors="pt").input_ids.to(mdl.device)
+    do_sample = temperature > 0.05
+    gen_kwargs: dict[str, Any] = {"max_new_tokens": 320, "do_sample": do_sample, "pad_token_id": tok.eos_token_id}
+    if do_sample:
+        gen_kwargs.update(temperature=temperature, top_p=0.92)
     with torch.no_grad():
-        gen = mdl.generate(ids, max_new_tokens=260, do_sample=True, temperature=temperature, top_p=0.92,
-                           pad_token_id=tok.eos_token_id)
+        gen = mdl.generate(ids, **gen_kwargs)
     return _parse_json_obj(tok.decode(gen[0, ids.shape[1]:], skip_special_tokens=True))
 
 
@@ -605,34 +701,40 @@ def build_prompt(style: str, comment: str, title: str, excerpt: str, n: int,
     shots = list(SEED_FEWSHOTS[style])
     ranked = sorted(anchors.get(style, []),
                     key=lambda x: (x.get("source", "creator_reply") != "creator_reply", -(x.get("score") or 0)))
-    for a in ranked[:3]:  # creator replies first, viewer replies as fallback; tone references only
+    # Prioritize real creator replies; cap noisy viewer-to-viewer fallback to at most 1 clean anchor.
+    creators = [a for a in ranked if a.get("source", "creator_reply") == "creator_reply"][:3]
+    viewers = [a for a in ranked if a.get("source") != "creator_reply"][:1]
+    for a in creators + viewers:
         if a.get("parent_text") and a.get("reply_text"):
             shots.append((a["parent_text"][:120], a["reply_text"][:140]))
-    shot_txt = "\n".join(f'comentário: "{c}"\nresposta: "{r}"' for c, r in shots[-7:])
+    shot_txt = "\n".join(f'comentário: "{c}"\nresposta: "{r}"' for c, r in shots[-5:])
     return (
-        "Você responde comentários no TikTok de uma página independente de cortes. Você NÃO é a pessoa que fala "
-        "no vídeo: nunca fale como se fosse ela em primeira pessoa (nada de 'eu disse', 'meu argumento').\n"
-        "Jeito de escrever: igual brasileiro comum comentando no celular. frase curta e direta, começa com letra "
-        "minúscula, sem ponto final, sem travessão, sem ponto e vírgula, sem hashtag, no máximo 1 emoji (de "
-        "preferência nenhum). tom calmo, curioso, zero agressividade, zero sermão, zero formalidade.\n"
-        "Objetivo: a pessoa (e outros) querer responder de volta. não discuta, não dê aula, não elogie o comentário.\n"
-        "Use SÓ o que aparece no trecho do corte. não invente fatos, números, nomes nem citações. nada de afirmar "
-        "'não tem X' ou 'só tem Y' se o trecho não disser isso.\n"
-        "A página não tem opinião política: nunca diga 'a gente'/'nós', nunca avalie político, partido ou governo "
-        "com a sua voz. no máximo relate o que ELE fala no corte ('ele fala que ...').\n"
-        "PROIBIDO: 'ótimo ponto', 'excelente reflexão', 'boa pergunta', 'vale lembrar', 'de fato', 'sem dúvida', "
-        "'obrigado pelo comentário', 'além disso', 'no entanto', qualquer cara de redação ou de robô.\n"
+        "Você administra os comentários de uma página independente de cortes no TikTok (PT-BR).\n"
+        "Você NÃO é a pessoa do vídeo: nunca fale em primeira pessoa como se fosse ela ('eu disse', 'meu', 'a gente').\n\n"
+        "DICAS PRÁTICAS PRA UMA RESPOSTA BOA NO TIKTOK:\n"
+        "1. Leia a ENTRELINHA do comentário primeiro: é ironia? trocadilho? provocação de suposta contradição? "
+        "piada? história pessoal? dúvida prática?\n"
+        "2. Responda direto ao ponto específico do comentário conectando com o que aconteceu no corte — como um "
+        "brasileiro comum digitando rápido no celular (20 a 85 caracteres, 1 frase só, letra minúscula no começo, "
+        "sem ponto final, sem travessão, sem hashtag, de preferência sem emoji).\n"
+        "3. Combine com a energia do comentário: em provocação/ironia devolva uma pergunta curta e calma que mire "
+        "na lógica específica do comentário (sem brigar nem defender político); em piada/trocadilho entre na "
+        "brincadeira de leve (NÃO interrogue uma piada); em dúvida fora do corte passe a bola pra comunidade.\n"
+        "4. NUNCA use perguntas genéricas/robóticas ('onde ele fala isso no vídeo?', 'qual parte faltou?', "
+        "'como você chegou a essa conclusão?', 'qual ponto específico?', 'ótimo ponto', 'vale lembrar').\n"
+        "5. Nunca invente fatos, números, nomes nem diga 'não tem X' se o corte não disser. Nunca ofenda o "
+        "comentarista nem chame quem fala no vídeo de bobo/tolo/babaca. Em história pessoal, não se intrometa.\n\n"
         f"ESTILO DESTA VEZ: {STYLE_GUIDE[style]}.\n"
         + (f"SOBRE O COMENTÁRIO: {CATEGORY_HINT[target_category]}.\n" if target_category in CATEGORY_HINT else "")
         + "\n"
-        f"exemplos de tom (só referência de jeito; NÃO copie nem reaproveite frases deles):\n{shot_txt}\n\n"
+        f"exemplos de tom (só referência de ritmo; NUNCA copie palavras ou frases deles):\n{shot_txt}\n\n"
         + (f"{feedback.strip()}\n\n" if feedback else "")
         + f"TÍTULO DO CORTE: {title or '(sem título)'}\n"
-        + (f"DESCRIÇÃO DO POST (fonte, nome do programa etc.): {caption[:500]}\n" if caption else "")
+        + (f"DESCRIÇÃO DO POST: {caption[:450]}\n" if caption else "")
         + f"TRECHO DO CORTE: {excerpt}\n\n"
         f'COMENTÁRIO PRA RESPONDER: "{comment}"\n\n'
-        f"Escreva {n} respostas diferentes entre si, cada uma com 20 a 120 caracteres.\n"
-        'Retorne só JSON válido: {"respostas": ["...", "..."]}'
+        f"Escreva {n} respostas bem diferentes entre si (curtas, 20 a 110 caracteres, naturais em PT-BR).\n"
+        'Retorne só JSON válido: {"leitura": "1 frase curta sobre a intenção/subtexto real do comentário", "respostas": ["...", "..."]}'
     )
 
 
@@ -665,11 +767,14 @@ def generate_replies(
     errors: list[str] = []
     t0 = time.perf_counter()
     seen: set[str] = set()
-    # Context-specific few-shots must never be copied (generic ones like "onde ele fala isso no vídeo?"
-    # are fine; their overuse is caught by the recent-reply near-duplicate gate).
-    shot_replies = [r for _c, r in SEED_FEWSHOTS["clip_detail_hook"]]
+    # Never allow copying ANY seed few-shot, style anchor, or owner gold-edit example verbatim onto another comment.
+    shot_replies = [r for lst in SEED_FEWSHOTS.values() for _c, r in lst]
     shot_replies += [a.get("reply_text", "") for lst in anchors.values() for a in lst]
-    if target_category not in HANDOFF_CATEGORIES:
+    if feedback:
+        shot_replies += re.findall(r'resposta do dono:\s*"([^"]+)"', feedback)
+    if tuple(styles) == tuple(REPLY_STYLES):
+        styles = CATEGORY_STYLES.get(target_category, tuple(st for st in styles if st != "community_handoff"))
+    elif target_category not in HANDOFF_CATEGORIES:
         styles = tuple(st for st in styles if st != "community_handoff")
     by_style: dict[str, list[dict[str, Any]]] = {}
     for style in styles:
@@ -704,14 +809,23 @@ def generate_replies(
                 break
         by_style[style] = style_pass
     if fluency_check:
-        flat = [c for lst in by_style.values() for c in lst]
-        verdicts, ferr = judge_fluency([c["text"] for c in flat], judge_call)
+        # Score first and critique the top 2 per style (keeps latency bounded while still filtering every winner).
+        flat = []
+        for lst in by_style.values():
+            lst.sort(key=lambda x: -x["score"])
+            flat.extend(lst[:2])
+        verdicts, ferr = judge_fluency([c["text"] for c in flat], judge_call, comment=comment, title=title)
         if ferr:
             errors.append(f"fluency_judge:{ferr}")
         for c, ok_f in zip(flat, verdicts):
-            if not ok_f["natural"]:
+            if not ok_f["natural"] or ok_f.get("faz_sentido") is False or (
+                ok_f.get("nota") is not None and int(ok_f["nota"]) <= 2
+            ):
                 by_style[c["style"]].remove(c)
-                rejected.append({**c, "reasons": [f"fluency_judge:{ok_f.get('motivo', '')}"[:120]]})
+                rejected.append({**c, "reasons": [f"fluency_judge:{ok_f.get('motivo', 'low_quality')}"[:120]]})
+            elif ok_f.get("nota") is not None:
+                c["critic_score"] = int(ok_f["nota"])
+                c["score"] = round(c["score"] + 0.25 * (int(ok_f["nota"]) - 3), 4)
     for style, style_pass in by_style.items():
         style_pass.sort(key=lambda x: -x["score"])
         passed_all.extend(style_pass)
@@ -745,24 +859,52 @@ FLUENCY_PROMPT = (
     "FRASE: '{text}'\nResponda só o JSON."
 )
 
+CRITIC_PROMPT = (
+    "Você revisa respostas da página nos comentários de um corte do TikTok (PT-BR).\n"
+    "Avalie a FRASE abaixo como resposta ao COMENTÁRIO no vídeo '{title}':\n"
+    "1. `natural`: português falado/informal aceitável? (minúscula, 'tá', 'né', 'oxe', sem ponto final são OK; "
+    "frase truncada, concordância errada ou palavras coladas sem preposição = false).\n"
+    "2. `faz_sentido`: a resposta conversa DE VERDADE com o comentário e entende a ironia/piada/dúvida? "
+    "(off-topic, robótica, genérica tipo 'qual parte faltou?', ou sem sentido = false).\n"
+    "3. `nota`: 1 (péssima/robô/nada a ver), 2 (fraca/genérica), 3 (ok), 4 (boa e natural), 5 (esperta e puxa conversa).\n\n"
+    "COMENTÁRIO: '{comment}'\n"
+    "FRASE: '{text}'\n"
+    'Responda só JSON válido: {"natural": true, "faz_sentido": true, "nota": 4, "motivo": ""}'
+)
+
 
 def judge_fluency(texts: list[str], llm_call: Callable[[str], tuple[dict[str, Any] | None, str | None]],
-                  ) -> tuple[list[dict[str, Any]], str | None]:
-    """Per-sentence LLM grammar check (few-shot, use temperature 0). Casual register is fine.
+                  comment: str = "", title: str = "") -> tuple[list[dict[str, Any]], str | None]:
+    """Per-sentence LLM grammar + relevance critic (use temperature 0). Casual register is fine.
 
-    Per-sentence calls proved far more reliable than one batched call on small local models (batched
-    qwen2.5:3b inverted indices; per-sentence scored 10/12 on a labeled mini set). Fails open per item when
-    the judge is unavailable or malformed; the last error is reported.
+    When `comment` is provided, checks both PT-BR naturalness and comment relevance/quality (1-5); otherwise
+    runs the grammar-only FLUENCY_PROMPT. Fails open per item when the judge is unavailable or malformed.
     """
     verdicts: list[dict[str, Any]] = []
     last_err = None
     for t in texts:
-        out, err = llm_call(FLUENCY_PROMPT.replace("{text}", t.replace("'", "’")))
+        safe_t = t.replace("'", "’")
+        if comment:
+            prompt = (
+                CRITIC_PROMPT.replace("{title}", (title or "(sem título)").replace("'", "’")[:120])
+                .replace("{comment}", comment.replace("'", "’")[:220])
+                .replace("{text}", safe_t)
+            )
+        else:
+            prompt = FLUENCY_PROMPT.replace("{text}", safe_t)
+        out, err = llm_call(prompt)
         if err or not isinstance(out, dict) or "natural" not in out:
             last_err = err or "malformed_judge_output"
             verdicts.append({"natural": True})
             continue
-        verdicts.append({"natural": out.get("natural") is not False, "motivo": str(out.get("motivo") or "")})
+        nota_raw = out.get("nota")
+        nota = int(nota_raw) if isinstance(nota_raw, (int, float)) and 1 <= int(nota_raw) <= 5 else None
+        verdicts.append({
+            "natural": out.get("natural") is not False,
+            "faz_sentido": out.get("faz_sentido") is not False,
+            "nota": nota,
+            "motivo": str(out.get("motivo") or ""),
+        })
     return verdicts, last_err
 
 
@@ -951,7 +1093,7 @@ def main() -> int:
     p.add_argument("--n-per-style", type=int, default=3)
     p.add_argument("--rounds", type=int, default=2, help="Regeneration rounds per style when all drafts fail gates.")
     p.add_argument("--backend", choices=["ollama", "transformers"], default="ollama")
-    p.add_argument("--llm", default=DEFAULT_LLM, help="Ollama model (default qwen2.5:3b).")
+    p.add_argument("--llm", default=DEFAULT_LLM, help=f"Ollama model (default {DEFAULT_LLM}).")
     p.add_argument("--hf-model", default=DEFAULT_HF_MODEL)
     p.add_argument("--ollama-url", default=DEFAULT_OLLAMA_URL)
     p.add_argument("--temperature", type=float, default=0.85)

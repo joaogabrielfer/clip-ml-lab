@@ -1,7 +1,7 @@
 {
   "schema_version": "2.0",
   "family": "Prism",
-  "updated_at_utc": "2026-12-05T20:15:00+00:00",
+  "updated_at_utc": "2026-12-07T19:15:00+00:00",
   "naming_convention": "Prism <Archetype> <MAJOR>.<MINOR> (machine id: prism-<archetype>-<MAJOR>.<MINOR>, no 'v' prefix). Archetypes: Sieve (fast CPU noise filter), Oracle (flagship viral & comment-spark predictor), Duel (head-to-head A/B tie-breaker), Quill (grounded hook/title writer), Cutter (post-edit video/audio critic & adaptive policy), Reply (grounded natural comment-reply drafter + randomized reply-lift experiment).",
   "models": [
     {
@@ -127,8 +127,8 @@
       "archetype": "Reply",
       "version": "1.0",
       "symbolism": "Calm, ultra-natural PT-BR comment replies (3-5/day) grounded in the clip transcript, plus a randomized control-holdout experiment that measures the causal reply lift",
-      "architecture": "Local LLM drafts (Ollama qwen2.5:3b default; .venv Qwen3-4B-Instruct-2507 recommended) + synthetic seed few-shots + local style anchors (creator replies first, calm liked viewer-to-viewer replies as fallback; anti-copy gate) + deterministic naturalizer + hard anti-AI/persona/grounding gates + heuristic Best-of-N; no fine-tuning",
-      "artifact": null,
+      "architecture": "Local LLM drafts (Ollama gemma2:9b default after 7-model PT-BR bake-off; optional .venv Qwen3-4B-Instruct-2507) + structured subtext comprehension ('leitura') + PT-BR creator reply tips + category-routed styles + paired owner gold-edit feedback + deterministic naturalizer + hard anti-AI/template/persona/grounding gates + LLM relevance/fluency critic + learned Best-of-N Reply Quality Ranker (models/reply_ranker.json)",
+      "artifact": "models/reply_ranker.json",
       "eval_artifact": null,
       "cli": "python3 scripts/reply_studio.py",
       "companion_clis": [
@@ -136,7 +136,8 @@
         "python3 scripts/comments_db.py",
         "python3 scripts/harvest_external_comments.py",
         "python3 scripts/telemetry_db.py --intraday-snapshot",
-        "python3 scripts/train_reply_target.py"
+        "python3 scripts/train_reply_target.py",
+        "python3 scripts/train_reply_ranker.py"
       ],
       "data_store": "data/comments_telemetry.db (gitignored; joins clip_telemetry.db on clip_id / remote_id)",
       "status": "draft_mode_human_review",
@@ -154,9 +155,10 @@
           140
         ],
         "max_sentences": 2,
-        "assertion_grounding": "declarative content words must come from transcript/caption/title or page-discourse vocabulary",
+        "assertion_grounding": "absence claims ('não tem X') gated across all styles; strict transcript-word grounding on clip_detail_hook and attributed speaker claims; natural conversational PT-BR allowed in light_banter",
+        "anti_template": "rejects robotic templates ('onde ele fala isso no vídeo?', 'qual parte do vídeo você acha que faltou?') and speaker insults",
         "page_voice": "no first-person plural/possessives, no unattributed political statements",
-        "fluency": "deterministic noun_collage + per-sentence LLM grammar judge (temperature 0, fail-open)"
+        "fluency": "deterministic noun_collage + per-sentence LLM grammar/relevance/quality critic (temperature 0, fail-open)"
       },
       "leakage_rule": "Post-publication reply features are NEVER Prism Oracle inputs; comments_db.py --export-treatment labels are used only for same-treatment pair filtering or tau_hat target adjustment.",
       "styles": [
@@ -165,6 +167,23 @@
         "light_banter",
         "community_handoff"
       ],
+      "reply_ranker": {
+        "id": "prism-reply-ranker-1.0",
+        "role": "Learned pairwise Best-of-N reply quality ranker blended into candidate selection (stdlib-only inference)",
+        "artifact": "models/reply_ranker.json",
+        "cli": "python3 scripts/train_reply_ranker.py",
+        "architecture": "Symmetric zero-intercept L2 Bradley-Terry on 19 PT-BR reply style/relevance features trained on within-video real engagement pairs (own + external) + weighted owner Prism Judge preferences & gold edits (clip-grouped 5-fold CV)",
+        "status": "active_candidate_ranker",
+        "metrics": {
+          "n_pairs_total": 761,
+          "n_groups": 39,
+          "oof_acc_all": 0.5769,
+          "oof_acc_engagement": 0.5705,
+          "oof_acc_owner": 0.875,
+          "baseline_heuristic_all": 0.4277,
+          "baseline_heuristic_owner": 0.125
+        }
+      },
       "target_scorer": {
         "id": "prism-reply-target-1.0",
         "role": "Ranks own-channel comments by P(>=1 viewer reply in 72h); queue keeps only P >= queue_min_score (may be empty)",
@@ -174,15 +193,15 @@
         "label": "viewer replies within 72h; untreated clips only; comments observed >=72h",
         "status": "active_queue_priority",
         "metrics": {
-          "group_5fold_auc_ge1": 0.7714,
-          "group_5fold_pr_auc_ge1": 0.5303,
-          "group_5fold_pr_auc_ge3": 0.538,
-          "low_likes_auc_ge1": 0.6331,
-          "heuristic_auc_ge1": 0.7518,
-          "heuristic_pr_auc_ge3": 0.3865,
-          "queue_min_score": 0.3351,
-          "oof_reply_rate_passing": 0.561,
-          "n_eligible": 433
+          "group_5fold_auc_ge1": 0.7661,
+          "group_5fold_pr_auc_ge1": 0.5312,
+          "group_5fold_pr_auc_ge3": 0.5299,
+          "low_likes_auc_ge1": 0.6311,
+          "heuristic_auc_ge1": 0.7487,
+          "heuristic_pr_auc_ge3": 0.3786,
+          "queue_min_score": 0.3346,
+          "oof_reply_rate_passing": 0.6,
+          "n_eligible": 425
         }
       }
     }

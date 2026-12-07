@@ -1,0 +1,181 @@
+{
+  "model_version": "prism-reply-ranker-1.0",
+  "trained_at_utc": "2026-12-07T19:02:38+00:00",
+  "promoted": true,
+  "l2_lambda": 5.0,
+  "features": [
+    "len_ideal_bell",
+    "log_chars",
+    "too_long_gt95",
+    "word_count_log",
+    "lowercase_start",
+    "no_final_period",
+    "single_sentence",
+    "has_question",
+    "specific_question",
+    "generic_template",
+    "parent_topic_overlap",
+    "parrots_parent",
+    "casual_ptbr",
+    "formal_robotic",
+    "has_emoji",
+    "has_laughter",
+    "prov_x_specific_q",
+    "humor_x_banter",
+    "question_x_direct"
+  ],
+  "mean": [
+    0.606928,
+    4.000376,
+    0.216163,
+    2.349376,
+    0.232589,
+    0.812746,
+    0.754271,
+    0.160315,
+    0.110381,
+    0.005256,
+    0.166147,
+    0.078758,
+    0.507227,
+    0.008541,
+    0.133377,
+    0.109067,
+    0.015769,
+    0.101183,
+    0.094612
+  ],
+  "std": [
+    0.332663,
+    0.580303,
+    0.411627,
+    0.600253,
+    0.422482,
+    0.390115,
+    0.430519,
+    0.366898,
+    0.313364,
+    0.072309,
+    0.231164,
+    0.099267,
+    0.750129,
+    0.092024,
+    0.458476,
+    0.311723,
+    0.12458,
+    0.30157,
+    0.292679
+  ],
+  "coef": [
+    0.206382,
+    -0.245605,
+    -0.113134,
+    0.878212,
+    0.02481,
+    -0.057426,
+    -0.203266,
+    0.041854,
+    -0.19266,
+    -0.411304,
+    0.034408,
+    0.081746,
+    0.020427,
+    -0.120695,
+    -0.220517,
+    0.020128,
+    -0.43087,
+    -0.121728,
+    -0.148829
+  ],
+  "intercept": 0.0,
+  "metrics": {
+    "n_pairs_total": 761,
+    "n_pairs_engagement": 745,
+    "n_pairs_owner": 16,
+    "n_groups": 39,
+    "oof_acc_all": 0.5769,
+    "oof_acc_engagement": 0.5705,
+    "oof_acc_owner": 0.875,
+    "baseline_heuristic_all": 0.4277,
+    "baseline_heuristic_engagement": 0.4342,
+    "baseline_heuristic_owner": 0.125
+  },
+  "top_weights": [
+    {
+      "feature": "word_count_log",
+      "coef": 0.8782
+    },
+    {
+      "feature": "prov_x_specific_q",
+      "coef": -0.4309
+    },
+    {
+      "feature": "generic_template",
+      "coef": -0.4113
+    },
+    {
+      "feature": "log_chars",
+      "coef": -0.2456
+    },
+    {
+      "feature": "has_emoji",
+      "coef": -0.2205
+    },
+    {
+      "feature": "len_ideal_bell",
+      "coef": 0.2064
+    },
+    {
+      "feature": "single_sentence",
+      "coef": -0.2033
+    },
+    {
+      "feature": "specific_question",
+      "coef": -0.1927
+    },
+    {
+      "feature": "question_x_direct",
+      "coef": -0.1488
+    },
+    {
+      "feature": "humor_x_banter",
+      "coef": -0.1217
+    },
+    {
+      "feature": "formal_robotic",
+      "coef": -0.1207
+    },
+    {
+      "feature": "too_long_gt95",
+      "coef": -0.1131
+    },
+    {
+      "feature": "parrots_parent",
+      "coef": 0.0817
+    },
+    {
+      "feature": "no_final_period",
+      "coef": -0.0574
+    },
+    {
+      "feature": "has_question",
+      "coef": 0.0419
+    },
+    {
+      "feature": "parent_topic_overlap",
+      "coef": 0.0344
+    },
+    {
+      "feature": "lowercase_start",
+      "coef": 0.0248
+    },
+    {
+      "feature": "casual_ptbr",
+      "coef": 0.0204
+    },
+    {
+      "feature": "has_laughter",
+      "coef": 0.0201
+    }
+  ]
+}

@@ -221,19 +221,20 @@ ANCHOR_PROFANITY_RE = re.compile(
 )
 CONDESCENSION_RE = re.compile(
     r"(\bestud[ae]\b|pensa um pouco|pelo amor|n[aã]o sabe nada|nem (deve )?saber|n[aã]o entend\w+ nada|"
-    r"vai ler|aprende|se informa|elabore|pode pesquisar|\bvcs se passam|inventando briga|\btu [eé] da)"
+    r"vai ler|aprende|se informa|elabore|pode pesquisar|\bvcs se passam|inventando briga|\btu [eé] da|"
+    r"ad hominem|taca.*parede|lacr\w+|vergonha de|que argumento|n[ií]vel de|m[eé]dico|psiquiatra)"
 )
 GENUINE_QUESTION_RE = re.compile(  # matched on lowercased (NOT accent-folded) text: "é pq..." is not "e pq..."
-    r"^((e|mas|então|entao|ué|tá|ta)\s+)?(onde|qual|quais|como|o que|oq|que parte|que trecho|por ?que|pq|quem|"
-    r"quando|em que|cad[eê])\b"
+    r"^((e|mas|então|entao|ué|tá|ta|oxe|oxi)\s+)?(onde|aonde|qual|quais|como|o que|oq|que parte|que trecho|"
+    r"por ?que|pq|quem|quando|em que|cad[eê])\b"
 )
 FIRST_PERSON_RE = re.compile(r"\b(eu|meu|minha|meus|minhas|comigo|mim)\b")
-SARCASM_RE = re.compile(r"\b(parab[eé]ns|irm[aã]o|amig[aã]o|querid[oa]|kkk+\s*$)")
-MAX_THREAD_REPLIES_VIEWER = 40  # bigger threads are usually flame wars, not conversation models
+SARCASM_RE = re.compile(r"\b(parab[eé]ns|irm[aã]o|amig[aã]o|querid[oa]|kkk+\s*$|kakak\w*|ksks\w*|mds\b)")
+MAX_THREAD_REPLIES_VIEWER = 15  # bigger TikTok threads flatten reply-to-reply flame wars under the root comment
 MAX_FOLLOWUPS_SCORED = 10
 
 
-def viewer_voice_ok(text: str) -> bool:
+def viewer_voice_ok(text: str, parent_text: str = "", thread_size: int = 1) -> bool:
     f = fold(text)
     if (ANCHOR_PROFANITY_RE.search(f) or FIRST_PERSON_RE.search(f) or SARCASM_RE.search(f)
             or CONDESCENSION_RE.search(f) or re.search(r"[a-z]k{3,}", f)):
@@ -242,7 +243,18 @@ def viewer_voice_ok(text: str) -> bool:
     if "?" in text and not GENUINE_QUESTION_RE.search(text.strip(" ?!.").lower()):
         return False
     # Capitalized mid-text tokens are usually names: keeps anchors topic-neutral style references.
-    return not re.search(r"(?<!^)(?<![.!?]\s)\b[A-ZÀ-Ö][a-zà-öø-ÿ]{2,}", text.strip())
+    if re.search(r"(?<!^)(?<![.!?]\s)\b[A-ZÀ-Ö][a-zà-öø-ÿ]{2,}", text.strip()):
+        return False
+    # In larger flattened threads, require lexical overlap with the parent comment so we don't pair a reply-to-reply
+    # with an unrelated top-level comment.
+    if parent_text and thread_size > 5:
+        from reply_studio import content_words
+
+        p_stems = {w[:5] for w in content_words(parent_text)}
+        r_stems = {w[:5] for w in content_words(text)}
+        if p_stems and not (p_stems & r_stems):
+            return False
+    return True
 
 
 def infer_style(text: str) -> str:
@@ -307,7 +319,7 @@ def mine_viewer_reply_anchors(conn, source_types: tuple[str, ...] = ("own", "ext
                             and s["commented_at_utc"] > c["commented_at_utc"])
                 likes = c["likes"] or 0
                 # Follow-ups alone mostly flag arguments in viewer threads, so a like is required here.
-                if likes < 1 or not viewer_voice_ok(c["text"]):
+                if likes < 1 or not viewer_voice_ok(c["text"], parent["text"], len(replies)):
                     continue
                 a = _anchor(c["text"], parent, likes, after, "viewer_reply", st)
                 if a:
