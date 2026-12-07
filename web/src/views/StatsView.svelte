@@ -10,6 +10,18 @@
   let lan = $state(null);
   let error = $state("");
   let updating = $state(false);
+  let copied = $state(false);
+
+  async function copyLan() {
+    if (!lan?.url) return;
+    try {
+      await navigator.clipboard.writeText(lan.url);
+      copied = true;
+      setTimeout(() => (copied = false), 2200);
+    } catch {
+      /* ignore */
+    }
+  }
 
   const pct = (x) => (x === null || x === undefined ? "–" : `${Math.round(x * 100)}%`);
   const ms = (x) => (x == null ? "–" : `${(x / 1000).toFixed(1)} s`);
@@ -74,7 +86,14 @@
       <p class="sub">{s.total} julgamentos no total. Sequência de {s.streak_days} {s.streak_days === 1 ? "dia" : "dias"}.</p>
     </div>
     <div class="ver">
-      <p>Pesos <strong>{s.weight_version}</strong></p>
+      <p>
+        Pesos <strong>{s.weight_version}</strong>
+        {#if s.keeper?.running}
+          · <span class="live-gen">gerando novos rascunhos…</span>
+        {:else if s.keeper?.last}
+          · fila atualizada às {s.keeper.last}
+        {/if}
+      </p>
       <button onclick={recompute} disabled={updating}>{updating ? "Recalculando…" : "Recalcular com resultados reais"}</button>
     </div>
   </section>
@@ -195,10 +214,16 @@
   <section class="task phone">
     <h2>Abrir no celular</h2>
     {#if lan?.url}
-      <div class="qr">{@html qrSvg}</div>
-      <p class="note">Aponte a câmera do celular (mesmo Wi-Fi). O endereço leva a chave de acesso desta sessão: <code>{lan.url}</code></p>
+      <div class="phone-row">
+        <div class="qr">{@html qrSvg}</div>
+        <div>
+          <p class="note">Aponte a câmera do celular (mesmo Wi-Fi) ou copie o link abaixo:</p>
+          <p class="lan-code"><code>{lan.url}</code></p>
+          <button class="copy-btn" onclick={copyLan}>{copied ? "Link copiado ✓" : "Copiar link"}</button>
+        </div>
+      </div>
     {:else}
-      <p class="note">Reinicie o servidor com <code>python3 scripts/judge_app.py --lan</code> e volte aqui para ver o QR code.</p>
+      <p class="note">Reinicie o servidor com <code>./judge --lan</code> e volte aqui para ver o QR code.</p>
     {/if}
   </section>
 {/if}
@@ -340,10 +365,32 @@
     overflow-x: auto;
   }
   .qr {
-    width: 180px;
+    width: 170px;
+    flex-shrink: 0;
     background: #fff;
     border-radius: 10px;
     padding: 6px;
+  }
+  .phone-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+    align-items: center;
+  }
+  .lan-code {
+    margin: 8px 0 10px;
+  }
+  .copy-btn {
+    border: 1px solid var(--ink);
+    background: transparent;
+    border-radius: var(--r-ctl);
+    padding: 7px 13px;
+    font-weight: 650;
+    font-size: var(--step--1);
+  }
+  .live-gen {
+    color: var(--ok);
+    font-weight: 700;
   }
   code {
     font-family: ui-monospace, monospace;

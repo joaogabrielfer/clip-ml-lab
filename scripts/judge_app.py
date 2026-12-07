@@ -313,14 +313,23 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                         keeper = state.keeper
                         if keeper is not None:
                             keeper.wake.set()  # queue ran dry: refill now instead of waiting for the next round
-                        return self._json({"empty": True, "task_type": task, "refilling": keeper is not None})
+                        pool_open = keeper.open_counts() if keeper is not None else {}
+                        return self._json({
+                            "empty": True,
+                            "task_type": task,
+                            "refilling": keeper is not None,
+                            "keeper_running": bool(keeper and keeper.status.get("running")),
+                            "pool_open": pool_open,
+                        })
                     state.reserve(env["item_id"])
                     return self._json(env)
                 if u.path == "/api/stats":
                     state.maybe_update_weights()
                     conn = state.conn()
                     try:
-                        return self._json(jdb.stats(conn, state.cfg()))
+                        st = jdb.stats(conn, state.cfg())
+                        st["keeper"] = dict(state.keeper.status) if state.keeper else {"running": False, "last": None, "error": None}
+                        return self._json(st)
                     finally:
                         conn.close()
                 if u.path == "/api/weights":
@@ -365,7 +374,14 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                     finally:
                         conn.close()
                     state.release(body.get("item_id", ""))
-                    out = {**res, "today": st["today"], "daily_target": st["daily_target"], "gate": gate}
+                    out = {
+                        **res,
+                        "today": st["today"],
+                        "daily_target": st["daily_target"],
+                        "gate": gate,
+                        "pool_open": {t["task_type"]: t["pool_open"] for t in st["tasks"]},
+                        "keeper_running": bool(state.keeper and state.keeper.status.get("running")),
+                    }
                     if client_id:
                         with state.lock:
                             state.seen_clients[client_id] = out

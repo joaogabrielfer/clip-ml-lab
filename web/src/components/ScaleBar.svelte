@@ -1,6 +1,6 @@
 <script>
   // Response scale rendered from the format definition (models/judge_tasks.json).
-  let { format, flash = "", onPick } = $props();
+  let { format, flash = "", pickedKey = "", onPick } = $props();
 
   function toneOf(o) {
     if (format.kind === "pairwise") {
@@ -16,7 +16,12 @@
 
 <div class="scale kind-{format.kind}" role="group" aria-label={format.label} style="--n: {format.options.length}">
   {#each format.options as o}
-    <button class="opt {toneOf(o)}" onclick={() => onPick(o)} aria-keyshortcuts={o.key}>
+    <button
+      class="opt {toneOf(o)}"
+      class:hit={pickedKey === o.key && flash !== ""}
+      onclick={() => onPick(o)}
+      aria-keyshortcuts={o.key}
+    >
       <span class="lbl">{o.label}</span>
       <kbd>{o.key}</kbd>
     </button>
@@ -27,30 +32,31 @@
   .scale {
     display: grid;
     grid-template-columns: repeat(var(--n), 1fr);
-    gap: 6px;
+    gap: 7px;
   }
   .opt {
-    min-height: 58px;
+    min-height: 56px;
     border-radius: var(--r-ctl);
-    border: 1px solid var(--line);
+    border: 1.5px solid var(--line);
     background: var(--paper-2);
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 4px;
     font-weight: 700;
     font-size: var(--step-0);
-    transition: transform 0.08s ease, background 0.12s ease;
+    transition: transform 0.08s ease, background 0.12s ease, border-color 0.12s ease;
     -webkit-tap-highlight-color: transparent;
   }
-  .opt:active {
-    transform: scale(0.97);
+  .opt:active,
+  .opt.hit {
+    transform: scale(0.96);
   }
   .opt.a {
     color: var(--a);
     background: var(--a-soft);
-    border-color: color-mix(in srgb, var(--a) 30%, transparent);
+    border-color: color-mix(in srgb, var(--a) 35%, transparent);
   }
   .opt.a.strong {
     background: var(--a);
@@ -60,7 +66,7 @@
   .opt.b {
     color: var(--b);
     background: var(--b-soft);
-    border-color: color-mix(in srgb, var(--b) 30%, transparent);
+    border-color: color-mix(in srgb, var(--b) 35%, transparent);
   }
   .opt.b.strong {
     background: var(--b);
@@ -77,12 +83,17 @@
     border-color: var(--ink);
   }
   .opt.no {
-    background: transparent;
+    background: var(--paper-2);
     border: 2px solid var(--ink);
     color: var(--ink);
   }
+  .opt.rate.hit {
+    background: var(--ink);
+    color: var(--paper);
+    border-color: var(--ink);
+  }
   .opt:hover {
-    filter: brightness(0.97);
+    filter: brightness(0.96);
   }
   .opt kbd {
     font-weight: 600;
@@ -92,9 +103,9 @@
       gap: 5px;
     }
     .opt {
-      min-height: 64px;
+      min-height: 62px;
       font-size: var(--step--1);
-      padding: 0 2px;
+      padding: 0 3px;
     }
     .kind-label .opt {
       font-size: var(--step-1);
