@@ -208,7 +208,14 @@ def build_reply_pairs(n_new: int, pairs_per_draft: int = 3, llm: str | None = No
                 c = connect(comments_db)
                 with c:
                     c.execute("UPDATE reply_drafts SET status = ? WHERE draft_id = ?", (POOL_STATUS, did))
+                    drow = dict(c.execute("SELECT * FROM reply_drafts WHERE draft_id = ?", (did,)).fetchone())
                 c.close()
+                # Make pairs immediately available to the live UI instead of waiting for the full batch.
+                ic = connect_db(clip_db)
+                with ic:
+                    for item in reply_items_from_draft(drow, pairs_per_draft, rng):
+                        upsert_item(ic, item)
+                ic.close()
                 generated += 1
             else:
                 failed += 1
