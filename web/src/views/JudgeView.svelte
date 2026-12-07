@@ -1,6 +1,6 @@
 <script>
   import { onMount, tick, untrack } from "svelte";
-  import { api, sessionId, device } from "../lib/api.js";
+  import { api, sessionId, device, outbox, newClientId } from "../lib/api.js";
   import { renderers } from "../lib/tasks.js";
   import ScaleBar from "../components/ScaleBar.svelte";
   import Lens from "../components/Lens.svelte";
@@ -18,6 +18,7 @@
   let loading = $state(true);
   let empty = $state(false);
   let refilling = $state(false);
+  let offline = $state(false);
   let flash = $state(""); // 'left' | 'right' | 'tie' | 'yes' | 'no' | 'maybe' | 'skip'
   let toast = $state("");
   let editing = $state(false);
@@ -40,9 +41,15 @@
   async function fetchNext() {
     try {
       const r = await api.next(taskId);
+      offline = false;
       if (r.empty) refilling = !!r.refilling;
       return r.empty ? null : r;
     } catch (e) {
+      if (e.offline) {
+        offline = true;
+        waitForServer();
+        return null;
+      }
       toast = `Não consegui buscar o próximo: ${e.message}`;
       return null;
     }
@@ -100,9 +107,11 @@
       device: device(),
       input_method: method,
       session_id: sessionId,
+      client_id: newClientId(),
       ...body,
     };
     const saving = api.judge(payload);
+    saving.catch(() => {}); // handled below; avoids an unhandled rejection while the flash plays
     await new Promise((r) => setTimeout(r, 170));
     const next = prefetched;
     prefetched = null;
@@ -114,11 +123,47 @@
       onProgress(res.today);
       if (res.gate && res.gate.passed === false) toast = "Reescrita salva. Os filtros do Prism Reply marcaram: " + res.gate.reasons.join(", ");
     } catch (e) {
+      if (e.offline) {
+        outbox.add(payload);
+        pending = outbox.size();
+        toast = "Servidor fora do ar. Sua resposta ficou guardada neste aparelho e vai ser enviada quando ele voltar (./judge no PC).";
+        waitForServer();
+        return;
+      }
       toast = `Não salvou (${e.message}). O item voltou para a tela.`;
       prefetched = item;
       show(current);
     }
   }
+
+  // Re-send judgments kept while the server was down, then resume the queue.
+  let pending = $state(outbox.size());
+  let retryTimer = null;
+  async function flushOutbox() {
+    if (!outbox.size()) return;
+    const r = await outbox.flush();
+    pending = r.pending;
+    if (r.last) onProgress(r.last.today);
+    if (r.sent && !r.pending) toast = `Pronto: ${r.sent === 1 ? "1 resposta guardada foi salva" : r.sent + " respostas guardadas foram salvas"}.`;
+  }
+  function waitForServer() {
+    clearInterval(retryTimer);
+    retryTimer = setInterval(async () => {
+      await flushOutbox();
+      if (pending) return;
+      clearInterval(retryTimer);
+      if (!item) show(await fetchNext());
+    }, 8000);
+  }
+  onMount(() => {
+    flushOutbox().then(() => pending && waitForServer());
+    const online = () => flushOutbox();
+    window.addEventListener("online", online);
+    return () => {
+      window.removeEventListener("online", online);
+      clearInterval(retryTimer);
+    };
+  });
 
   function pick(opt, method = "click") {
     if (!fmt) return;
@@ -279,6 +324,12 @@
 <section class="stage" class:with-bar={!!item} aria-live="polite">
   {#if loading}
     <p class="quiet">Carregando…</p>
+  {:else if offline && !item}
+    <div class="empty">
+      <h2>O servidor está fora do ar</h2>
+      <p>No PC, rode <code>./judge --lan</code> na pasta do projeto. Esta tela volta sozinha{pending ? `, e ${pending === 1 ? "a resposta guardada é enviada" : `as ${pending} respostas guardadas são enviadas`}` : ""}.</p>
+      <button class="ghost" onclick={loadTask}>Tentar agora</button>
+    </div>
   {:else if empty}
     <div class="empty">
       <h2>Acabaram os itens desta fila</h2>

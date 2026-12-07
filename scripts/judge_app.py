@@ -185,6 +185,7 @@ class AppState:
         self.lock = threading.Lock()
         self.last_weight_update = 0.0
         self.keeper: PoolKeeper | None = None
+        self.seen_clients: dict[str, dict[str, Any]] = {}  # client_id -> response, so UI retries never double-save
 
     def cfg(self) -> dict[str, Any]:
         return load_config(CONFIG_PATH)
@@ -350,6 +351,9 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                 body = self._body()
                 cfg = state.cfg()
                 if u.path == "/api/judgments":
+                    client_id = str(body.get("client_id") or "")
+                    if client_id and client_id in state.seen_clients:
+                        return self._json(state.seen_clients[client_id])
                     conn = state.conn()
                     try:
                         version_id, _w = current_weights(conn, cfg)
@@ -361,7 +365,13 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                     finally:
                         conn.close()
                     state.release(body.get("item_id", ""))
-                    return self._json({**res, "today": st["today"], "daily_target": st["daily_target"], "gate": gate})
+                    out = {**res, "today": st["today"], "daily_target": st["daily_target"], "gate": gate}
+                    if client_id:
+                        with state.lock:
+                            state.seen_clients[client_id] = out
+                            while len(state.seen_clients) > 500:
+                                state.seen_clients.pop(next(iter(state.seen_clients)))
+                    return self._json(out)
                 if u.path == "/api/undo":
                     conn = state.conn()
                     try:
