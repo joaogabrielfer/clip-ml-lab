@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Prism Judge — local human-in-the-loop judging app (stdlib HTTP server + built Svelte UI in web/dist).
 
-  python3 scripts/judge_app.py              # http://127.0.0.1:8765 (this machine only)
-  python3 scripts/judge_app.py --lan        # also reachable from the phone on the home network;
-                                            # API calls from other devices need the printed access key
+  ./judge                                   # = python3 scripts/judge_app.py; http://127.0.0.1:8765, opens the browser
+  ./judge --lan                             # also reachable from the phone on the home network;
+                                            # API calls from other devices need the access key in the printed URL
+
+One command takes care of everything: it rebuilds the UI when web/ changed, starts a local Ollama if needed, and a
+background keeper refreshes outcomes and refills the judging pool (reply pairs, worth-replying, clip pairs) whenever it
+runs low. The LAN key is kept in data/judge_lan_key so the phone's saved link keeps working across runs.
 
 Private by design: real comments never leave this machine except to your own devices on the LAN, the app
 never posts to TikTok/YouTube, and it must never be deployed to a public host. Judgments go to
@@ -16,8 +20,10 @@ import argparse
 import json
 import mimetypes
 import secrets
+import os
 import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -26,6 +32,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+from urllib.request import urlopen
+import webbrowser
 
 import judge_db as jdb
 from comments_db import COMMENTS_DB_PATH
@@ -37,6 +45,132 @@ DIST_DIR = PROJECT_ROOT / "web" / "dist"
 REGISTRY_PATH = PROJECT_ROOT / "models" / "registry.json"
 SIEVE_PATH = PROJECT_ROOT / "models" / "ranker_v2.json"
 MAX_BODY = 64 * 1024
+WEB_DIR = PROJECT_ROOT / "web"
+KEY_PATH = PROJECT_ROOT / "data" / "judge_lan_key"
+OLLAMA_URL = "http://127.0.0.1:11434"
+# Refill a task when fewer than `low` unjudged items remain (checked at start and every KEEPER_INTERVAL seconds).
+POOL_TARGETS = {"reply_ab": {"low": 40, "new_comments": 20}, "worth_reply": {"low": 80}, "clip_ab": {"low": 25, "pairs": 40}}
+KEEPER_INTERVAL = 30 * 60
+
+
+def ensure_ui(log=print) -> bool:
+    """Build web/dist when it is missing or older than any UI source file. Returns True when a UI is available."""
+    index = DIST_DIR / "index.html"
+    sources = [WEB_DIR / "index.html", WEB_DIR / "package.json", WEB_DIR / "vite.config.js"]
+    sources += [f for d in ("src", "public") for f in (WEB_DIR / d).rglob("*") if f.is_file()]
+    newest = max((f.stat().st_mtime for f in sources if f.exists()), default=0.0)
+    if index.exists() and index.stat().st_mtime >= newest:
+        return True
+    npm = "npm"
+    try:
+        if not (WEB_DIR / "node_modules").exists():
+            log("UI: installing dependencies (first run, ~1 min)…")
+            subprocess.run([npm, "install", "--no-audit", "--no-fund"], cwd=WEB_DIR, check=True,
+                           stdout=subprocess.DEVNULL)
+        log("UI: building…")
+        subprocess.run([npm, "run", "build"], cwd=WEB_DIR, check=True, stdout=subprocess.DEVNULL)
+        return True
+    except (OSError, subprocess.CalledProcessError) as exc:
+        log(f"UI: build failed ({exc}); {'serving the previous build' if index.exists() else 'install Node.js + npm'}")
+        return index.exists()
+
+
+def ollama_up() -> bool:
+    try:
+        with urlopen(f"{OLLAMA_URL}/api/tags", timeout=2) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
+def ensure_ollama(log=print) -> subprocess.Popen | None:
+    """Start `ollama serve` when it is installed but not running. Returns the process if this app started it."""
+    if ollama_up():
+        return None
+    try:
+        proc = subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    except OSError:
+        log("Ollama not installed: new reply pairs won't be generated (worth-replying and clips still refill).")
+        return None
+    for _ in range(20):
+        if ollama_up():
+            log("Ollama: started locally for reply drafting.")
+            return proc
+        time.sleep(0.5)
+    return proc
+
+
+def lan_key() -> str:
+    """Stable per-machine LAN key (data/judge_lan_key, gitignored) so the phone's saved link survives restarts."""
+    try:
+        key = KEY_PATH.read_text().strip()
+        if key:
+            return key
+    except OSError:
+        pass
+    key = secrets.token_urlsafe(9)
+    KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    KEY_PATH.write_text(key + "\n")
+    os.chmod(KEY_PATH, 0o600)
+    return key
+
+
+class PoolKeeper(threading.Thread):
+    """Background refills so the queue never runs dry: outcomes first, then any task below its low-water mark."""
+
+    def __init__(self, state: "AppState", log=print) -> None:
+        super().__init__(daemon=True, name="pool-keeper")
+        self.state = state
+        self.log = log
+        self.wake = threading.Event()
+        self.status: dict[str, Any] = {"running": False, "last": None, "error": None}
+
+    def open_counts(self) -> dict[str, int]:
+        conn = self.state.conn()
+        try:
+            rows = conn.execute("SELECT task_type, SUM(n_judgments=0 AND status='open') FROM judge_items "
+                                "GROUP BY task_type").fetchall()
+        finally:
+            conn.close()
+        return {r[0]: int(r[1] or 0) for r in rows}
+
+    def run_once(self) -> dict[str, Any]:
+        import judge_pool as jp
+
+        quiet = lambda _msg: None  # noqa: E731
+        st, done = self.state, {}
+        done["outcomes"] = jp.refresh_outcomes(st.db).get("resolved", 0)
+        counts = self.open_counts()
+        if counts.get("worth_reply", 0) < POOL_TARGETS["worth_reply"]["low"]:
+            done["worth_reply"] = jp.build_worth_items(st.comments_db, st.db)
+        if counts.get("clip_ab", 0) < POOL_TARGETS["clip_ab"]["low"]:
+            done["clip_ab"] = jp.build_clip_pairs(POOL_TARGETS["clip_ab"]["pairs"], clip_db=st.db, log=quiet)
+        if counts.get("reply_ab", 0) < POOL_TARGETS["reply_ab"]["low"]:
+            if ollama_up():
+                done["reply_ab"] = jp.build_reply_pairs(POOL_TARGETS["reply_ab"]["new_comments"], comments_db=st.comments_db,
+                                                        clip_db=st.db, log=quiet)
+            else:
+                done["reply_ab"] = "skipped: ollama not running"
+        st.maybe_update_weights(force=True)
+        return {"before": counts, "after": self.open_counts(), "done": done}
+
+    def run(self) -> None:
+        while True:
+            self.status["running"] = True
+            try:
+                res = self.run_once()
+                self.status.update(last=time.strftime("%H:%M"), error=None)
+                added = {t: res["after"].get(t, 0) - res["before"].get(t, 0) for t in res["after"]}
+                if any(v > 0 for v in added.values()):
+                    self.log("Pool refilled: " + ", ".join(f"{t} +{v}" for t, v in added.items() if v > 0)
+                             + f" (open now: {res['after']})")
+            except Exception as exc:  # refills must never break judging
+                self.status["error"] = str(exc)
+                self.log(f"Pool refill failed: {exc}")
+            self.status["running"] = False
+            self.wake.wait(KEEPER_INTERVAL)
+            self.wake.clear()
 
 
 class AppState:
@@ -50,6 +184,7 @@ class AppState:
         self.reserved: dict[str, float] = {}
         self.lock = threading.Lock()
         self.last_weight_update = 0.0
+        self.keeper: PoolKeeper | None = None
 
     def cfg(self) -> dict[str, Any]:
         return load_config(CONFIG_PATH)
@@ -174,7 +309,10 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                     finally:
                         conn.close()
                     if env is None:
-                        return self._json({"empty": True, "task_type": task})
+                        keeper = state.keeper
+                        if keeper is not None:
+                            keeper.wake.set()  # queue ran dry: refill now instead of waiting for the next round
+                        return self._json({"empty": True, "task_type": task, "refilling": keeper is not None})
                     state.reserve(env["item_id"])
                     return self._json(env)
                 if u.path == "/api/stats":
@@ -325,11 +463,15 @@ def main() -> int:
     p = argparse.ArgumentParser(description="Prism Judge local web app.")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--lan", action="store_true", help="Bind 0.0.0.0 so your phone on the home network can open it.")
-    p.add_argument("--key", default=None, help="Access key for LAN devices (default: random per run).")
+    p.add_argument("--key", default=None, help="Access key for LAN devices (default: stable key in data/judge_lan_key).")
     p.add_argument("--db", type=Path, default=DB_PATH)
     p.add_argument("--comments-db", type=Path, default=COMMENTS_DB_PATH)
+    p.add_argument("--no-browser", action="store_true", help="Don't open the browser on start.")
+    p.add_argument("--no-refill", action="store_true", help="Don't start the background pool keeper / Ollama.")
     args = p.parse_args()
-    key = (args.key or secrets.token_urlsafe(9)) if args.lan else None
+    ensure_ui()
+    ollama_proc = None if args.no_refill else ensure_ollama()
+    key = (args.key or lan_key()) if args.lan else None
     state = AppState(args.db, args.comments_db, args.lan, key, args.port)
     try:
         res = state.maybe_update_weights(force=False)
@@ -338,19 +480,32 @@ def main() -> int:
     except Exception as exc:  # weights must never block judging
         print(f"weights: update skipped ({exc})", file=sys.stderr)
     host = "0.0.0.0" if args.lan else "127.0.0.1"
-    httpd = ThreadingHTTPServer((host, args.port), make_handler(state))
-    print(f"Prism Judge on http://127.0.0.1:{args.port}")
+    try:
+        httpd = ThreadingHTTPServer((host, args.port), make_handler(state))
+    except OSError:
+        print(f"Port {args.port} is busy — Prism Judge is probably already running: http://127.0.0.1:{args.port}")
+        if not args.no_browser:
+            webbrowser.open(f"http://127.0.0.1:{args.port}/")
+        return 0
+    local_url = f"http://127.0.0.1:{args.port}/"
+    print(f"\nPrism Judge: {local_url}")
     if args.lan:
-        print(f"Phone (same Wi-Fi): http://{lan_ip()}:{args.port}/?k={key}")
-        print("LAN mode: anyone on this network with the key can read comments. Stop with Ctrl+C when done.")
-    if not DIST_DIR.exists():
-        print("UI not built yet: cd web && npm install && npm run build", file=sys.stderr)
+        print(f"Phone (same Wi-Fi): http://{lan_ip()}:{args.port}/?k={key}   (or scan the QR in Números)")
+        print("LAN mode: anyone on this network with the key can read comments.")
+    print("Stop with Ctrl+C. Judgments are saved as you answer.\n")
+    if not args.no_refill:
+        state.keeper = PoolKeeper(state)
+        state.keeper.start()
+    if not args.no_browser:
+        threading.Timer(0.6, webbrowser.open, (local_url,)).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         httpd.server_close()
+        if ollama_proc is not None:
+            ollama_proc.terminate()
     return 0
 
 

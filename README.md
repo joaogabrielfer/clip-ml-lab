@@ -87,7 +87,7 @@ clip-ml-lab/
 │   ├── reply_target.py                # Prism Reply Target Scorer features & stdlib scoring (which comments to answer)
 │   ├── train_reply_target.py          # Target Scorer trainer: clip-grouped CV, decision-time gate, queue bar
 │   ├── harvest_external_comments.py   # Weekly public YouTube Shorts comment + creator-reply harvest
-│   ├── judge_app.py                   # Prism Judge local web app server (127.0.0.1; --lan for phone with access key)
+│   ├── judge_app.py                   # Prism Judge local web app (./judge; builds UI, auto-refills pool; --lan for phone)
 │   ├── judge_pool.py                  # Prism Judge pool builder (reply pairs via Prism Reply, comments, blind clip pairs)
 │   ├── judge_db.py                    # Prism Judge serving, append-only judgments, stats & weighted group-folded export
 │   ├── judge_weights.py               # Learned, versioned trust weights of the owner's judgments vs real outcomes
@@ -135,11 +135,11 @@ clip-ml-lab/
 ## Prism Judge — Local Human-in-the-Loop Judging App
 
 ```bash
-cd web && npm install && npm run build && cd ..   # once (and after UI changes)
-python3 scripts/judge_pool.py --replies 20 --worth --clips 40   # fill the judging pool (local Ollama, zero cost)
-python3 scripts/judge_app.py          # http://127.0.0.1:8765  (this machine only)
-python3 scripts/judge_app.py --lan    # phone on the same Wi-Fi: open the printed URL (carries a per-run access key)
+./judge          # http://127.0.0.1:8765 (this machine only), opens the browser
+./judge --lan    # also the phone on the same Wi-Fi: open the printed URL or scan the QR in Números
 ```
+
+One command does everything: it rebuilds `web/dist` when the UI changed (`npm install` on first run), starts a local Ollama if it is installed, and a background keeper refreshes outcomes and refills each queue (reply pairs via Prism Reply, worth-replying, blind clip pairs) when it runs low — also immediately when a queue runs dry. The LAN key is stable per machine (`data/judge_lan_key`, gitignored), so the phone's saved link keeps working. Manual refill is still available: `python3 scripts/judge_pool.py --replies 20 --worth --clips 40`.
 
 * **Tasks** ([`models/judge_tasks.json`](models/judge_tasks.json)): reply A vs B on the same comment (5-point scale + *nenhuma presta* with reasons, *não responderia*, *reescrever* → gold SFT example, *pular*), "worth replying?" (sim / talvez / não, swipe on phones), and blind clip A vs B (known-outcome pairs + scout candidates graded later). New tasks are a registry entry + a small renderer.
 * **Data quality:** randomized sides, ~5% swapped repeats (self-consistency, position bias), visible-time latency with fast-answer down-weighting, active selection of model-uncertain / disagreeing items, and format experiments compared in the stats page.

@@ -12,7 +12,7 @@ time into training signal, while treating it as **one signal among others whose 
 
 | Piece | File | Notes |
 | :--- | :--- | :--- |
-| Server (stdlib) | `scripts/judge_app.py` | Serves `web/dist` + JSON API; `127.0.0.1` by default, `--lan` binds `0.0.0.0` and requires a per-run access key for other devices. Never posts anything. |
+| Server (stdlib) | `scripts/judge_app.py` | Serves `web/dist` + JSON API; `127.0.0.1` by default, `--lan` binds `0.0.0.0` and requires a stable per-machine access key (`data/judge_lan_key`) for other devices. `./judge` launcher rebuilds a stale UI, starts local Ollama and runs a background pool keeper (refills below low-water marks, and at once when a queue runs dry). Never posts anything. |
 | Pool builder | `scripts/judge_pool.py` | Reply pairs from the existing Prism Reply pipeline (`generate_replies` → `reply_drafts`, status `judge_pool`, never on `control_holdout` clips), worth-replying singles, blind known-outcome clip pairs, scout imports + later grading. |
 | Serving / logging / stats / export | `scripts/judge_db.py` | Active selection, side randomization, ~5% swapped repeats, format experiments, append-only judgments, weighted + group-folded exports. |
 | Learned weights | `scripts/judge_weights.py` | Beta-binomial shrinkage per task and confidence level; versioned in `judge_weight_versions`. |

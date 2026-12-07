@@ -18,7 +18,7 @@ All models share the **`Prism`** family using **`Prism <Archetype> <MAJOR>.<MINO
 | **Prism Quill 1.0** (`prism-quill-1.0`) | Grounded **hook & title writer**, Stage-1.5 triage & EN-export advisor | `python3 scripts/hook_studio.py` (local Ollama `qwen2.5:3b`) | **Active Studio** (`92%` factual-overlap gate pass rate) |
 | **Prism Cutter 1.0** (`prism-cutter-1.0`) | Post-edit **film critic & adaptive edit policy** for rendered `.mp4` files | `python3 scripts/analyze_edit.py` (`models/edit_policy.json`) | **Active Post-Edit Critic** (`~2s` CPU `ffmpeg`+NumPy; optional `--vision` VL mode) |
 | **Prism Reply 1.0** (`prism-reply-1.0`) | Calm, **ultra-natural PT-BR comment replies** (3–5/day) grounded in the clip + randomized **reply-lift experiment** | `python3 scripts/reply_studio.py` (+ `comments_db.py`, `data/comments_telemetry.db`) | **Draft Mode (human review)** — no fine-tuning; hard anti-AI/persona/grounding gates; `25%` control holdout |
-| **Prism Judge 1.0** (`prism-judge-1.0`, tool) | **Human-in-the-loop judging bench** (reply A/B, worth-replying, blind clip A/B); owner labels weighted by learned agreement with real outcomes | `python3 scripts/judge_app.py [--lan]` (+ `judge_pool.py`, `judge_weights.py`, `models/judge_tasks.json`, `web/`) | **Active Tool** — local only, never posts (see §3C) |
+| **Prism Judge 1.0** (`prism-judge-1.0`, tool) | **Human-in-the-loop judging bench** (reply A/B, worth-replying, blind clip A/B); owner labels weighted by learned agreement with real outcomes | `./judge [--lan]` (`scripts/judge_app.py`, + `judge_pool.py`, `judge_weights.py`, `models/judge_tasks.json`, `web/`) | **Active Tool** — local only, never posts (see §3C) |
 | **Episode Scanner** | Fast `<0.2s` CPU sliding-window transcript pre-scanner | `python3 scripts/scan_transcript.py` | **Active** (`--window 40` and `--window 70`) |
 | **SQLite Telemetry & `1d`/`1w` Tracker** | Daily view/comment curves, **3×/day `intraday_metrics`**, `edit_metrics`, and `1d`/`1w` calibration | `scripts/telemetry_db.py` (`data/clip_telemetry.db`) + `scripts/prediction_tracker.py` | **Active — Mandatory for `Oracle 2.1` / `2.2` / `Cutter 1.1` / `Reply`** |
 
@@ -334,11 +334,11 @@ Public `yt-dlp --write-comments --skip-download -J` (nothing written to disk) ov
 Local web app where the owner judges ~50 items/day (~5 s each) on desktop (keys `1`–`5`, `N` nenhuma presta, `X` não responderia, `E` reescrever, `S` pular, `Z` desfazer) or phone (thumb bar + swipe). Full design and open questions: [`REPORTS/09-prism-judge.md`](../REPORTS/09-prism-judge.md).
 
 ```bash
-cd web && npm install && npm run build && cd ..          # UI build (web/dist, gitignored)
-python3 scripts/judge_pool.py --replies 20 --worth --clips 40   # pool: Prism Reply drafts (local Ollama), comments, blind clip pairs
+./judge [--lan]                                         # all-in-one: rebuilds stale UI, starts Ollama, auto-refills low queues, opens browser
+python3 scripts/judge_pool.py --replies 20 --worth --clips 40   # manual pool refill: Prism Reply drafts (local Ollama), comments, blind clip pairs
 python3 scripts/judge_pool.py --clip-scout data/staging/scout_<date>.jsonl   # optional: unposted scout candidates
 python3 scripts/judge_pool.py --refresh-outcomes        # grade scout pairs once both clips matured (>=168h)
-python3 scripts/judge_app.py [--lan]                    # 127.0.0.1:8765; --lan prints a phone URL with a per-run key
+python3 scripts/judge_app.py [--lan] [--no-refill]      # what ./judge runs; --lan prints a phone URL with a stable key (data/judge_lan_key)
 python3 scripts/judge_weights.py --update               # new weight version when matured evidence changed (also on app start / stats)
 python3 scripts/judge_feedback.py                       # the feedback block the next reply batch will receive
 python3 scripts/judge_db.py --export reply_ab           # data/judge_export_reply_ab.jsonl with weight + group fold

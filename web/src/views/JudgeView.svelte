@@ -17,6 +17,7 @@
   let prefetched = null;
   let loading = $state(true);
   let empty = $state(false);
+  let refilling = $state(false);
   let flash = $state(""); // 'left' | 'right' | 'tie' | 'yes' | 'no' | 'maybe' | 'skip'
   let toast = $state("");
   let editing = $state(false);
@@ -39,6 +40,7 @@
   async function fetchNext() {
     try {
       const r = await api.next(taskId);
+      if (r.empty) refilling = !!r.refilling;
       return r.empty ? null : r;
     } catch (e) {
       toast = `Não consegui buscar o próximo: ${e.message}`;
@@ -257,11 +259,15 @@
     return () => clearTimeout(t);
   });
 
-  const emptyHelp = {
-    reply_ab: "python3 scripts/judge_pool.py --replies 20",
-    worth_reply: "python3 scripts/judge_pool.py --worth",
-    clip_ab: "python3 scripts/judge_pool.py --clips 40",
-  };
+  // While the server's pool keeper refills an empty queue, poll quietly and resume on its own.
+  $effect(() => {
+    if (!empty || !refilling) return;
+    const t = setInterval(async () => {
+      const next = await fetchNext();
+      if (next) show(next);
+    }, 20000);
+    return () => clearInterval(t);
+  });
 </script>
 
 <div class="tasks" role="tablist" aria-label="Tipo de julgamento">
@@ -276,9 +282,13 @@
   {:else if empty}
     <div class="empty">
       <h2>Acabaram os itens desta fila</h2>
-      <p>Gere mais com o Prism Reply local (custo zero) e recarregue:</p>
-      <pre>{emptyHelp[taskId] || "python3 scripts/judge_pool.py --help"}</pre>
-      <button class="ghost" onclick={loadTask}>Recarregar fila</button>
+      {#if refilling}
+        <p>Já estou gerando mais no seu computador (custo zero). Pode levar alguns minutos; esta tela volta sozinha.</p>
+      {:else}
+        <p>O reabastecimento automático está desligado. Reinicie com <code>./judge</code> ou rode:</p>
+        <pre>python3 scripts/judge_pool.py --replies 20 --worth --clips 40</pre>
+      {/if}
+      <button class="ghost" onclick={loadTask}>Tentar agora</button>
     </div>
   {:else if item && R}
     <h1 class="prompt">{tcfg.prompt}</h1>

@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# Prism Judge in one command: builds the UI if needed, starts local Ollama, refills the queue, opens the browser.
+#   ./judge          this computer only
+#   ./judge --lan    also the phone on the same Wi-Fi (link + QR printed / shown in Números)
+cd "$(dirname "$0")" && exec python3 -u scripts/judge_app.py "$@"

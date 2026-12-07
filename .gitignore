@@ -56,3 +56,6 @@ REPORTS/prediction_calibration_summary.json
 .vscode/
 .idea/
 *.swp
+
+# Prism Judge LAN access key (per machine)
+data/judge_lan_key
