@@ -59,3 +59,6 @@ REPORTS/prediction_calibration_summary.json
 
 # Prism Judge LAN access key (per machine)
 data/judge_lan_key
+
+# Rust Lume Harness build artifacts
+harness/target/

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""v2.0 Production Scorer — Fused Stylometry-11 + Frozen Qwen3-4B-Instruct-2507 PCA-24 Probe.
+"""Lume Farol 2.1 Champion Scorer (backward-compatible with Lume Farol 2.0 / Prism Oracle 2.0).
 
-Scores candidate clips (single CLI clip, transcript file, or Markdown proposals) in ~0.25s/clip
-on a 6 GB GPU using `models/v2_0_probe.json` (60.27% 5-Fold GroupKFold CV, 76.14% blind
-source-disjoint temporal hold-out), with optional `--log-prediction` logging to
-`scripts/prediction_tracker.py` for 1-day (24h) and 1-week (168h) calibration tracking.
+Scores candidate clips in ~0.25s/clip on a 6 GB GPU using `models/lume_farol_2_1.json`
+(Hybrid Frozen Qwen3-4B PCA-16 + Stylometry-11 + >=10x Transfer + Core-8 Bateia;
+63.64% 5-Fold GroupKFold CV, 80.17% blind temporal, 86.00% blind >=60s, 30.1x lift),
+with optional `--log-prediction` logging to `scripts/prediction_tracker.py`.
 """
 
 from __future__ import annotations
@@ -23,7 +23,8 @@ from prediction_tracker import log_prediction
 from storage_guard import PROJECT_ROOT
 from stylometry import duration_bucket, extract_stylometry
 
-PROBE_PATH = PROJECT_ROOT / "models" / "v2_0_probe.json"
+DEFAULT_2_1 = PROJECT_ROOT / "models" / "lume_farol_2_1.json"
+PROBE_PATH = DEFAULT_2_1 if DEFAULT_2_1.exists() else (PROJECT_ROOT / "models" / "v2_0_probe.json")
 
 
 def _embed_prompt(rec: dict[str, Any]) -> str:
@@ -90,8 +91,36 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
     stds = np.array(artifact["feat_stds"], dtype=np.float64)
     z = (x - means) / np.where(stds < 1e-8, 1.0, stds)
     w = np.array(artifact["weights"], dtype=np.float64)
-    raw_score = float(z @ w)
+    probe_raw = float(z @ w)
 
+    # Support Lume Farol 2.1 Hybrid (60% semantic probe + 40% Core-8 Bateia branch)
+    bateia = artifact.get("bateia_branch")
+    if bateia:
+        st = rec.get("stylometry") or {}
+        b_vals = []
+        for i, fn in enumerate(bateia["feature_names"]):
+            if fn == "duration_sec":
+                v = rec.get("duration_sec")
+            else:
+                v = st.get(fn)
+            b_vals.append(bateia["medians"][i] if v is None else float(v))
+        bx = np.array(b_vals, dtype=np.float64)
+        bm = np.array(bateia["means"], dtype=np.float64)
+        bs = np.array(bateia["stds"], dtype=np.float64)
+        bz = (bx - bm) / np.where(bs < 1e-8, 1.0, bs)
+        bw = np.array(bateia["weights"], dtype=np.float64)
+        bateia_raw = float(bz @ bw)
+
+        pn = artifact["probe_norm"]
+        bn = artifact["bateia_norm"]
+        blend = artifact.get("blend_weights") or {"probe": 0.60, "bateia": 0.40}
+        zp = (probe_raw - float(pn["mean"])) / max(float(pn["std"]), 1e-6)
+        zb = (bateia_raw - float(bn["mean"])) / max(float(bn["std"]), 1e-6)
+        raw_score = float(blend["probe"]) * zp + float(blend["bateia"]) * zb
+    else:
+        raw_score = probe_raw
+
+    model_ver = str(artifact.get("model_version") or "lume-farol-2.0")
     cal = artifact["calibration"]
     oof_sorted = cal["oof_sorted_scores"]
     pct = 100.0 * bisect.bisect_right(oof_sorted, raw_score) / max(len(oof_sorted), 1)
@@ -101,7 +130,7 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
         "title": (rec.get("text") or {}).get("title", ""),
         "duration_sec": float(rec.get("duration_sec") or 0.0),
         "duration_bucket": rec.get("duration_bucket") or duration_bucket(float(rec.get("duration_sec") or 0.0)),
-        "model_version": "prism-oracle-2.0",
+        "model_version": model_ver,
         "viral_score_0_100": round(pct, 1),
         "tier": tier,
         "raw_score": round(raw_score, 5),
@@ -150,7 +179,7 @@ def main() -> int:
     if args.log_prediction:
         log_prediction(
             clip_id=args.clip_id,
-            model_version="prism-oracle-2.0",
+            model_version=out["model_version"],
             predicted_score_0_100=out["viral_score_0_100"],
             predicted_tier=out["tier"],
             predicted_comment_spark=out.get("comment_spark_proxy"),

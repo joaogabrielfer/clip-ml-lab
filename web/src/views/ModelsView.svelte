@@ -25,12 +25,15 @@
   function statusMeta(st) {
     const map = {
       champion: { label: "Champion", tone: "ok" },
+      previous_champion: { label: "Campeão Anterior", tone: "tie" },
       active_fast_filter: { label: "Filtro Rápido", tone: "a" },
       active_tie_breaker: { label: "Desempate", tone: "a" },
       active_studio: { label: "Estúdio Ativo", tone: "a" },
       active_post_edit_critic: { label: "Crítico Pós-Edição", tone: "a" },
+      active_discovery_engine: { label: "Descoberta Ativa", tone: "ok" },
+      active_benchmark_harness: { label: "Benchmark", tone: "ok" },
       draft_mode_human_review: { label: "Modo Rascunho", tone: "warn" },
-      active_human_in_the_loop_tool: { label: "Ferramenta Ativa", tone: "ok" },
+      active_human_in_the_loop_tool: { label: "Hub Ativo", tone: "ok" },
       legacy_baseline: { label: "Baseline Legado", tone: "tie" },
       rejected_overfit: { label: "Rejeitado (Overfit)", tone: "b" },
     };
@@ -77,14 +80,14 @@
   const gatesPassed = $derived(gateEntries.filter(([, ok]) => ok).length);
 
   const rankingOrder = [
-    "prism-oracle-2.1-candidate",
-    "prism-oracle-2.0",
-    "prism-oracle-2.0-pca16-ge60",
-    "prism-sieve-1.2",
-    "prism-sieve-1.0",
+    "lume-farol-2.1",
+    "lume-farol-2.0",
+    "lume-farol-2.0-pca16",
+    "lume-bateia-1.2",
+    "lume-bateia-1.0",
     "baseline-duration-only",
-    "prism-duel-1.0",
-    "prism-duel-1.0-qlora",
+    "lume-quilate-1.0",
+    "lume-quilate-1.0-qlora",
   ];
 
   const rankingRows = $derived.by(() => {
@@ -109,13 +112,13 @@
   });
 
   const eco = $derived(lb?.tracks?.ecosystem_health || {});
-  const rep = $derived(eco["prism-reply-1.0"] || {});
+  const rep = $derived(eco["lume-faisca-1.0"] || eco["prism-reply-1.0"] || {});
   const rts = $derived(rep.target_scorer || {});
   const rrk = $derived(rep.reply_ranker || {});
   const rexp = $derived(rep.experiment || {});
-  const cut = $derived(eco["prism-cutter-1.0"] || {});
-  const qui = $derived(eco["prism-quill-1.0"] || {});
-  const jdg = $derived(eco["prism-judge-1.0"] || {});
+  const cut = $derived(eco["lume-talhe-1.0"] || eco["prism-cutter-1.0"] || {});
+  const qui = $derived(eco["lume-lapida-1.0"] || eco["prism-quill-1.0"] || {});
+  const jdg = $derived(eco["lume-crivo-1.0"] || eco["prism-judge-1.0"] || {});
   const tel = $derived(eco.telemetry_store || {});
   const ds = $derived(lb?.dataset_summary || {});
 
@@ -140,21 +143,21 @@
 {:else}
   <section class="hero">
     <div>
-      <p class="eyebrow">Prism Lab · {lb?.benchmark_version || "PrismBench"}</p>
-      <h1>Modelos, Benchmarks &amp; Telemetria</h1>
+      <p class="eyebrow">Lume Lab · {lb?.benchmark_version || "Lume Prova 1.0"}</p>
+      <h1>Família Lume · Benchmarks &amp; Telemetria</h1>
       <p class="sub">
         {#if lb}
           Atualizado em {fmtDate(lb.generated_at_utc)} · Campeão ativo: <code>{lb.active_champion}</code> ·
           {ds.own_with_qwen3_emb_n ?? "–"}/{ds.own_mature_n ?? "–"} cortes próprios com embeddings ·
           {ds.ext_transcribed_n ?? "–"} cortes externos transcritos.
         {:else}
-          Nenhum resultado do PrismBench encontrado ainda. Clique em Rodar PrismBench.
+          Nenhum resultado do Lume Prova encontrado ainda. Clique em Rodar Lume Prova.
         {/if}
       </p>
     </div>
     <div class="hero-actions">
       <button class="btn primary" onclick={triggerBench} disabled={running}>
-        {running ? "Rodando PrismBench…" : "Rodar PrismBench"}
+        {running ? "Rodando Lume Prova…" : "Rodar Lume Prova"}
       </button>
       {#if data.bench?.error}
         <p class="bench-err">{data.bench.error}</p>
@@ -182,22 +185,22 @@
         <span class="k-sub">{bestLive1d ? `${bestLive1d.id} · ${bestLive1d.n} posts (${bestLive1d.pairs} pares)` : "aguardando posts 24h"}</span>
       </div>
       <div class="kpi">
-        <span class="k-label">Cutter 1.1 &amp; Judge</span>
+        <span class="k-label">Talhe 1.1 &amp; Crivo</span>
         <strong class="k-val">{cut.clips_audited ?? 0}/30 · {jdg.total_active_judgments ?? 0}</strong>
-        <span class="k-sub">{cut.progress_to_cutter_1_1_pct ?? 0}% pro Cutter 1.1 · {jdg.weight_versions ?? 0} versões de peso</span>
+        <span class="k-sub">{cut.progress_to_talhe_1_1_pct ?? cut.progress_to_cutter_1_1_pct ?? 0}% pro Talhe 1.1 · {jdg.weight_versions ?? 0} versões de peso</span>
       </div>
     </section>
   {/if}
 
-  <div class="tabs" role="tablist" aria-label="Visões do Prism Lab">
+  <div class="tabs" role="tablist" aria-label="Visões do Lume Lab">
     <button role="tab" aria-selected={activeTab === "ranking"} class:active={activeTab === "ranking"} onclick={() => go("modelos", "ranking")}>
-      PrismBench Ranking
+      Lume Prova Ranking
     </button>
     <button role="tab" aria-selected={activeTab === "suite"} class:active={activeTab === "suite"} onclick={() => go("modelos", "suite")}>
-      Outros Modelos (Reply · Cutter · Quill · Judge)
+      Suite Completa (Faísca · Talhe · Lapida · Crivo)
     </button>
     <button role="tab" aria-selected={activeTab === "familia"} class:active={activeTab === "familia"} onclick={() => go("modelos", "familia")}>
-      Família Prism &amp; Roadmap ({(reg?.models?.length || 0) + (reg?.tools?.length || 0)})
+      Família Lume &amp; Roadmap ({(reg?.models?.length || 0) + (reg?.tools?.length || 0)})
     </button>
   </div>
 
@@ -337,7 +340,7 @@
     <div class="suite-grid">
       <section class="panel">
         <div class="panel-head">
-          <h2>Prism Reply 1.0 — Target Scorer</h2>
+          <h2>Lume Faísca 1.0 — Alvo (Target Scorer)</h2>
           <span class="pill" class:ok={rts.promoted}>{rts.promoted ? "PROMOVIDO" : "FALLBACK"}</span>
         </div>
         <p class="note">Escolhe quais comentários merecem resposta (label 72h, sem contaminação de resposta do canal).</p>
@@ -367,7 +370,7 @@
 
       <section class="panel">
         <div class="panel-head">
-          <h2>Prism Reply 1.0 — Quality Ranker &amp; Experimento Causal</h2>
+          <h2>Lume Faísca 1.0 — Ranker &amp; Experimento Causal</h2>
           <span class="pill" class:ok={rrk.promoted} class:warn={!rrk.promoted}>{rrk.promoted ? "PROMOVIDO" : "GATE ATIVO"}</span>
         </div>
         <p class="note">Ranqueia candidatos Best-of-N (`gemma2:9b`) usando engajamento real + julgamentos do dono.</p>
@@ -385,18 +388,18 @@
 
       <section class="panel">
         <div class="panel-head">
-          <h2>Prism Cutter 1.0 — Crítico Pós-Edição</h2>
-          <span class="pill a">{cut.clips_audited ?? 0}/30 pro Cutter 1.1</span>
+          <h2>Lume Talhe 1.0 — Crítico Pós-Edição</h2>
+          <span class="pill a">{cut.clips_audited ?? 0}/30 pro Talhe 1.1</span>
         </div>
         <div class="progress-wrap">
-          <div class="track"><div class="fill ok-fill" style="width:{cut.progress_to_cutter_1_1_pct ?? 0}%"></div></div>
-          <span class="muted">{cut.progress_to_cutter_1_1_pct ?? 0}% para aprendizado automático de <code>edit_policy.json</code></span>
+          <div class="track"><div class="fill ok-fill" style="width:{cut.progress_to_talhe_1_1_pct ?? cut.progress_to_cutter_1_1_pct ?? 0}%"></div></div>
+          <span class="muted">{cut.progress_to_talhe_1_1_pct ?? cut.progress_to_cutter_1_1_pct ?? 0}% para aprendizado automático de <code>edit_policy.json</code></span>
         </div>
         <div class="stat-grid">
-          <div><span>Score Mediano</span><strong>{cut.median_edit_score ?? "–"}</strong><small>0–100</small></div>
-          <div><span>Silêncio Inicial</span><strong>{cut.median_first_speech_delay_sec ?? "–"} s</strong><small>mediana</small></div>
-          <div><span>Cortes / min</span><strong>{cut.median_visual_changes_per_min ?? "–"}</strong><small>estático: {cut.median_longest_static_shot_sec ?? "–"}s</small></div>
-          <div><span>ρ(Score, Views)</span><strong>{num(cut.spearman_score_vs_views, 3)}</strong><small>n={cut.mature_matched ?? 0} maduros</small></div>
+          <div><span>Score Mediano</span><strong>{cut.median_edit_score ?? "–"}</strong><small>0–100 · silêncio {cut.median_first_speech_delay_sec ?? "–"}s</small></div>
+          <div><span>Cortes / min → Views</span><strong>ρ = {num(cut.spearman_vpm_vs_views, 3)}</strong><small>mediana {cut.median_visual_changes_per_min ?? "–"} cortes/min</small></div>
+          <div><span>Score → Comentários</span><strong>ρ = {num(cut.spearman_score_vs_comments, 3)}</strong><small>n={cut.mature_matched ?? 0} maduros</small></div>
+          <div><span>Score → Views</span><strong>ρ = {num(cut.spearman_score_vs_views, 3)}</strong><small>estático {cut.median_longest_static_shot_sec ?? "–"}s</small></div>
         </div>
         <p class="note">
           Status: {#each Object.entries(cut.by_status || {}) as [st, v]}<code>{st}</code>: {v.n} (média {v.mean_score})&nbsp;{/each}
@@ -405,14 +408,14 @@
 
       <section class="panel">
         <div class="panel-head">
-          <h2>Prism Quill 1.0 &amp; Prism Judge 1.0</h2>
+          <h2>Lume Lapida 1.0 &amp; Lume Crivo 1.0</h2>
           <span class="pill ok">Ativos</span>
         </div>
         <div class="stat-grid">
-          <div><span>Quill Gate Factual</span><strong>{pct(qui.factual_gate_pass_rate, 1)}</strong><small>{qui.total_variants_passed_factual_gate ?? "–"}/{qui.total_variants_generated ?? "–"} títulos</small></div>
-          <div><span>Quill Latência</span><strong>{qui.median_latency_sec ?? "–"} s</strong><small>inflação artificial: {qui.mean_score_lift_vs_baseline ?? 0}</small></div>
-          <div><span>Judge Julgamentos</span><strong>{jdg.total_active_judgments ?? 0}</strong><small>versão peso: {jdg.weight_version ?? "–"}</small></div>
-          <div><span>Sequência Judge</span><strong>{jdg.streak_days ?? 0} d</strong><small>hoje: {jdg.today ?? 0}/{jdg.daily_target ?? 50}</small></div>
+          <div><span>Lapida Gate Factual</span><strong>{pct(qui.factual_gate_pass_rate, 1)}</strong><small>{qui.total_variants_passed_factual_gate ?? "–"}/{qui.total_variants_generated ?? "–"} títulos</small></div>
+          <div><span>Lapida Latência</span><strong>{qui.median_latency_sec ?? "–"} s</strong><small>inflação artificial: {qui.mean_score_lift_vs_baseline ?? 0}</small></div>
+          <div><span>Crivo Julgamentos</span><strong>{jdg.total_active_judgments ?? 0}</strong><small>versão peso: {jdg.weight_version ?? "–"}</small></div>
+          <div><span>Sequência Crivo</span><strong>{jdg.streak_days ?? 0} d</strong><small>hoje: {jdg.today ?? 0}/{jdg.daily_target ?? 50}</small></div>
         </div>
         {#if jdg.tasks?.length}
           <table class="compact">

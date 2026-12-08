@@ -28,3 +28,6 @@ jobs:
 
       - name: Run full pytest suite
         run: python3 -m pytest -q
+
+      - name: Build & test Rust Lume harness
+        run: cargo test --manifest-path harness/Cargo.toml

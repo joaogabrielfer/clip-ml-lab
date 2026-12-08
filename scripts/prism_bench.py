@@ -59,15 +59,23 @@ MANIFEST_PATH = DATA_DIR / "prismbench_manifest.json"
 LEADERBOARD_JSON = MODELS_DIR / "prismbench_leaderboard.json"
 LEADERBOARD_MD = REPORTS_DIR / "prismbench-leaderboard.md"
 
-BENCHMARK_VERSION = "PrismBench 1.0"
+BENCHMARK_VERSION = "Lume Prova 1.0"
 
 MODEL_VERSION_ALIASES = {
-    "v2.0_fused_qwen3_4b_probe": "prism-oracle-2.0",
-    "ranker_v2.2": "prism-sieve-1.2",
-    "ranker_v2": "prism-sieve-1.2",
-    "ranker_v1": "prism-sieve-1.0",
-    "phase3_zeroshot_logit_qwen25_3b": "prism-duel-1.0",
-    "phase3_qlora_v1": "prism-duel-1.0-qlora",
+    "v2.0_fused_qwen3_4b_probe": "lume-farol-2.0",
+    "prism-oracle-2.0": "lume-farol-2.0",
+    "prism-oracle-2.1": "lume-farol-2.1",
+    "prism-oracle-2.1-candidate": "lume-farol-2.1",
+    "ranker_v2.2": "lume-bateia-1.2",
+    "ranker_v2": "lume-bateia-1.2",
+    "prism-sieve-1.2": "lume-bateia-1.2",
+    "ranker_v1": "lume-bateia-1.0",
+    "prism-sieve-1.0": "lume-bateia-1.0",
+    "phase3_zeroshot_logit_qwen25_3b": "lume-quilate-1.0",
+    "judge_v3_zeroshot": "lume-quilate-1.0",
+    "prism-duel-1.0": "lume-quilate-1.0",
+    "phase3_qlora_v1": "lume-quilate-1.0-qlora",
+    "prism-duel-1.0-qlora": "lume-quilate-1.0-qlora",
 }
 
 
@@ -515,8 +523,8 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
     reg = json.loads((MODELS_DIR / "registry.json").read_text(encoding="utf-8")) if (MODELS_DIR / "registry.json").exists() else {}
     out: dict[str, Any] = {}
 
-    # 1. Prism Reply 1.0 (Target Scorer + Reply Quality Ranker + Live Causal Experiment)
-    reply_entry = next((m for m in reg.get("models", []) if m.get("id") == "prism-reply-1.0"), {})
+    # 1. Lume Faisca 1.0 (Target Scorer + Reply Quality Ranker + Live Causal Experiment)
+    reply_entry = next((m for m in reg.get("models", []) if m.get("id") in ("lume-faisca-1.0", "prism-reply-1.0")), {})
     ts_path = MODELS_DIR / "reply_target_scorer.json"
     rr_path = MODELS_DIR / "reply_ranker.json"
     ts_art = json.loads(ts_path.read_text(encoding="utf-8")) if ts_path.exists() else {}
@@ -575,18 +583,18 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
         finally:
             cc.close()
 
-    out["prism-reply-1.0"] = {
+    out["lume-faisca-1.0"] = {
         "target_scorer": ts_summary,
         "reply_ranker": rr_summary,
         "experiment": comments_stats,
     }
 
-    # 2. Prism Quill 1.0 (Grounding Gate & Latency Benchmark)
-    quill_entry = next((m for m in reg.get("models", []) if m.get("id") == "prism-quill-1.0"), {})
+    # 2. Lume Lapida 1.0 (Grounding Gate & Latency Benchmark)
+    quill_entry = next((m for m in reg.get("models", []) if m.get("id") in ("lume-lapida-1.0", "prism-quill-1.0")), {})
     p2_path = MODELS_DIR / "phase2_benchmark.json"
     if p2_path.exists():
         p2 = json.loads(p2_path.read_text(encoding="utf-8"))
-        out["prism-quill-1.0"] = {
+        out["lume-lapida-1.0"] = {
             "llm_model": p2.get("llm_model"),
             "n_clips_tested": p2.get("n_clips_tested"),
             "total_variants_generated": p2.get("total_variants_generated"),
@@ -597,7 +605,7 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
             "en_export_tested": len(p2.get("en_export_checks") or []),
         }
     else:
-        out["prism-quill-1.0"] = quill_entry.get("metrics") or {}
+        out["lume-lapida-1.0"] = quill_entry.get("metrics") or {}
 
     # 3. Prism Cutter 1.0 (Post-Edit QA Audit + Live Correlation with Views)
     db_path = DATA_DIR / "clip_telemetry.db"
@@ -645,10 +653,11 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
                     mat_views.append(views_by_id[str(cid)])
                     mat_comms.append(comments_by_id[str(cid)])
 
-            out["prism-cutter-1.0"] = {
+            out["lume-talhe-1.0"] = {
                 "clips_audited": edit_total,
                 "mature_matched": len(mat_views),
                 "target_clips_for_1_1": 30,
+                "progress_to_talhe_1_1_pct": round(min(100.0, 100.0 * edit_total / 30.0), 1),
                 "progress_to_cutter_1_1_pct": round(min(100.0, 100.0 * edit_total / 30.0), 1),
                 "median_edit_score": round(float(np.median(scores_all)), 1) if scores_all else None,
                 "median_first_speech_delay_sec": round(float(np.median(delays_all)), 2) if delays_all else None,
@@ -665,9 +674,9 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
                 },
             }
         except sqlite3.Error:
-            out["prism-cutter-1.0"] = {"clips_audited": 0}
+            out["lume-talhe-1.0"] = {"clips_audited": 0}
 
-        # 4. Prism Judge 1.0 (Live Trust Weights, Consistency & Bias)
+        # 4. Lume Crivo 1.0 (Live Trust Weights, Consistency & Bias)
         try:
             import judge_db as jdb
             from judge_weights import CONFIG_PATH as JUDGE_CFG_PATH, load_config as load_judge_cfg
@@ -676,7 +685,7 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
             jcfg = load_judge_cfg(JUDGE_CFG_PATH)
             jst = jdb.stats(conn, jcfg)
             wv_count = conn.execute("SELECT COUNT(*) FROM judge_weight_versions").fetchone()[0]
-            out["prism-judge-1.0"] = {
+            out["lume-crivo-1.0"] = {
                 "total_active_judgments": int(jst.get("total", 0)),
                 "today": int(jst.get("today", 0)),
                 "daily_target": int(jst.get("daily_target", 50)),
@@ -710,13 +719,13 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
                     "SELECT task_type, COUNT(*) FROM human_judgments WHERE COALESCE(undone, 0) = 0 GROUP BY task_type"
                 ).fetchall()
                 wv_count = conn.execute("SELECT COUNT(*) FROM judge_weight_versions").fetchone()[0]
-                out["prism-judge-1.0"] = {
+                out["lume-crivo-1.0"] = {
                     "total_active_judgments": sum(r[1] for r in j_rows),
                     "by_task": {str(r[0]): int(r[1]) for r in j_rows},
                     "weight_versions": int(wv_count),
                 }
             except sqlite3.Error:
-                out["prism-judge-1.0"] = {"total_active_judgments": 0}
+                out["lume-crivo-1.0"] = {"total_active_judgments": 0}
 
         # 5. Live Telemetry Store Summary
         try:
@@ -816,14 +825,14 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
     cv_map = lb["tracks"]["own_5fold_cv"]["models"]
     bt_map = lb["tracks"]["own_blind_temporal"]["models"]
     order = [
-        "prism-oracle-2.1-candidate",
-        "prism-oracle-2.0",
-        "prism-oracle-2.0-pca16-ge60",
-        "prism-sieve-1.2",
-        "prism-sieve-1.0",
+        "lume-farol-2.1",
+        "lume-farol-2.0",
+        "lume-farol-2.0-pca16",
+        "lume-bateia-1.2",
+        "lume-bateia-1.0",
         "baseline-duration-only",
-        "prism-duel-1.0",
-        "prism-duel-1.0-qlora",
+        "lume-quilate-1.0",
+        "lume-quilate-1.0-qlora",
     ]
     for mid in order:
         cv = cv_map.get(mid)
@@ -893,25 +902,25 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
     eco = lb["tracks"]["ecosystem_health"]
     ops = lb["tracks"]["ops_and_safety"]
     gates = lb["promotion_gates"]["gates"]
-    rep = eco.get("prism-reply-1.0") or {}
+    rep = eco.get("lume-faisca-1.0") or {}
     rts = rep.get("target_scorer") or {}
     rrk = rep.get("reply_ranker") or {}
     rexp = rep.get("experiment") or {}
-    cut = eco.get("prism-cutter-1.0") or {}
-    qui = eco.get("prism-quill-1.0") or {}
-    jdg = eco.get("prism-judge-1.0") or {}
+    cut = eco.get("lume-talhe-1.0") or {}
+    qui = eco.get("lume-lapida-1.0") or {}
+    jdg = eco.get("lume-crivo-1.0") or {}
 
     lines.extend([
         "",
-        "## Track 5 — Full Companion Model Suite (`Reply`, `Cutter`, `Quill`, `Judge`)",
+        "## Track 5 — Full Companion Model Suite (`Faísca`, `Talhe`, `Lapida`, `Crivo`)",
         "",
         "| Model / Component | Primary Metric | Baseline / Reference | Sample / Readiness | Status |",
         "| :--- | :--- | :--- | :--- | :---: |",
-        f"| `prism-reply-target-1.0` | AUC `≥1` = `{rts.get('group_5fold_auc_ge1', '—')}` · PR-AUC `≥3` = `{rts.get('group_5fold_pr_auc_ge3', '—')}` · Low-likes AUC = `{rts.get('low_likes_auc_ge1', '—')}` | Heuristic AUC `{rts.get('baseline_heuristic_auc_ge1', '—')}` / PR-AUC `≥3` `{rts.get('baseline_heuristic_pr_auc_ge3', '—')}` | `{rts.get('n_eligible', '—')}` comments / `{rts.get('n_clips', '—')}` clips | `{'PROMOTED' if rts.get('promoted') else 'FALLBACK'}` |",
-        f"| `prism-reply-ranker-1.0` | OOF All = `{rrk.get('oof_acc_all', '—')}` · Engagement = `{rrk.get('oof_acc_engagement', '—')}` · **Owner = `{rrk.get('oof_acc_owner', '—')}`** | Heuristic All `{rrk.get('baseline_heuristic_all', '—')}` / Owner `{rrk.get('baseline_heuristic_owner', '—')}` | `{rrk.get('n_pairs_total', '—')}` pairs (`{rrk.get('n_pairs_owner', 0)}` owner) | `{'PROMOTED' if rrk.get('promoted') else 'GATED'}` |",
-        f"| `prism-cutter-1.0` | Median score = `{cut.get('median_edit_score', '—')}` · Dead air = `{cut.get('median_first_speech_delay_sec', '—')}s` · Cuts/min = `{cut.get('median_visual_changes_per_min', '—')}` | `ρ(score, views)` = `{cut.get('spearman_score_vs_views', '—')}` (`n={cut.get('mature_matched', 0)}`) | `{cut.get('clips_audited', 0)}/30` (`{cut.get('progress_to_cutter_1_1_pct', 0)}%` to `1.1`) | `ACTIVE` |",
-        f"| `prism-quill-1.0` | Factual-overlap gate = `{(qui.get('factual_gate_pass_rate') or 0)*100:.1f}%` · Median latency = `{qui.get('median_latency_sec', '—')}s` | Title score inflation = `{qui.get('mean_score_lift_vs_baseline', 0.0)}` | `{qui.get('total_variants_generated', '—')}` variants / `{qui.get('n_clips_tested', '—')}` clips | `ACTIVE` |",
-        f"| `prism-judge-1.0` | Active judgments = `{jdg.get('total_active_judgments', 0)}` · Weight ver = `{jdg.get('weight_version', '—')}` (`{jdg.get('weight_versions', 0)}` versions) | Tasks: `{jdg.get('by_task', {})}` | Reply exp arms: `{rexp.get('experiment_arms', {})}` | `ACTIVE` |",
+        f"| `lume-faisca-alvo-1.0` | AUC `≥1` = `{rts.get('group_5fold_auc_ge1', '—')}` · PR-AUC `≥3` = `{rts.get('group_5fold_pr_auc_ge3', '—')}` · Low-likes AUC = `{rts.get('low_likes_auc_ge1', '—')}` | Heuristic AUC `{rts.get('baseline_heuristic_auc_ge1', '—')}` / PR-AUC `≥3` `{rts.get('baseline_heuristic_pr_auc_ge3', '—')}` | `{rts.get('n_eligible', '—')}` comments / `{rts.get('n_clips', '—')}` clips | `{'PROMOTED' if rts.get('promoted') else 'FALLBACK'}` |",
+        f"| `lume-faisca-ranker-1.0` | OOF All = `{rrk.get('oof_acc_all', '—')}` · Engagement = `{rrk.get('oof_acc_engagement', '—')}` · **Owner = `{rrk.get('oof_acc_owner', '—')}`** | Heuristic All `{rrk.get('baseline_heuristic_all', '—')}` / Owner `{rrk.get('baseline_heuristic_owner', '—')}` | `{rrk.get('n_pairs_total', '—')}` pairs (`{rrk.get('n_pairs_owner', 0)}` owner) | `{'PROMOTED' if rrk.get('promoted') else 'GATED'}` |",
+        f"| `lume-talhe-1.0` | Median score = `{cut.get('median_edit_score', '—')}` · Dead air = `{cut.get('median_first_speech_delay_sec', '—')}s` · Cuts/min = `{cut.get('median_visual_changes_per_min', '—')}` | `ρ(cuts/min, views)` = `{cut.get('spearman_vpm_vs_views', '—')}` · `ρ(score, comments)` = `{cut.get('spearman_score_vs_comments', '—')}` (`n={cut.get('mature_matched', 0)}`) | `{cut.get('clips_audited', 0)}/30` (`{cut.get('progress_to_talhe_1_1_pct', 0)}%` to `1.1`) | `ACTIVE` |",
+        f"| `lume-lapida-1.0` | Factual-overlap gate = `{(qui.get('factual_gate_pass_rate') or 0)*100:.1f}%` · Median latency = `{qui.get('median_latency_sec', '—')}s` | Title score inflation = `{qui.get('mean_score_lift_vs_baseline', 0.0)}` | `{qui.get('total_variants_generated', '—')}` variants / `{qui.get('n_clips_tested', '—')}` clips | `ACTIVE` |",
+        f"| `lume-crivo-1.0` | Active judgments = `{jdg.get('total_active_judgments', 0)}` · Weight ver = `{jdg.get('weight_version', '—')}` (`{jdg.get('weight_versions', 0)}` versions) | Tasks: `{jdg.get('by_task', {})}` | Faísca exp arms: `{rexp.get('experiment_arms', {})}` | `ACTIVE` |",
         "",
         "## Track 6 — Ops, Safety & Promotion Gates",
         "",
@@ -1007,11 +1016,11 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
         X_tr = fe.transform(tr)
         w = _fit_and_score_pairs(X_tr, [(hi, lo, m) for hi, lo, m, _ in pairs], l2_reg=15.0)
         oof_s10[val_idx] = fe.transform(va) @ w
-    cv_models["prism-sieve-1.0"] = evaluate_model_scores(own_mature, oof_s10, seed=seed)
+    cv_models["lume-bateia-1.0"] = evaluate_model_scores(own_mature, oof_s10, seed=seed)
 
     fe_s10_t = FoldFeaturizer(CORE_STYLOMETRY_8, include_duration=True, use_tfidf=False).fit(own_train_temp)
     w_s10_t = _fit_and_score_pairs(fe_s10_t.transform(own_train_temp), [(hi, lo, m) for hi, lo, m, _ in build_view_pairs(own_train_temp)], l2_reg=15.0)
-    blind_models["prism-sieve-1.0"] = evaluate_model_scores(own_test, fe_s10_t.transform(own_test) @ w_s10_t, seed=seed)
+    blind_models["lume-bateia-1.0"] = evaluate_model_scores(own_test, fe_s10_t.transform(own_test) @ w_s10_t, seed=seed)
 
     # 3. Prism Sieve 1.2 (Stylometry-11 + PT-BR within-channel transfer)
     ext_pairs_pt_3x = _build_ext_pairs(ext_train_pt, min_ratio=3.2, max_per_ch=45, seed=seed)
@@ -1028,7 +1037,7 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
         comb_p = own_p + [(hi + off, lo + off, m * 0.20) for hi, lo, m in ext_pairs_pt_3x]
         w = _fit_and_score_pairs(np.vstack([X_tr, X_ext]), comb_p, l2_reg=15.0)
         oof_s12[val_idx] = fe.transform(va) @ w
-    cv_models["prism-sieve-1.2"] = evaluate_model_scores(own_mature, oof_s12, seed=seed)
+    cv_models["lume-bateia-1.2"] = evaluate_model_scores(own_mature, oof_s12, seed=seed)
 
     fe_s12_t = FoldFeaturizer(V2_COMMENT_SPARK_11, include_duration=True, use_tfidf=False).fit(own_train_temp)
     X_own_t = fe_s12_t.transform(own_train_temp)
@@ -1040,7 +1049,7 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
         + [(hi + off_t, lo + off_t, m * 0.20) for hi, lo, m in ext_pairs_pt_3x],
         l2_reg=15.0,
     )
-    blind_models["prism-sieve-1.2"] = evaluate_model_scores(own_test, fe_s12_t.transform(own_test) @ w_s12_t, seed=seed)
+    blind_models["lume-bateia-1.2"] = evaluate_model_scores(own_test, fe_s12_t.transform(own_test) @ w_s12_t, seed=seed)
 
     # Helper to evaluate external unseen creator pairs (>=3.2x and >=10x)
     def _eval_unseen_ext(score_by_id: dict[str, float]) -> dict[str, Any]:
@@ -1079,7 +1088,7 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
         }
 
     ext_val_s12_scores = fe_s12_t.transform(ext_val) @ w_s12_t
-    ext_models["prism-sieve-1.2"] = _eval_unseen_ext({str(r["clip_id"]): float(s) for r, s in zip(ext_val, ext_val_s12_scores)})
+    ext_models["lume-bateia-1.2"] = _eval_unseen_ext({str(r["clip_id"]): float(s) for r, s in zip(ext_val, ext_val_s12_scores)})
 
     # 4. Prism Oracle 2.0 (Fused Stylometry-11 + Frozen Qwen3-4B PCA-24) & Pure PCA-16 Specialist
     own_emb = [r for r in own_mature if str(r["clip_id"]) in emb_map]
@@ -1102,8 +1111,8 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
         ext_pairs_3x_emb = _build_ext_pairs(ext_train_emb, min_ratio=3.2, max_per_ch=35, seed=seed)
 
         for mid, pca_k, use_sty, use_ext, l2_reg, aux_w in (
-            ("prism-oracle-2.0", 24, True, True, 45.0, 0.30),
-            ("prism-oracle-2.0-pca16-ge60", 16, False, False, 40.0, 0.0),
+            ("lume-farol-2.0", 24, True, True, 45.0, 0.30),
+            ("lume-farol-2.0-pca16", 16, False, False, 40.0, 0.0),
         ):
             oof = np.zeros(len(own_emb), dtype=np.float64)
             for val_idx in folds_emb:
@@ -1179,7 +1188,7 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
             zp = (s_probe_va - float(np.mean(s_probe_tr))) / max(float(np.std(s_probe_tr)), 1e-6)
             zs = (s_sieve_va - float(np.mean(s_sieve_tr))) / max(float(np.std(s_sieve_tr)), 1e-6)
             oof_21[val_idx] = 0.60 * zp + 0.40 * zs
-        cv_models["prism-oracle-2.1-candidate"] = evaluate_model_scores(own_emb, oof_21, seed=seed)
+        cv_models["lume-farol-2.1"] = evaluate_model_scores(own_emb, oof_21, seed=seed)
 
         fe_p_t = InsideFoldProbeFeaturizer(pca_k=16, use_sty=True, use_emb=True).fit(own_emb_train + ext_train_emb, emb_map)
         X_own_pt = fe_p_t.transform(own_emb_train, emb_map)
@@ -1207,37 +1216,37 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
 
         zp_te = (sp_te - float(np.mean(sp_tr))) / max(float(np.std(sp_tr)), 1e-6)
         zs_te = (sc_te - float(np.mean(sc_tr))) / max(float(np.std(sc_tr)), 1e-6)
-        blind_models["prism-oracle-2.1-candidate"] = evaluate_model_scores(own_emb_test, 0.60 * zp_te + 0.40 * zs_te, seed=seed)
+        blind_models["lume-farol-2.1"] = evaluate_model_scores(own_emb_test, 0.60 * zp_te + 0.40 * zs_te, seed=seed)
 
         zp_ex = (sp_ex - float(np.mean(sp_tr))) / max(float(np.std(sp_tr)), 1e-6)
         zs_ex = (sc_ex - float(np.mean(sc_tr))) / max(float(np.std(sc_tr)), 1e-6)
-        ext_models["prism-oracle-2.1-candidate"] = _eval_unseen_ext({
+        ext_models["lume-farol-2.1"] = _eval_unseen_ext({
             str(r["clip_id"]): float(s) for r, s in zip(ext_val_emb, 0.60 * zp_ex + 0.40 * zs_ex)
         })
 
-    # 5. Historical reference entries from cached LLM evals (Prism Duel 1.0 & rejected QLoRA)
+    # 5. Historical reference entries from cached LLM evals (Lume Quilate 1.0 & rejected QLoRA)
     p3_eval_path = MODELS_DIR / "phase3_qlora_eval.json"
     if p3_eval_path.exists():
         p3 = json.loads(p3_eval_path.read_text(encoding="utf-8"))
         zs = p3.get("zeroshot_base_llm") or {}
         if zs.get("blind_own_test"):
-            blind_models["prism-duel-1.0"] = zs["blind_own_test"]
+            blind_models["lume-quilate-1.0"] = zs["blind_own_test"]
         if zs.get("val_external"):
-            ext_models["prism-duel-1.0"] = {"all_3x": zs["val_external"].get("overall") or {}, "high_contrast_10x": {}}
+            ext_models["lume-quilate-1.0"] = {"all_3x": zs["val_external"].get("overall") or {}, "high_contrast_10x": {}}
         hist = p3.get("training_history") or []
         if hist:
             ep2 = hist[-1]
             if ep2.get("blind_own_test"):
-                blind_models["prism-duel-1.0-qlora"] = ep2["blind_own_test"]
+                blind_models["lume-quilate-1.0-qlora"] = ep2["blind_own_test"]
             if ep2.get("val_external"):
-                ext_models["prism-duel-1.0-qlora"] = {"all_3x": ep2["val_external"].get("overall") or {}, "high_contrast_10x": {}}
+                ext_models["lume-quilate-1.0-qlora"] = {"all_3x": ep2["val_external"].get("overall") or {}, "high_contrast_10x": {}}
 
     # Track 4, 5, 6
     prospective = eval_prospective_live()
     ecosystem = eval_ecosystem_health(own_mature=own_mature)
     ops = eval_ops_and_safety()
 
-    active_champion = "prism-oracle-2.0" if "prism-oracle-2.0" in cv_models else "prism-sieve-1.2"
+    active_champion = "lume-farol-2.1" if "lume-farol-2.1" in cv_models else ("lume-farol-2.0" if "lume-farol-2.0" in cv_models else "lume-bateia-1.2")
     gates = evaluate_promotion_gates(
         cv_models[active_champion],
         cv_models["baseline-duration-only"],

@@ -1,26 +1,28 @@
-# Clip ML Lab — The `Prism` Model Family for Short-Form Video Intelligence
+# Clip ML Lab — The `Lume` Model Family & Rust Harness for Short-Form Video Intelligence
 
-A local-first, leak-free machine learning ecosystem for **pre-screening, ranking, hook drafting, post-edit auditing, and longitudinal tracking** of short-form video clips (political commentary, debates, economics, history/science explainers, and podcast cuts) across TikTok and YouTube Shorts.
+A local-first, leak-free machine learning ecosystem and **Rust-orchestrated CLI harness (`./lume`)** for **video discovery, pre-screening, ranking, hook drafting, post-edit auditing, comment engagement, and longitudinal tracking** of short-form video clips across TikTok and YouTube Shorts.
 
-Built around a **1,811-clip multi-platform corpus** (`108` public channels, `60.0%` monetizable `>=60s`, **`1,734` clips = `95.7%` transcribed** via zero-retention ephemeral GPU Whisper), a local SQLite daily telemetry engine, and strict Champion-vs-Challenger blind hold-out governance — with **zero raw media retained on disk**.
+Built around a **1,987-clip multi-platform corpus** (`108+` public channels, `93.6%` transcribed via zero-retention ephemeral GPU Whisper, `100%` of mature clips embedded), a local SQLite telemetry engine, and strict Champion-vs-Challenger governance (**Lume Prova 1.0**) — with **zero raw media retained on disk**.
 
 ---
 
-## The `Prism` Model Family ([`models/registry.json`](models/registry.json))
+## The `Lume` Model Family ([`models/registry.json`](models/registry.json))
 
-All models follow **`Prism <Archetype> <MAJOR>.<MINOR>`** (`prism-<archetype>-<MAJOR>.<MINOR>`), where each archetype reflects its role in the video production pipeline:
+All models follow **`Lume <Archetype> <MAJOR>.<MINOR>`** (`lume-<archetype>-<MAJOR>.<MINOR>`, Brazilian *garimpo* / gemstone-craft semantics; legacy `prism-*` aliases are resolved automatically), unified behind the native Rust CLI **`./lume`** (`harness/Cargo.toml`):
 
-| Model | Role & Symbolism | Architecture | Verified Performance | Status |
+| Model | Role & Symbolism | Architecture | Verified Performance (`Lume Prova 1.0`) | CLI / Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Prism Oracle 2.0** (`prism-oracle-2.0`) | **Flagship pre-edit predictor** — forecasts viral views & comment spark (`0–100`, Tier A/B/C) | Frozen `Qwen3-4B-Instruct-2507` (`PCA-24` inside fold) + `Stylometry-11` L2 Bradley–Terry (`~0.25s` GPU) | **`60.27%`** 5-Fold CV (`ρ_comments = +0.276`) · **`76.14%`** `[67.1%, 85.2%]` blind temporal · **`54.0%–55.3%`** unseen creators | **Champion** ([`score_v2_0.py`](scripts/score_v2_0.py)) |
-| **Prism Sieve 1.2** (`prism-sieve-1.2`) | **Fast CPU sifter** — rejects obvious Tier C duds in `<1 ms` before GPU or editor review | `Stylometry-11` comment-spark L2 Bradley–Terry + `2,368` same-channel PT-BR transfer pairs (`5.7 KB` class) | **`57.36%`** 5-Fold CV (`>=60s: 62.72%`) · **`30.8×`** Tier A/B vs. Tier C avg views · **`13.3×`** comments | **Active Fast Filter** ([`score_candidates.py`](scripts/score_candidates.py)) |
-| **Prism Duel 1.0** (`prism-duel-1.0`) | **Head-to-head tie-breaker** — compares Clip A vs. Clip B symmetrically | Zero-Shot position-debiased single-forward-pass logit probability (no text generation) | **`51.14%`** blind (`>=60s: 60.0%`) · **`52.7%`** unseen creators (`<60s: 68.2%` on `Qwen2.5-3B`) | **Active Tie-Breaker** ([`judge_v3.py`](scripts/judge_v3.py)) |
-| **Prism Quill 1.0** (`prism-quill-1.0`) | **Grounded writer** — Best-of-N title/hook rewriter, Stage-1.5 narrative triage & EN-export advisor | Local Ollama `qwen2.5:3b` + hard factual-overlap anti-reward-hacking gate | **`92.0%`** factual-gate pass rate · **`0.0`** title-only score inflation | **Active Studio** ([`hook_studio.py`](scripts/hook_studio.py)) |
-| **Prism Reply 1.0** (`prism-reply-1.0`) | **Comment engagement** — calm, ultra-natural PT-BR replies (3–5/day) grounded in the clip, plus a randomized control-holdout experiment measuring causal reply lift | Local Ollama `gemma2:9b` default + subtext-first prompt & PT-BR creator tips + hard anti-AI/template/grounding gates + LLM relevance critic + learned Reply Quality Ranker (`models/reply_ranker.json`) | Draft mode; Target Scorer (`60.0%` OOF passing reply rate, AUC `0.766`); Reply Quality Ranker (`57.7%` clip-grouped OOF / `87.5%` owner held-out vs `42.8%` / `12.5%` heuristic); `tau_hat` reported once each arm has `>=5` clips | **Draft Mode** ([`reply_studio.py`](scripts/reply_studio.py)) |
-| **Prism Judge 1.0** (`prism-judge-1.0`, tool) | **Human-in-the-loop judging bench** — owner judges reply pairs, worth-replying comments and blind clip pairs (desktop keys + phone swipe) | Stdlib server + Svelte 5 UI, task registry, Beta-shrinkage learned weights vs real outcomes | Weights start at priors and move only with matured outcomes | **Active Tool** ([`judge_app.py`](scripts/judge_app.py)) |
-| **Prism Cutter 1.0** (`prism-cutter-1.0`) | **Post-edit film critic** — audits rendered `.mp4` pacing, audio & UI safe zones before upload | Deterministic `ffprobe`/`ffmpeg` + NumPy (`~2s` CPU) + adaptive SQLite `edit_policy.json` + optional `--vision` VL | Actionable timestamped fixes (`PASS`/`WARN`/`FAIL`); auto-adapts into **Prism Cutter 1.1** at `>=30` mature edits | **Active Critic** ([`analyze_edit.py`](scripts/analyze_edit.py)) |
+| **Lume Farol 2.1** (`lume-farol-2.1`) | **Flagship viral & comment-spark predictor** — shines light ahead before editing (`0–100`, Tier A/B/C) | Hybrid Frozen `Qwen3-4B-Instruct-2507` (`PCA-16`) + `Stylometry-11` + `>=10×` transfer (`60%`) + `Core-8 Bateia` (`40%`) | **`63.64%`** 5-Fold CV (`>=60s: 68.21%`) · **EVQA `+0.3433`** · **`30.1×`** lift · **`80.17%`** blind (`>=60s: 86.00%`) | **`./lume score`** — **Champion** ([`score_v2_0.py`](scripts/score_v2_0.py)) |
+| **Lume Bateia 1.2** (`lume-bateia-1.2`) | **Prospector's pan** — rejects obvious Tier C gravel in `<1 ms` on CPU | `Stylometry-11` comment-spark L2 Bradley–Terry + `2,368` transfer pairs | **`57.39%`** CV (`80.17%` blind) · **`79.3%`** live `1d` prospective (`EVQA +0.519`) | **`./lume sieve`** — **Active Filter** ([`score_candidates.py`](scripts/score_candidates.py)) |
+| **Lume Quilate 1.0** (`lume-quilate-1.0`) | **Carat weigher** — head-to-head A-vs-B semantic tie-breaker | Zero-Shot position-debiased symmetric logit probability | **`60.0%`** blind `>=60s` · **`77.3%`** live `1d` prospective (`1.0-qlora` rejected & gated off) | **`./lume duel`** — **Active Tie-Breaker** ([`judge_v3.py`](scripts/judge_v3.py)) |
+| **Lume Lapida 1.0** (`lume-lapida-1.0`) | **Facet-cutter** — grounded Best-of-N hook/title writer & EN-export advisor | Local Ollama `qwen2.5:3b` + hard factual-overlap anti-reward-hacking gate | **`92.0%`** factual-gate pass rate · **`0.0`** title-only score inflation | **`./lume hook`** — **Active Studio** ([`hook_studio.py`](scripts/hook_studio.py)) |
+| **Lume Talhe 1.0** (`lume-talhe-1.0`) | **The cut & bevel** — audits rendered `.mp4` pacing, audio & UI safe zones before upload | Deterministic `ffprobe`/`ffmpeg` + NumPy (`~2s` CPU) + adaptive SQLite `edit_policy.json` + optional `--vision` VL | **`ρ=+0.634`** cuts/min vs views · **`ρ=+0.592`** score vs comments (`24/30` to `Talhe 1.1`) | **`./lume cut`** — **Active Critic** ([`analyze_edit.py`](scripts/analyze_edit.py)) |
+| **Lume Faísca 1.0** (`lume-faisca-1.0`) | **Spark** — calm, ultra-natural PT-BR comment replies (3–5/day) + causal holdout | Ollama `gemma2:9b` + subtext prompt + hard grounding gates + Target Scorer + pairwise Quality Ranker | Target Scorer AUC **`0.766`** (PR-AUC `>=3`: `0.530` vs `0.379`) · Ranker owner OOF **`63.9%`** vs `38.9%` | **`./lume reply`** — **Draft Mode** ([`reply_studio.py`](scripts/reply_studio.py)) |
+| **Lume Veio 1.0** (`lume-veio-1.0`) | **Mineral vein** — automated video discovery (new uploads, deep catalog, YouTube search) & peak moment miner | Zero-download `yt-dlp` sweep + UCB1 SQLite lane bandit + ephemeral auto-caption `Bateia` window miner | Configured privately via `.env` (`CLIP_ML_SOURCE_CHANNELS`, `CLIP_ML_SPEAKER_QUERY`) | **`./lume scout`** — **Active Discovery** ([`lume_veio.py`](scripts/lume_veio.py)) |
+| **Lume Crivo 1.0 / Lume Lab** (`lume-crivo-1.0`, tool) | **Master's scrutiny & unified local hub** — Modelos & `Lume Prova` + fast Julgar + Números + Bancada | Stdlib Python server + Svelte 5 UI + Beta-shrinkage learned owner trust weights | `165` active judgments across `3` weight versions; local only, never posts | **`./lume lab [--lan]`** ([`judge_app.py`](scripts/judge_app.py)) |
+| **Lume Prova 1.0** (`lume-prova-1.0`, tool) | **Assay / purity test** — contamination-locked 6-track benchmark & 8-gate promotion engine | 5-Fold CV + EVQA + ECE/Brier + Blind Temporal + Unseen Creators + Live `1d`/`1w` + Suite Audit | **`8/8`** promotion gates passing; SHA-256 dataset manifest | **`./lume prova`** ([`prism_bench.py`](scripts/prism_bench.py)) |
 
-*Archived / Legacy:* `Prism Sieve 1.0` (`models/ranker_v1.json`, Phase 1 baseline) · `Prism Duel 1.0-qlora` (experimental `r=16` QLoRA fine-tune — **rejected by blind promotion gate** after overfitting `81.8%` train vs `50.7%` unseen).
+*Archived / Legacy:* `Lume Farol 2.0` (`models/v2_0_probe.json`, previous Champion) · `Lume Bateia 1.0` (`models/ranker_v1.json`) · `Lume Quilate 1.0-qlora` (rejected `r=16` QLoRA overfit branch).
 
 ---
 
@@ -59,8 +61,10 @@ clip-ml-lab/
 ├── README.md                          # Project overview, Prism family benchmarks, and quick start
 ├── ARCHITECTURE.md                    # Data schemas, normalization, validation protocol, and guardrails
 ├── Makefile                           # Standardized lab commands (make check, make bench, make lab, make clean)
-├── lab                                # One-command launcher for Prism Lab local web hub (#/modelos)
-├── judge                              # One-command launcher for Prism Judge judging mode (#/julgar)
+├── lume                               # Unified Rust CLI Harness launcher (auto-builds harness/target/release/lume)
+├── harness/                           # Rust control-plane crate (Cargo.toml + src/main.rs)
+├── lab                                # Shortcut to Lume Lab web hub (#/modelos)
+├── judge                              # Shortcut to Lume Crivo judging view (#/julgar)
 ├── pyproject.toml                     # Package metadata, pytest & ruff configuration
 ├── .github/workflows/ci.yml           # Automated GitHub Actions CI (repo hygiene audit + pytest suite)
 ├── .env.example                       # Template for local private archive/profile paths (.env is gitignored)
@@ -147,15 +151,15 @@ clip-ml-lab/
 
 ---
 
-## Prism Lab & Prism Judge — Unified Local Control Center
+## Lume Lab & Lume Crivo — Unified Local Control Center
 
 ```bash
-./lab            # http://127.0.0.1:8765/#/modelos (Modelos & PrismBench hub, opens browser)
-./judge          # http://127.0.0.1:8765/#/julgar  (jumps straight into judging)
-./lab --lan      # also reachable from your phone on the same Wi-Fi (link + QR in Números)
+./lume lab         # http://127.0.0.1:8765/#/modelos (Família Lume & Lume Prova hub, opens browser)
+./lume judge       # http://127.0.0.1:8765/#/julgar  (jumps straight into Lume Crivo judging)
+./lume lab --lan   # also reachable from your phone on the same Wi-Fi (link + QR in Números)
 ```
 
-One local web app hosts the whole lab (**Modelos & PrismBench** across all `Prism` models with an in-browser **Rodar PrismBench** trigger, **Julgar** for fast human-in-the-loop labeling, **Números** for learned trust weights & QR code, and **Bancada** for interactive clip/SRT testing). One command rebuilds `web/dist` when `web/` changed, starts local Ollama if installed, and keeps judging queues filled in the background. The LAN key is stable per machine (`data/judge_lan_key`, gitignored). Manual refill is still available: `python3 scripts/judge_pool.py --replies 20 --worth --clips 40`.
+One local web app hosts the whole lab (**Modelos & Lume Prova** across all `Lume` models with an in-browser **Rodar Lume Prova** trigger, **Julgar** for fast human-in-the-loop labeling, **Números** for learned trust weights & QR code, and **Bancada** for interactive clip/SRT testing). `./lab` and `./judge` remain as convenient root aliases.
 
 * **Tasks** ([`models/judge_tasks.json`](models/judge_tasks.json)): reply A vs B on the same comment (5-point scale + *nenhuma presta* with reasons, *não responderia*, *reescrever* → gold SFT example, *pular*), "worth replying?" (sim / talvez / não, swipe on phones), and blind clip A vs B (known-outcome pairs + scout candidates graded later). New tasks are a registry entry + a small renderer.
 * **Data quality:** randomized sides, ~5% swapped repeats (self-consistency, position bias), visible-time latency with fast-answer down-weighting, active selection of model-uncertain / disagreeing items, and format experiments compared in the stats page.
@@ -214,9 +218,12 @@ python3 scripts/comments_db.py --log-reply --clip-id "post-178-slug" --target-co
   --reply-text "onde ele fala isso no vídeo?" --style-tag concrete_question --draft-id "<did>"
 python3 scripts/comments_db.py --lift-report
 
-# 10. PrismBench 1.0 & Lab CI Checks — unified 6-track benchmark, promotion gates, audit & tests
-make check   # runs scripts/audit_repo.py + pytest -q
-make bench   # runs scripts/prism_bench.py --verify-gates -> leaderboard JSON + MD
+# 10. Unified Rust Harness (`./lume`) — status, discovery, Lume Prova, self-improve & CI
+./lume status           # instant overview of Champion, Lume Prova gates & environment
+./lume scout --mine-top 3   # Lume Veio 1.0: sweep channels + search + ephemeral caption mining
+./lume prova            # Lume Prova 1.0: 6-track benchmark & 8 automated promotion gates
+./lume self-improve     # full gate-protected continuous improvement cycle
+make check              # audit_repo.py + pytest -q + cargo test
 ```
 
 ---

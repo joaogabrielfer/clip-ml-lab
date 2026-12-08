@@ -73,12 +73,36 @@ def test_promotion_gates_pass_and_reject_regression():
 
 
 def test_canonical_model_alias_resolution():
-    assert pb._canonical_model_id("v2.0_fused_qwen3_4b_probe") == "prism-oracle-2.0"
-    assert pb._canonical_model_id("ranker_v2.2") == "prism-sieve-1.2"
-    assert pb._canonical_model_id("prism-oracle-2.0") == "prism-oracle-2.0"
+    assert pb._canonical_model_id("v2.0_fused_qwen3_4b_probe") == "lume-farol-2.0"
+    assert pb._canonical_model_id("prism-oracle-2.0") == "lume-farol-2.0"
+    assert pb._canonical_model_id("ranker_v2.2") == "lume-bateia-1.2"
+    assert pb._canonical_model_id("lume-farol-2.1") == "lume-farol-2.1"
 
 
-def test_prism_lab_overview_contract():
+def test_lume_veio_episode_scoring_and_lane_inference():
+    import lume_veio as lv
+
+    bandit = {
+        "timely_news": {"n": 5, "mean_log_views": 5.5, "ucb_bonus": 0.12},
+        "debate_podcast": {"n": 3, "mean_log_views": 6.0, "ucb_bonus": 0.28},
+        "personal_catalog": {"n": 4, "mean_log_views": 5.3, "ucb_bonus": 0.05},
+    }
+    ep = {
+        "id": "abc12345678",
+        "title": "Debate quente sobre economia e trabalho em 2026",
+        "view_count": 50000,
+        "duration": 3600,
+        "upload_date": "20261207",
+    }
+    lane = lv.infer_lane(ep, "search")
+    assert lane == "debate_podcast"
+    scored = lv.score_episode_candidate(ep, lane, bandit, now_ts=1796745600.0)
+    assert scored["video_id"] == "abc12345678"
+    assert scored["veio_score"] > 0.0
+    assert scored["source_lane"] == "debate_podcast"
+
+
+def test_lume_lab_overview_contract():
     import judge_app as ja
     from storage_guard import PROJECT_ROOT
 

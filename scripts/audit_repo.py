@@ -29,8 +29,8 @@ FORBIDDEN_PATTERNS = [
     re.compile(r"/home/[a-z0-9_.-]+/", re.I),
 ]
 
-PRISM_ID_RE = re.compile(r"^prism-[a-z]+-\d+\.\d+(?:-[a-z0-9]+)?$")
-PRISM_DISPLAY_RE = re.compile(r"^Prism [A-Z][a-z]+ \d+\.\d+(?:-[a-z0-9]+)?$")
+LUME_ID_RE = re.compile(r"^lume-[a-z0-9-]+-\d+\.\d+(?:-[a-z0-9]+)?$")
+LUME_DISPLAY_RE = re.compile(r"^Lume [A-ZÀ-Ý][a-zà-ÿ]+(?: [A-ZÀ-Ý][a-zà-ÿ]+)? \d+\.\d+(?:-[a-z0-9]+)?$")
 
 SKIP_STERILE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".ttf", ".pdf", ".npz", ".db"}
 
@@ -45,18 +45,18 @@ def check_registry() -> list[str]:
     except json.JSONDecodeError as exc:
         return [f"Invalid JSON in models/registry.json: {exc}"]
 
-    if reg.get("family") != "Prism":
-        errors.append(f"registry.json family must be 'Prism', got {reg.get('family')!r}")
+    if reg.get("family") != "Lume":
+        errors.append(f"registry.json family must be 'Lume', got {reg.get('family')!r}")
 
     seen_ids: set[str] = set()
     for section in ("models", "tools"):
         for entry in reg.get(section, []):
             mid = str(entry.get("id") or "")
             dname = str(entry.get("display_name") or "")
-            if not PRISM_ID_RE.match(mid):
-                errors.append(f"Invalid Prism machine id in {section}: {mid!r}")
-            if not PRISM_DISPLAY_RE.match(dname):
-                errors.append(f"Invalid Prism display_name in {section}: {dname!r}")
+            if not LUME_ID_RE.match(mid):
+                errors.append(f"Invalid Lume machine id in {section}: {mid!r}")
+            if not LUME_DISPLAY_RE.match(dname):
+                errors.append(f"Invalid Lume display_name in {section}: {dname!r}")
             if mid in seen_ids:
                 errors.append(f"Duplicate id in registry.json: {mid!r}")
             seen_ids.add(mid)
