@@ -1,0 +1,78 @@
+"""Unit tests for PrismBench 1.0 metrics, calibration, leakage checks, and promotion gates."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+import prism_bench as pb
+
+
+def test_evqa_composite_perfect_and_inverse():
+    y = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+    perfect = pb.evqa_composite(y, y * 2.0 + 1.0)
+    assert perfect["srocc"] == pytest.approx(1.0, abs=1e-4)
+    assert perfect["plcc"] == pytest.approx(1.0, abs=1e-4)
+    assert perfect["evqa_composite"] == pytest.approx(1.0, abs=1e-4)
+
+    inverse = pb.evqa_composite(y, -y)
+    assert inverse["evqa_composite"] == pytest.approx(-1.0, abs=1e-4)
+
+
+def test_expected_calibration_error_and_brier():
+    # Perfectly calibrated predictions
+    probs = [0.0, 0.0, 1.0, 1.0]
+    labels = [0, 0, 1, 1]
+    assert pb.brier_score(probs, labels) == 0.0
+    assert pb.expected_calibration_error(probs, labels) == 0.0
+
+    # Maximally miscalibrated predictions
+    bad_probs = [1.0, 1.0, 0.0, 0.0]
+    assert pb.brier_score(bad_probs, labels) == 1.0
+    assert pb.expected_calibration_error(bad_probs, labels) == 1.0
+
+
+def test_assert_zero_leakage_passes_and_raises():
+    ok = pb.assert_zero_leakage({"a", "b"}, {"c", "d"}, {"ep1"}, {"ep2"})
+    assert ok == {"id_overlap": 0, "source_overlap": 0}
+
+    with pytest.raises(AssertionError, match="DATA LEAKAGE"):
+        pb.assert_zero_leakage({"a", "b"}, {"b", "c"}, {"ep1"}, {"ep2"})
+
+    with pytest.raises(AssertionError, match="DATA LEAKAGE"):
+        pb.assert_zero_leakage({"a"}, {"b"}, {"ep1"}, {"ep1"})
+
+
+def test_fit_temperature_scale_positive_on_ordered_pairs():
+    diffs = np.array([2.0, 1.5, 1.0, -0.5, -1.2, -2.0, 0.8, -0.9, 1.1, -1.5])
+    labels = np.array([1, 1, 1, 0, 0, 0, 1, 0, 1, 0])
+    beta = pb.fit_temperature_scale(diffs, labels)
+    assert beta > 0.0
+
+
+def test_promotion_gates_pass_and_reject_regression():
+    champ = {"overall": {"pairwise_acc": 0.60, "ece": 0.05, "brier": 0.24}, "ge_60s": {"pairwise_acc": 0.62}}
+    dur = {"overall": {"pairwise_acc": 0.50}}
+    blind = {"overall": {"pairwise_acc": 0.72}}
+    leak = {"id_overlap": 0, "source_overlap": 0}
+    ops = {"forbidden_media_found": 0, "missing_active_artifacts": []}
+
+    res = pb.evaluate_promotion_gates(champ, dur, blind, leak, ops)
+    assert res["all_passed"] is True
+
+    # Regress >=60s accuracy -> must fail gate
+    bad_champ = {"overall": {"pairwise_acc": 0.60, "ece": 0.05, "brier": 0.24}, "ge_60s": {"pairwise_acc": 0.50}}
+    res_bad = pb.evaluate_promotion_gates(bad_champ, dur, blind, leak, ops)
+    assert res_bad["all_passed"] is False
+    assert res_bad["gates"]["monetizable_ge60_non_regression"] is False
+
+    # Leakage present -> must fail gate
+    res_leak = pb.evaluate_promotion_gates(champ, dur, blind, {"id_overlap": 1, "source_overlap": 0}, ops)
+    assert res_leak["all_passed"] is False
+    assert res_leak["gates"]["zero_data_leakage"] is False
+
+
+def test_canonical_model_alias_resolution():
+    assert pb._canonical_model_id("v2.0_fused_qwen3_4b_probe") == "prism-oracle-2.0"
+    assert pb._canonical_model_id("ranker_v2.2") == "prism-sieve-1.2"
+    assert pb._canonical_model_id("prism-oracle-2.0") == "prism-oracle-2.0"

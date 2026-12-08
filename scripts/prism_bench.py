@@ -1,0 +1,1042 @@
+#!/usr/bin/env python3
+"""PrismBench 1.0 — Frontier-Lab Unified Evaluation Harness & Leaderboard Generator.
+
+Standardizes evaluation across the entire `Prism` model family under a single leak-free,
+reproducible, contamination-locked protocol inspired by:
+  - EVQA-SnapUGC (ICCV 2025 VQualA): composite `0.6 * SROCC + 0.4 * PLCC`
+  - RewardBench 2 & PPE: stratified multi-slice accuracy, Brier & Expected Calibration Error (ECE)
+  - KuaiRand & SMPD-Video: within-channel intra-duration-bucket contrast & longitudinal 1d/1w grading
+  - PMDC & SURE: inter-model disagreement analysis for Prism Judge active learning
+
+Six Canonical Tracks:
+  1. `own_5fold_cv`             — Source-episode-grouped 5-Fold CV on mature primary-channel clips
+  2. `own_blind_temporal`       — Untouched newest 25% source-disjoint temporal hold-out
+  3. `unseen_external_creators` — Channel-disjoint held-out creators (>=3.2x & >=10x contrast)
+  4. `prospective_live`         — Real pre-publication predictions graded at 1d (>=24h) & 1w (>=168h)
+  5. `ecosystem_health`         — Prism Reply, Prism Cutter, Prism Quill & Prism Judge telemetry
+  6. `ops_and_safety`           — Registry integrity, zero-media compliance, dataset SHA-256 manifest
+
+Outputs (strictly sterilized — zero raw titles, handles, or personal paths):
+  - `data/prismbench_manifest.json`       (local SHA-256 dataset & split fingerprint, gitignored)
+  - `models/prismbench_leaderboard.json`  (tracked aggregate leaderboard + promotion-gate verdict)
+  - `REPORTS/prismbench-leaderboard.md`   (tracked Markdown leaderboard synced on every run)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import random
+import sqlite3
+import sys
+import time
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from storage_guard import PROJECT_ROOT, purge_forbidden_media
+from train_ranker_v1 import (
+    CORE_HOOK_8 as CORE_STYLOMETRY_8,
+    FoldFeaturizer,
+    build_view_pairs,
+    fit_pairwise_logreg_l2,
+    make_group_kfolds,
+    ndcg_at_k,
+    spearman_rho,
+)
+from train_ranker_v2 import V2_COMMENT_SPARK_11, build_composite_pairs
+
+DATA_DIR = PROJECT_ROOT / "data"
+MODELS_DIR = PROJECT_ROOT / "models"
+REPORTS_DIR = PROJECT_ROOT / "REPORTS"
+
+MANIFEST_PATH = DATA_DIR / "prismbench_manifest.json"
+LEADERBOARD_JSON = MODELS_DIR / "prismbench_leaderboard.json"
+LEADERBOARD_MD = REPORTS_DIR / "prismbench-leaderboard.md"
+
+BENCHMARK_VERSION = "PrismBench 1.0"
+
+MODEL_VERSION_ALIASES = {
+    "v2.0_fused_qwen3_4b_probe": "prism-oracle-2.0",
+    "ranker_v2.2": "prism-sieve-1.2",
+    "ranker_v2": "prism-sieve-1.2",
+    "ranker_v1": "prism-sieve-1.0",
+    "phase3_zeroshot_logit_qwen25_3b": "prism-duel-1.0",
+    "phase3_qlora_v1": "prism-duel-1.0-qlora",
+}
+
+
+# ---------------------------------------------------------------------------
+# Pure statistical & calibration primitives (unit-tested in test_prism_bench)
+# ---------------------------------------------------------------------------
+
+def sigmoid(x: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -30.0, 30.0)))
+
+
+def pearson_r(y_true: np.ndarray, y_score: np.ndarray) -> float | None:
+    if len(y_true) < 3:
+        return None
+    yt = np.asarray(y_true, dtype=np.float64)
+    ys = np.asarray(y_score, dtype=np.float64)
+    yt = yt - yt.mean()
+    ys = ys - ys.mean()
+    denom = float(np.sqrt(np.sum(yt * yt) * np.sum(ys * ys)))
+    if denom <= 1e-12:
+        return 0.0
+    return round(float(np.sum(yt * ys) / denom), 4)
+
+
+def evqa_composite(y_true: np.ndarray, y_score: np.ndarray) -> dict[str, float | None]:
+    """ICCV 2025 EVQA-SnapUGC standard score: 0.6 * SROCC + 0.4 * PLCC."""
+    srocc = spearman_rho(np.asarray(y_true, dtype=np.float64), np.asarray(y_score, dtype=np.float64))
+    plcc = pearson_r(np.asarray(y_true, dtype=np.float64), np.asarray(y_score, dtype=np.float64))
+    comp = round(0.6 * srocc + 0.4 * plcc, 4) if (srocc is not None and plcc is not None) else None
+    return {
+        "srocc": round(float(srocc), 4) if srocc is not None else None,
+        "plcc": plcc,
+        "evqa_composite": comp,
+    }
+
+
+def brier_score(probs: list[float], labels: list[int]) -> float | None:
+    if not probs or len(probs) != len(labels):
+        return None
+    return round(sum((float(p) - float(y)) ** 2 for p, y in zip(probs, labels)) / len(probs), 4)
+
+
+def expected_calibration_error(probs: list[float], labels: list[int], n_bins: int = 10) -> float | None:
+    """Standard equal-width Expected Calibration Error (ECE) over [0, 1]."""
+    n = len(probs)
+    if n == 0 or n != len(labels):
+        return None
+    ece = 0.0
+    for b in range(n_bins):
+        lo = b / n_bins
+        hi = (b + 1) / n_bins
+        idxs = [i for i, p in enumerate(probs) if (lo <= p < hi) or (b == n_bins - 1 and p == 1.0)]
+        if not idxs:
+            continue
+        avg_conf = sum(probs[i] for i in idxs) / len(idxs)
+        avg_acc = sum(labels[i] for i in idxs) / len(idxs)
+        ece += (len(idxs) / n) * abs(avg_acc - avg_conf)
+    return round(float(ece), 4)
+
+
+def bootstrap_ci(flags: list[float], n_boot: int = 1000, seed: int = 42) -> list[float] | None:
+    if len(flags) < 10:
+        return None
+    rng = random.Random(seed)
+    n = len(flags)
+    vals = sorted(sum(flags[rng.randrange(n)] for _ in range(n)) / n for _ in range(n_boot))
+    return [round(vals[int(0.025 * n_boot)], 4), round(vals[int(0.975 * n_boot)], 4)]
+
+
+def fit_temperature_scale(diffs: np.ndarray, labels: np.ndarray) -> float:
+    """Fits positive scalar temperature/slope beta for P = sigmoid(beta * diff) minimizing log-loss."""
+    if len(diffs) < 10:
+        return 1.0
+    best_beta = 1.0
+    best_loss = float("inf")
+    d = np.asarray(diffs, dtype=np.float64)
+    y = np.asarray(labels, dtype=np.float64)
+    std = float(np.std(d))
+    base_scale = 1.0 / std if std > 1e-8 else 1.0
+    for mult in (0.15, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0):
+        beta = base_scale * mult
+        p = np.clip(sigmoid(beta * d), 1e-6, 1.0 - 1e-6)
+        loss = float(-np.mean(y * np.log(p) + (1.0 - y) * np.log(1.0 - p)))
+        if loss < best_loss:
+            best_loss = loss
+            best_beta = beta
+    return float(best_beta)
+
+
+def assert_zero_leakage(
+    train_ids: set[str],
+    test_ids: set[str],
+    train_sources: set[str],
+    test_sources: set[str],
+) -> dict[str, int]:
+    id_overlap = len(train_ids & test_ids)
+    src_overlap = len(train_sources & test_sources)
+    if id_overlap > 0 or src_overlap > 0:
+        raise AssertionError(f"DATA LEAKAGE DETECTED: id_overlap={id_overlap}, source_overlap={src_overlap}")
+    return {"id_overlap": id_overlap, "source_overlap": src_overlap}
+
+
+def sha256_file(path: Path) -> str | None:
+    if not path.exists():
+        return None
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+def _load_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    out: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line:
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return out
+
+
+def _source_key(r: dict[str, Any]) -> str:
+    src = r.get("source") or {}
+    return str(src.get("source_group") or src.get("source_id") or r.get("clip_id"))
+
+
+def _canonical_model_id(raw: str | None) -> str:
+    s = str(raw or "unknown").strip()
+    return MODEL_VERSION_ALIASES.get(s, s)
+
+
+# ---------------------------------------------------------------------------
+# Unified pairwise evaluation helper (symmetric A/B calibration + EVQA score)
+# ---------------------------------------------------------------------------
+
+def evaluate_model_scores(
+    records: list[dict[str, Any]],
+    scores: np.ndarray,
+    *,
+    temp_beta: float | None = None,
+    seed: int = 42,
+) -> dict[str, Any]:
+    pairs = build_view_pairs(records, min_margin=1.10)
+    rng = random.Random(seed)
+    diffs = np.array([float(scores[hi] - scores[lo]) for hi, lo, _, _ in pairs], dtype=np.float64)
+    if temp_beta is None:
+        std = float(np.std(scores)) if len(scores) > 1 else 1.0
+        temp_beta = 0.75 / std if std > 1e-8 else 1.0
+
+    # Symmetric randomized A/B sign assignment so ECE/Brier measure both classes [0, 1]
+    def _bucket_stats(sub_pairs: list[tuple[int, int, float, str]]) -> dict[str, Any]:
+        if not sub_pairs:
+            return {"n_pairs": 0}
+        flags: list[float] = []
+        probs: list[float] = []
+        labels: list[int] = []
+        for hi, lo, _, _ in sub_pairs:
+            diff = float(scores[hi] - scores[lo])
+            flip = rng.random() < 0.5
+            if flip:
+                p_a = float(sigmoid(np.array([-diff * temp_beta]))[0])
+                y = 0
+                ok = 1.0 if diff > 0 else (0.5 if diff == 0 else 0.0)
+            else:
+                p_a = float(sigmoid(np.array([diff * temp_beta]))[0])
+                y = 1
+                ok = 1.0 if diff > 0 else (0.5 if diff == 0 else 0.0)
+            flags.append(ok)
+            probs.append(p_a)
+            labels.append(y)
+        return {
+            "n_pairs": len(sub_pairs),
+            "pairwise_acc": round(sum(flags) / len(flags), 4),
+            "ci95": bootstrap_ci(flags, seed=seed),
+            "brier": brier_score(probs, labels),
+            "ece": expected_calibration_error(probs, labels),
+        }
+
+    lt60_pairs = [p for p in pairs if p[3] in ("lt_35s", "35s_59s")]
+    ge60_pairs = [p for p in pairs if p[3] in ("60s_90s", "gt_90s")]
+
+    y_log_views = np.array([float((r.get("norm_metrics") or {}).get("log1p_views") or 0.0) for r in records], dtype=np.float64)
+    y_comments = np.array([float((r.get("latest_metrics") or {}).get("comments") or 0.0) for r in records], dtype=np.float64)
+
+    lt60_idx = [i for i, r in enumerate(records) if ((r.get("production") or {}).get("duration_bucket") or r.get("duration_bucket")) in ("lt_35s", "35s_59s")]
+    ge60_idx = [i for i, r in enumerate(records) if ((r.get("production") or {}).get("duration_bucket") or r.get("duration_bucket")) in ("60s_90s", "gt_90s")]
+
+    evqa_all = evqa_composite(y_log_views, scores)
+    evqa_ge60 = evqa_composite(y_log_views[ge60_idx], scores[ge60_idx]) if len(ge60_idx) >= 3 else {"srocc": None, "plcc": None, "evqa_composite": None}
+    rho_comments = spearman_rho(y_comments, scores)
+
+    # Tier A/B/C OOF lift
+    p40, p70 = float(np.percentile(scores, 40)), float(np.percentile(scores, 70))
+    tiers: dict[str, Any] = {}
+    for tname in ("A", "B", "C"):
+        idxs = [
+            i for i, s in enumerate(scores)
+            if (tname == "A" and s >= p70) or (tname == "B" and p40 <= s < p70) or (tname == "C" and s < p40)
+        ]
+        vs = [int((records[i].get("latest_metrics") or {}).get("views") or 0) for i in idxs]
+        cs = [int((records[i].get("latest_metrics") or {}).get("comments") or 0) for i in idxs]
+        tiers[tname] = {
+            "n_clips": len(idxs),
+            "median_views": int(np.median(vs)) if vs else 0,
+            "mean_views": int(round(float(np.mean(vs)))) if vs else 0,
+            "mean_comments": round(float(np.mean(cs)), 1) if cs else 0.0,
+            "hit_rate_ge_1k": round(sum(1 for v in vs if v >= 1000) / max(len(vs), 1), 4),
+        }
+    ab_views = [int((records[i].get("latest_metrics") or {}).get("views") or 0) for i, s in enumerate(scores) if s >= p40]
+    c_views = [int((records[i].get("latest_metrics") or {}).get("views") or 0) for i, s in enumerate(scores) if s < p40]
+    tier_ab_vs_c_lift = round((sum(ab_views) / max(len(ab_views), 1)) / max(sum(c_views) / max(len(c_views), 1), 1.0), 2)
+
+    return {
+        "n_clips": len(records),
+        "n_lt60": len(lt60_idx),
+        "n_ge60": len(ge60_idx),
+        "overall": _bucket_stats(pairs),
+        "lt_60s": {
+            **_bucket_stats(lt60_pairs),
+            "ndcg_10": ndcg_at_k(y_log_views[lt60_idx], scores[lt60_idx], k=10) if lt60_idx else None,
+        },
+        "ge_60s": {
+            **_bucket_stats(ge60_pairs),
+            "ndcg_10": ndcg_at_k(y_log_views[ge60_idx], scores[ge60_idx], k=10) if ge60_idx else None,
+            **evqa_ge60,
+        },
+        "evqa_all": evqa_all,
+        "spearman_comments": round(float(rho_comments), 4) if rho_comments is not None else None,
+        "tier_ab_vs_c_view_lift": tier_ab_vs_c_lift,
+        "tiers": tiers,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Frozen embedding fold featurizer (strictly inside-fold PCA + z-scaling)
+# ---------------------------------------------------------------------------
+
+class InsideFoldProbeFeaturizer:
+    def __init__(self, pca_k: int, use_sty: bool, use_emb: bool):
+        self.pca_k = pca_k
+        self.use_sty = use_sty
+        self.use_emb = use_emb
+        self.emb_mean: np.ndarray | None = None
+        self.pca_comp: np.ndarray | None = None
+        self.medians: np.ndarray | None = None
+        self.means: np.ndarray | None = None
+        self.stds: np.ndarray | None = None
+
+    def _sty_mat(self, recs: list[dict[str, Any]]) -> np.ndarray:
+        m = np.zeros((len(recs), len(V2_COMMENT_SPARK_11)), dtype=np.float64)
+        for i, r in enumerate(recs):
+            st = r.get("stylometry") or {}
+            for j, fn in enumerate(V2_COMMENT_SPARK_11):
+                v = st.get(fn)
+                m[i, j] = np.nan if v is None else float(v)
+        return m
+
+    def fit(self, recs: list[dict[str, Any]], emb_map: dict[str, np.ndarray]) -> "InsideFoldProbeFeaturizer":
+        parts = []
+        if self.use_sty:
+            s = self._sty_mat(recs)
+            med = np.nanmedian(s, axis=0)
+            self.medians = np.where(np.isnan(med), 0.0, med)
+            for j in range(s.shape[1]):
+                s[:, j] = np.where(np.isnan(s[:, j]), self.medians[j], s[:, j])
+            parts.append(s)
+        if self.use_emb and self.pca_k > 0:
+            E = np.stack([emb_map[str(r["clip_id"])] for r in recs], axis=0).astype(np.float64)
+            self.emb_mean = E.mean(axis=0)
+            Ec = E - self.emb_mean
+            _, _, vt = np.linalg.svd(Ec, full_matrices=False)
+            self.pca_comp = vt[: min(self.pca_k, vt.shape[0])]
+            parts.append(Ec @ self.pca_comp.T)
+        X = np.hstack(parts)
+        self.means = X.mean(axis=0)
+        self.stds = np.where(X.std(axis=0) < 1e-8, 1.0, X.std(axis=0))
+        return self
+
+    def transform(self, recs: list[dict[str, Any]], emb_map: dict[str, np.ndarray]) -> np.ndarray:
+        parts = []
+        if self.use_sty:
+            s = self._sty_mat(recs)
+            for j in range(s.shape[1]):
+                s[:, j] = np.where(np.isnan(s[:, j]), self.medians[j], s[:, j])
+            parts.append(s)
+        if self.use_emb and self.pca_k > 0:
+            E = np.stack([emb_map[str(r["clip_id"])] for r in recs], axis=0).astype(np.float64)
+            parts.append((E - self.emb_mean) @ self.pca_comp.T)
+        X = np.hstack(parts)
+        return (X - self.means) / self.stds
+
+
+def _fit_and_score_pairs(X: np.ndarray, pairs: list[tuple[int, int, float]], l2_reg: float) -> np.ndarray:
+    if not pairs:
+        return np.zeros(X.shape[1], dtype=np.float64)
+    diffs = np.array([X[hi] - X[lo] for hi, lo, _ in pairs], dtype=np.float64)
+    sw = np.array([max(float(w), 1e-3) for _, _, w in pairs], dtype=np.float64)
+    return fit_pairwise_logreg_l2(diffs, sw, l2_reg=l2_reg)
+
+
+def _load_own_mature() -> list[dict[str, Any]]:
+    rows = _load_jsonl(DATA_DIR / "own_channel.jsonl")
+    out = []
+    for r in rows:
+        lm = r.get("latest_metrics") or {}
+        tr = ((r.get("text") or {}).get("transcript") or "").strip()
+        if not tr or r.get("metrics_status") != "observed" or lm.get("views") is None:
+            continue
+        if lm.get("is_mature") is True or float(lm.get("age_hours_at_obs") or 0.0) >= 24.0:
+            r = dict(r)
+            r.setdefault("source", {})
+            r["source"]["source_group"] = _source_key(r)
+            r["duration_sec"] = float((r.get("production") or {}).get("duration_sec") or 0.0)
+            r["duration_bucket"] = (r.get("production") or {}).get("duration_bucket") or "unknown"
+            out.append(r)
+    return out
+
+
+def _load_external_transcribed() -> list[dict[str, Any]]:
+    out = []
+    for fn, plat in (("viral_public.jsonl", "youtube_pt"), ("viral_tiktok_public.jsonl", "tiktok_public"), ("viral_en_public.jsonl", "youtube_en")):
+        for r in _load_jsonl(DATA_DIR / fn):
+            tr = ((r.get("text") or {}).get("transcript") or "").strip()
+            m = r.get("metrics") or {}
+            views = int(m.get("views") or 0)
+            if len(tr.split()) < 12 or views <= 0:
+                continue
+            ch = str(r.get("channel_handle") or r.get("channel") or r.get("uploader_id") or "").strip().lower()
+            if not ch:
+                continue
+            r = dict(r)
+            r["_channel"] = f"{plat}::{ch}"
+            r["_views"] = views
+            r["_comments"] = int(m.get("comments") or 0)
+            r["_lang"] = ((r.get("text") or {}).get("language") or "pt")[:2].lower()
+            out.append(r)
+    return out
+
+
+def _build_ext_pairs(ext_recs: list[dict[str, Any]], min_ratio: float, max_per_ch: int = 35, seed: int = 42) -> list[tuple[int, int, float]]:
+    rng = random.Random(seed)
+    by_cb: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for idx, r in enumerate(ext_recs):
+        by_cb[(r["_channel"], str(r.get("duration_bucket") or "unknown"))].append(idx)
+    by_ch: dict[str, list[tuple[int, int, float]]] = defaultdict(list)
+    for (ch, _), idxs in by_cb.items():
+        if len(idxs) < 2:
+            continue
+        for i in range(len(idxs)):
+            for j in range(i + 1, len(idxs)):
+                a, b = idxs[i], idxs[j]
+                hi, lo = (a, b) if ext_recs[a]["_views"] >= ext_recs[b]["_views"] else (b, a)
+                if ext_recs[hi]["_views"] < max(ext_recs[lo]["_views"], 1) * min_ratio:
+                    continue
+                t_hi = math.log1p(ext_recs[hi]["_views"]) + 0.20 * math.log1p(ext_recs[hi]["_comments"])
+                t_lo = math.log1p(ext_recs[lo]["_views"]) + 0.20 * math.log1p(ext_recs[lo]["_comments"])
+                if t_hi > t_lo + 0.5:
+                    by_ch[ch].append((hi, lo, min(3.0, t_hi - t_lo)))
+    out = []
+    for ch, plist in sorted(by_ch.items()):
+        rng.shuffle(plist)
+        out.extend(plist[:max_per_ch])
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Track 4: Live Prospective 1d / 1w Reality Evaluation
+# ---------------------------------------------------------------------------
+
+def eval_prospective_live() -> dict[str, Any]:
+    rows = _load_jsonl(DATA_DIR / "prediction_calibration_log.jsonl")
+    by_model: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        by_model[_canonical_model_id(r.get("model_version"))].append(r)
+
+    out: dict[str, Any] = {}
+    for mid, mrows in sorted(by_model.items()):
+        model_entry: dict[str, Any] = {"n_logged": len(mrows)}
+        for win in ("d1", "w1"):
+            graded = [r for r in mrows if (r.get("outcomes") or {}).get(win) is not None]
+            if not graded:
+                model_entry[win] = {"n_graded": 0}
+                continue
+            preds = np.array([float(r["predicted_score_0_100"]) for r in graded], dtype=np.float64)
+            views = np.array([float(r["outcomes"][win]["views"]) for r in graded], dtype=np.float64)
+            log_views = np.log1p(views)
+            comments = np.array([float(r["outcomes"][win]["comments"]) for r in graded], dtype=np.float64)
+            abs_err = [abs(float(r["outcomes"][win]["error_pct"])) for r in graded]
+
+            # Pairwise concordance across comparable prospective pairs (>=2.0x view ratio)
+            flags = []
+            for i in range(len(graded)):
+                for j in range(i + 1, len(graded)):
+                    vi, vj = views[i], views[j]
+                    if max(vi, vj) < max(min(vi, vj), 1.0) * 2.0:
+                        continue
+                    hi, lo = (i, j) if vi > vj else (j, i)
+                    flags.append(1.0 if preds[hi] > preds[lo] else (0.5 if preds[hi] == preds[lo] else 0.0))
+
+            evqa = evqa_composite(log_views, preds)
+            rho_c = spearman_rho(comments, preds)
+            tier_stats = {}
+            for tier in ("A", "B", "C"):
+                sub = [r for r in graded if r.get("predicted_tier") == tier]
+                if sub:
+                    sv = [int(r["outcomes"][win]["views"]) for r in sub]
+                    sc = [int(r["outcomes"][win]["comments"]) for r in sub]
+                    tier_stats[tier] = {
+                        "n": len(sub),
+                        "median_views": int(np.median(sv)),
+                        "mean_views": int(round(sum(sv) / len(sv))),
+                        "mean_comments": round(sum(sc) / len(sc), 1),
+                    }
+            model_entry[win] = {
+                "n_graded": len(graded),
+                "pairwise_acc_2x": round(sum(flags) / len(flags), 4) if flags else None,
+                "n_pairs_2x": len(flags),
+                "ci95": bootstrap_ci(flags) if len(flags) >= 10 else None,
+                **evqa,
+                "spearman_comments": round(float(rho_c), 4) if rho_c is not None else None,
+                "mae_percentile": round(sum(abs_err) / len(abs_err), 2),
+                "by_tier": tier_stats,
+            }
+        out[mid] = model_entry
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Track 5: Ecosystem Health (Reply, Cutter, Quill, Judge)
+# ---------------------------------------------------------------------------
+
+def eval_ecosystem_health() -> dict[str, Any]:
+    reg = json.loads((MODELS_DIR / "registry.json").read_text(encoding="utf-8")) if (MODELS_DIR / "registry.json").exists() else {}
+    out: dict[str, Any] = {}
+
+    # Reply metrics from registry / model artifacts
+    reply_entry = next((m for m in reg.get("models", []) if m.get("id") == "prism-reply-1.0"), {})
+    out["prism-reply-1.0"] = {
+        "target_scorer": (reply_entry.get("target_scorer") or {}).get("metrics") or {},
+        "reply_ranker": (reply_entry.get("reply_ranker") or {}).get("metrics") or {},
+    }
+
+    # Quill metrics
+    quill_entry = next((m for m in reg.get("models", []) if m.get("id") == "prism-quill-1.0"), {})
+    out["prism-quill-1.0"] = quill_entry.get("metrics") or {}
+
+    # Cutter & Judge live SQLite counts
+    db_path = DATA_DIR / "clip_telemetry.db"
+    if db_path.exists():
+        conn = sqlite3.connect(str(db_path))
+        try:
+            edit_rows = conn.execute("SELECT edit_status, COUNT(*), AVG(edit_score_0_100) FROM edit_metrics GROUP BY edit_status").fetchall()
+            edit_total = sum(r[1] for r in edit_rows)
+            out["prism-cutter-1.0"] = {
+                "clips_audited": edit_total,
+                "progress_to_cutter_1_1_pct": round(min(100.0, 100.0 * edit_total / 30.0), 1),
+                "by_status": {str(r[0]): {"n": int(r[1]), "mean_score": round(float(r[2] or 0.0), 1)} for r in edit_rows},
+            }
+        except sqlite3.Error:
+            out["prism-cutter-1.0"] = {"clips_audited": 0}
+
+        try:
+            j_rows = conn.execute("SELECT task_type, COUNT(*) FROM human_judgments WHERE COALESCE(undone, 0) = 0 GROUP BY task_type").fetchall()
+            wv_count = conn.execute("SELECT COUNT(*) FROM judge_weight_versions").fetchone()[0]
+            out["prism-judge-1.0"] = {
+                "total_active_judgments": sum(r[1] for r in j_rows),
+                "by_task": {str(r[0]): int(r[1]) for r in j_rows},
+                "weight_versions": int(wv_count),
+            }
+        except sqlite3.Error:
+            out["prism-judge-1.0"] = {"total_active_judgments": 0}
+        conn.close()
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Track 6: Ops, Registry Integrity & Safety Guardrails
+# ---------------------------------------------------------------------------
+
+def eval_ops_and_safety() -> dict[str, Any]:
+    reg_path = MODELS_DIR / "registry.json"
+    reg = json.loads(reg_path.read_text(encoding="utf-8"))
+    missing_artifacts = []
+    artifact_sizes_kb: dict[str, float] = {}
+    for m in reg.get("models", []):
+        art = m.get("artifact")
+        if art and not str(art).endswith("/"):
+            p = PROJECT_ROOT / art
+            if p.exists():
+                artifact_sizes_kb[m["id"]] = round(p.stat().st_size / 1024.0, 1)
+            elif m.get("status") not in ("rejected_overfit",):
+                missing_artifacts.append(art)
+
+    cleanup = purge_forbidden_media(dry_run=True)
+    return {
+        "registry_models_count": len(reg.get("models", [])),
+        "registry_tools_count": len(reg.get("tools", [])),
+        "missing_active_artifacts": missing_artifacts,
+        "artifact_sizes_kb": artifact_sizes_kb,
+        "forbidden_media_found": int(cleanup.get("found_count", 0)),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Promotion Gate Evaluator
+# ---------------------------------------------------------------------------
+
+def evaluate_promotion_gates(
+    champion: dict[str, Any],
+    duration_baseline: dict[str, Any],
+    blind_champion: dict[str, Any],
+    leak_check: dict[str, int],
+    ops: dict[str, Any],
+) -> dict[str, Any]:
+    cv_acc = float(champion["overall"]["pairwise_acc"])
+    dur_acc = float(duration_baseline["overall"]["pairwise_acc"])
+    ge60_acc = float(champion["ge_60s"]["pairwise_acc"])
+    ece = champion["overall"].get("ece")
+    brier = champion["overall"].get("brier")
+    blind_acc = float(blind_champion["overall"]["pairwise_acc"])
+
+    gates = {
+        "zero_data_leakage": leak_check["id_overlap"] == 0 and leak_check["source_overlap"] == 0,
+        "beats_duration_baseline_by_2pp": (cv_acc - dur_acc) >= 0.02,
+        "monetizable_ge60_non_regression": ge60_acc >= 0.58,
+        "blind_temporal_above_chance": blind_acc >= 0.55,
+        "calibration_ece_ok": ece is not None and float(ece) <= 0.15,
+        "calibration_brier_ok": brier is not None and float(brier) <= 0.255,
+        "zero_retained_media": ops["forbidden_media_found"] == 0,
+        "registry_artifacts_present": len(ops["missing_active_artifacts"]) == 0,
+    }
+    return {
+        "all_passed": all(gates.values()),
+        "gates": gates,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Markdown Leaderboard Renderer
+# ---------------------------------------------------------------------------
+
+def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
+    lines = [
+        f"# {BENCHMARK_VERSION} — Official Multi-Track Leaderboard",
+        "",
+        f"**Generated:** `{lb['generated_at_utc']}` · **Active Champion:** `{lb['active_champion']}` · **Promotion Gates:** `{'ALL PASSED' if lb['promotion_gates']['all_passed'] else 'ACTION REQUIRED'}`",
+        "",
+        "---",
+        "",
+        "## Track 1 & 2 — Primary Channel Ranking (5-Fold Source-Grouped CV & Blind Temporal Hold-out)",
+        "",
+        "| Model ID | 5-Fold CV Acc (95% CI) | CV `>=60s` | CV EVQA (`0.6·ρ+0.4·r`) | CV Comments `ρ` | CV ECE / Brier | Blind Temporal (`id/src overlap=0`) | Blind `>=60s` | Tier A/B vs C Lift |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+    ]
+
+    cv_map = lb["tracks"]["own_5fold_cv"]["models"]
+    bt_map = lb["tracks"]["own_blind_temporal"]["models"]
+    order = [
+        "prism-oracle-2.0",
+        "prism-oracle-2.0-pca16-ge60",
+        "prism-sieve-1.2",
+        "prism-sieve-1.0",
+        "baseline-duration-only",
+        "prism-duel-1.0",
+        "prism-duel-1.0-qlora",
+    ]
+    for mid in order:
+        cv = cv_map.get(mid)
+        bt = bt_map.get(mid)
+        if not cv and not bt:
+            continue
+        if cv:
+            ov = cv["overall"]
+            ci = ov.get("ci95")
+            ci_s = f"[{ci[0]*100:.1f}%, {ci[1]*100:.1f}%]" if ci else ""
+            cv_str = f"**{ov['pairwise_acc']*100:.2f}%** {ci_s}" if mid == lb["active_champion"] else f"{ov['pairwise_acc']*100:.2f}% {ci_s}"
+            ge60_str = f"{cv['ge_60s']['pairwise_acc']*100:.2f}%" if cv.get("ge_60s", {}).get("n_pairs") else "—"
+            evqa_v = (cv.get("evqa_all") or {}).get("evqa_composite")
+            evqa_str = f"{evqa_v:+.4f}" if evqa_v is not None else "—"
+            rc = cv.get("spearman_comments")
+            rc_str = f"{rc:+.4f}" if rc is not None else "—"
+            cal_str = f"{ov.get('ece', '—')} / {ov.get('brier', '—')}"
+            lift = cv.get("tier_ab_vs_c_view_lift")
+            lift_str = f"{lift:.1f}×" if lift is not None else "—"
+        else:
+            cv_str = ge60_str = evqa_str = rc_str = cal_str = lift_str = "—"
+
+        if bt:
+            bov = bt["overall"]
+            bt_str = f"**{bov['pairwise_acc']*100:.2f}%** (`n={bov['n_pairs']}`)" if mid == lb["active_champion"] else f"{bov['pairwise_acc']*100:.2f}% (`n={bov['n_pairs']}`)"
+            bge = bt.get("ge_60s") or {}
+            bge_str = f"{bge['pairwise_acc']*100:.2f}%" if bge.get("n_pairs") else "—"
+        else:
+            bt_str = bge_str = "—"
+
+        lines.append(f"| `{mid}` | {cv_str} | {ge60_str} | {evqa_str} | {rc_str} | {cal_str} | {bt_str} | {bge_str} | {lift_str} |")
+
+    # Track 3: Unseen external creators
+    ext_map = lb["tracks"]["unseen_external_creators"]["models"]
+    lines.extend([
+        "",
+        "## Track 3 — Channel-Disjoint Unseen External Creators",
+        "",
+        "| Model ID | All Pairs (`>=3.2×`) | High-Contrast (`>=10×`) | Brier | ECE |",
+        "| :--- | :---: | :---: | :---: | :---: |",
+    ])
+    for mid, em in ext_map.items():
+        all_p = em.get("all_3x") or {}
+        hi_p = em.get("high_contrast_10x") or {}
+        a_s = f"{all_p['pairwise_acc']*100:.2f}% (`n={all_p['n_pairs']}`)" if all_p.get("n_pairs") else "—"
+        h_s = f"{hi_p['pairwise_acc']*100:.2f}% (`n={hi_p['n_pairs']}`)" if hi_p.get("n_pairs") else "—"
+        lines.append(f"| `{mid}` | {a_s} | {h_s} | {all_p.get('brier', '—')} | {all_p.get('ece', '—')} |")
+
+    # Track 4: Live prospective 1d / 1w
+    prosp = lb["tracks"]["prospective_live"]
+    lines.extend([
+        "",
+        "## Track 4 — Live Prospective Pre-Publication Reality (`1d` / `1w`)",
+        "",
+        "| Model ID | Logged | Locked `1d` | `1d` Pairwise (`>=2×`) | `1d` EVQA (`0.6·ρ+0.4·r`) | `1d` MAE (pct) | Locked `1w` |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+    ])
+    for mid, pm in prosp.items():
+        d1 = pm.get("d1") or {}
+        w1 = pm.get("w1") or {}
+        p2x = f"{d1['pairwise_acc_2x']*100:.1f}% (`n={d1['n_pairs_2x']}`)" if d1.get("pairwise_acc_2x") is not None else "—"
+        ev = f"{d1['evqa_composite']:+.4f}" if d1.get("evqa_composite") is not None else "—"
+        mae = f"{d1['mae_percentile']:.1f}" if d1.get("mae_percentile") is not None else "—"
+        lines.append(f"| `{mid}` | `{pm['n_logged']}` | `{d1.get('n_graded', 0)}` | {p2x} | {ev} | {mae} | `{w1.get('n_graded', 0)}` |")
+
+    # Track 5 & 6 summary
+    eco = lb["tracks"]["ecosystem_health"]
+    ops = lb["tracks"]["ops_and_safety"]
+    gates = lb["promotion_gates"]["gates"]
+    lines.extend([
+        "",
+        "## Track 5 & 6 — Ecosystem Health & Promotion Gates",
+        "",
+        f"* **Prism Reply 1.0:** Target Scorer 5-Fold AUC = `{eco.get('prism-reply-1.0', {}).get('target_scorer', {}).get('group_5fold_auc_ge1', '—')}` · Reply Ranker OOF Acc = `{eco.get('prism-reply-1.0', {}).get('reply_ranker', {}).get('oof_acc_all', '—')}` (`owner={eco.get('prism-reply-1.0', {}).get('reply_ranker', {}).get('oof_acc_owner', '—')}`).",
+        f"* **Prism Cutter 1.0:** `{eco.get('prism-cutter-1.0', {}).get('clips_audited', 0)}` clips audited (`{eco.get('prism-cutter-1.0', {}).get('progress_to_cutter_1_1_pct', 0)}%` toward `Prism Cutter 1.1` auto-learning threshold).",
+        f"* **Prism Judge 1.0:** `{eco.get('prism-judge-1.0', {}).get('total_active_judgments', 0)}` active human judgments across `{eco.get('prism-judge-1.0', {}).get('weight_versions', 0)}` learned weight versions (`{eco.get('prism-judge-1.0', {}).get('by_task', {})}`).",
+        f"* **Safety & Integrity:** Registry models = `{ops['registry_models_count']}` · Missing artifacts = `{len(ops['missing_active_artifacts'])}` · Residual media = `{ops['forbidden_media_found']}`.",
+        "",
+        "### Promotion Gate Checklist",
+        "",
+    ])
+    for gname, ok in gates.items():
+        lines.append(f"- [{'x' if ok else ' '}] `{gname}`")
+
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Main Runner
+# ---------------------------------------------------------------------------
+
+def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    own_mature = _load_own_mature()
+    ext_all = _load_external_transcribed()
+
+    # Load cached Qwen3-4B embeddings if available
+    emb_map: dict[str, np.ndarray] = {}
+    emb_path = DATA_DIR / "qwen3_4b_embeddings.npz"
+    if emb_path.exists():
+        npz = np.load(emb_path, allow_pickle=False)
+        for cid, vec in zip(npz["clip_ids"], npz["embeddings"]):
+            emb_map[str(cid)] = vec.astype(np.float32)
+
+    # Channel-disjoint unseen external split matching phase3_val_external_pairs.jsonl
+    val_pairs_jsonl = _load_jsonl(DATA_DIR / "phase3_val_external_pairs.jsonl")
+    val_channels = {r["channel"] for r in val_pairs_jsonl}
+    ext_train = [r for r in ext_all if r["_channel"] not in val_channels]
+    ext_val = [r for r in ext_all if r["_channel"] in val_channels]
+    ext_train_pt = [r for r in ext_train if r["_lang"] == "pt"]
+
+    # Source-disjoint temporal split on primary channel (newest 25% frozen blind)
+    own_sorted = sorted(own_mature, key=lambda r: str(r.get("published_at") or ""))
+    split_idx = int(len(own_sorted) * 0.75)
+    own_test = own_sorted[split_idx:]
+    test_sources = {_source_key(r) for r in own_test}
+    own_train_temp = [r for r in own_sorted[:split_idx] if _source_key(r) not in test_sources]
+
+    leak_check = assert_zero_leakage(
+        {str(r["clip_id"]) for r in own_train_temp},
+        {str(r["clip_id"]) for r in own_test},
+        {_source_key(r) for r in own_train_temp},
+        test_sources,
+    )
+
+    # Dataset SHA-256 manifest
+    manifest = {
+        "benchmark_version": BENCHMARK_VERSION,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "seed": seed,
+        "dataset_sha256": {
+            fn: sha256_file(DATA_DIR / fn)
+            for fn in ("own_channel.jsonl", "viral_public.jsonl", "viral_tiktok_public.jsonl", "viral_en_public.jsonl", "qwen3_4b_embeddings.npz")
+        },
+        "splits": {
+            "own_mature_n": len(own_mature),
+            "own_with_qwen3_emb_n": sum(1 for r in own_mature if str(r["clip_id"]) in emb_map),
+            "own_train_temporal_n": len(own_train_temp),
+            "own_blind_temporal_n": len(own_test),
+            "ext_transcribed_n": len(ext_all),
+            "ext_val_channels_n": len(val_channels),
+            "leak_check": leak_check,
+        },
+    }
+
+    # --- Track 1 (5-Fold Source-Grouped CV) & Track 2 (Blind Temporal Hold-out) ---
+    folds = make_group_kfolds(own_mature, k=5)
+    cv_models: dict[str, Any] = {}
+    blind_models: dict[str, Any] = {}
+    ext_models: dict[str, Any] = {}
+
+    # 1. Baseline: Duration-Only
+    dur_scores_all = np.array([-float(r["duration_sec"]) for r in own_mature], dtype=np.float64)
+    cv_models["baseline-duration-only"] = evaluate_model_scores(own_mature, dur_scores_all, seed=seed)
+    dur_scores_test = np.array([-float(r["duration_sec"]) for r in own_test], dtype=np.float64)
+    blind_models["baseline-duration-only"] = evaluate_model_scores(own_test, dur_scores_test, seed=seed)
+
+    # 2. Prism Sieve 1.0 (Core-8 + duration, Track A only)
+    oof_s10 = np.zeros(len(own_mature), dtype=np.float64)
+    for val_idx in folds:
+        val_set = set(val_idx)
+        tr = [own_mature[i] for i in range(len(own_mature)) if i not in val_set]
+        va = [own_mature[i] for i in val_idx]
+        fe = FoldFeaturizer(CORE_STYLOMETRY_8, include_duration=True, use_tfidf=False).fit(tr)
+        pairs = build_view_pairs(tr, min_margin=1.10)
+        X_tr = fe.transform(tr)
+        w = _fit_and_score_pairs(X_tr, [(hi, lo, m) for hi, lo, m, _ in pairs], l2_reg=15.0)
+        oof_s10[val_idx] = fe.transform(va) @ w
+    cv_models["prism-sieve-1.0"] = evaluate_model_scores(own_mature, oof_s10, seed=seed)
+
+    fe_s10_t = FoldFeaturizer(CORE_STYLOMETRY_8, include_duration=True, use_tfidf=False).fit(own_train_temp)
+    w_s10_t = _fit_and_score_pairs(fe_s10_t.transform(own_train_temp), [(hi, lo, m) for hi, lo, m, _ in build_view_pairs(own_train_temp)], l2_reg=15.0)
+    blind_models["prism-sieve-1.0"] = evaluate_model_scores(own_test, fe_s10_t.transform(own_test) @ w_s10_t, seed=seed)
+
+    # 3. Prism Sieve 1.2 (Stylometry-11 + PT-BR within-channel transfer)
+    ext_pairs_pt_3x = _build_ext_pairs(ext_train_pt, min_ratio=3.2, max_per_ch=45, seed=seed)
+    oof_s12 = np.zeros(len(own_mature), dtype=np.float64)
+    for val_idx in folds:
+        val_set = set(val_idx)
+        tr = [own_mature[i] for i in range(len(own_mature)) if i not in val_set]
+        va = [own_mature[i] for i in val_idx]
+        fe = FoldFeaturizer(V2_COMMENT_SPARK_11, include_duration=True, use_tfidf=False).fit(tr)
+        X_tr = fe.transform(tr)
+        X_ext = fe.transform(ext_train_pt)
+        own_p = [(hi, lo, m) for hi, lo, m, _ in build_composite_pairs(tr, comment_weight=0.20)]
+        off = len(tr)
+        comb_p = own_p + [(hi + off, lo + off, m * 0.20) for hi, lo, m in ext_pairs_pt_3x]
+        w = _fit_and_score_pairs(np.vstack([X_tr, X_ext]), comb_p, l2_reg=15.0)
+        oof_s12[val_idx] = fe.transform(va) @ w
+    cv_models["prism-sieve-1.2"] = evaluate_model_scores(own_mature, oof_s12, seed=seed)
+
+    fe_s12_t = FoldFeaturizer(V2_COMMENT_SPARK_11, include_duration=True, use_tfidf=False).fit(own_train_temp)
+    X_own_t = fe_s12_t.transform(own_train_temp)
+    X_ext_t = fe_s12_t.transform(ext_train_pt)
+    off_t = len(own_train_temp)
+    w_s12_t = _fit_and_score_pairs(
+        np.vstack([X_own_t, X_ext_t]),
+        [(hi, lo, m) for hi, lo, m, _ in build_composite_pairs(own_train_temp, comment_weight=0.20)]
+        + [(hi + off_t, lo + off_t, m * 0.20) for hi, lo, m in ext_pairs_pt_3x],
+        l2_reg=15.0,
+    )
+    blind_models["prism-sieve-1.2"] = evaluate_model_scores(own_test, fe_s12_t.transform(own_test) @ w_s12_t, seed=seed)
+
+    # Helper to evaluate external unseen creator pairs (>=3.2x and >=10x)
+    def _eval_unseen_ext(score_by_id: dict[str, float]) -> dict[str, Any]:
+        rng_e = random.Random(seed)
+        all_flags, all_probs, all_labels = [], [], []
+        hi_flags, hi_probs, hi_labels = [], [], []
+        vals = list(score_by_id.values())
+        std = float(np.std(vals)) if len(vals) > 1 else 1.0
+        beta = 0.75 / std if std > 1e-8 else 1.0
+        for row in val_pairs_jsonl:
+            sa = score_by_id.get(str(row["clip_a_id"]))
+            sb = score_by_id.get(str(row["clip_b_id"]))
+            if sa is None or sb is None:
+                continue
+            p_a = float(sigmoid(np.array([(sa - sb) * beta]))[0])
+            y = 1 if row["winner"] == "A" else 0
+            ok = 1.0 if ((p_a >= 0.5 and y == 1) or (p_a < 0.5 and y == 0)) else 0.0
+            all_flags.append(ok); all_probs.append(p_a); all_labels.append(y)
+            if float(row.get("view_ratio") or 0.0) >= 10.0:
+                hi_flags.append(ok); hi_probs.append(p_a); hi_labels.append(y)
+        return {
+            "all_3x": {
+                "n_pairs": len(all_flags),
+                "pairwise_acc": round(sum(all_flags) / len(all_flags), 4) if all_flags else None,
+                "ci95": bootstrap_ci(all_flags, seed=seed),
+                "brier": brier_score(all_probs, all_labels),
+                "ece": expected_calibration_error(all_probs, all_labels),
+            },
+            "high_contrast_10x": {
+                "n_pairs": len(hi_flags),
+                "pairwise_acc": round(sum(hi_flags) / len(hi_flags), 4) if hi_flags else None,
+                "ci95": bootstrap_ci(hi_flags, seed=seed),
+                "brier": brier_score(hi_probs, hi_labels),
+                "ece": expected_calibration_error(hi_probs, hi_labels),
+            },
+        }
+
+    ext_val_s12_scores = fe_s12_t.transform(ext_val) @ w_s12_t
+    ext_models["prism-sieve-1.2"] = _eval_unseen_ext({str(r["clip_id"]): float(s) for r, s in zip(ext_val, ext_val_s12_scores)})
+
+    # 4. Prism Oracle 2.0 (Fused Stylometry-11 + Frozen Qwen3-4B PCA-24) & Pure PCA-16 Specialist
+    own_emb = [r for r in own_mature if str(r["clip_id"]) in emb_map]
+    ext_train_emb = [r for r in ext_train if str(r["clip_id"]) in emb_map]
+    ext_val_emb = [r for r in ext_val if str(r["clip_id"]) in emb_map]
+
+    if len(own_emb) >= 40:
+        folds_emb = make_group_kfolds(own_emb, k=5)
+        own_emb_sorted = sorted(own_emb, key=lambda r: str(r.get("published_at") or ""))
+        sp_e = int(len(own_emb_sorted) * 0.75)
+        own_emb_test = own_emb_sorted[sp_e:]
+        ts_e = {_source_key(r) for r in own_emb_test}
+        own_emb_train = [r for r in own_emb_sorted[:sp_e] if _source_key(r) not in ts_e]
+        assert_zero_leakage(
+            {str(r["clip_id"]) for r in own_emb_train},
+            {str(r["clip_id"]) for r in own_emb_test},
+            {_source_key(r) for r in own_emb_train},
+            ts_e,
+        )
+        ext_pairs_3x_emb = _build_ext_pairs(ext_train_emb, min_ratio=3.2, max_per_ch=35, seed=seed)
+
+        for mid, pca_k, use_sty, use_ext, l2_reg, aux_w in (
+            ("prism-oracle-2.0", 24, True, True, 45.0, 0.30),
+            ("prism-oracle-2.0-pca16-ge60", 16, False, False, 40.0, 0.0),
+        ):
+            oof = np.zeros(len(own_emb), dtype=np.float64)
+            for val_idx in folds_emb:
+                val_set = set(val_idx)
+                tr = [own_emb[i] for i in range(len(own_emb)) if i not in val_set]
+                va = [own_emb[i] for i in val_idx]
+                pool = tr + ext_train_emb if use_ext else tr
+                fe = InsideFoldProbeFeaturizer(pca_k=pca_k, use_sty=use_sty, use_emb=True).fit(pool, emb_map)
+                X_tr = fe.transform(tr, emb_map)
+                own_p = [(hi, lo, m) for hi, lo, m, _ in build_composite_pairs(tr, comment_weight=0.20)]
+                if use_ext and ext_pairs_3x_emb:
+                    X_ex = fe.transform(ext_train_emb, emb_map)
+                    off = len(tr)
+                    w = _fit_and_score_pairs(
+                        np.vstack([X_tr, X_ex]),
+                        own_p + [(hi + off, lo + off, m * aux_w) for hi, lo, m in ext_pairs_3x_emb],
+                        l2_reg=l2_reg,
+                    )
+                else:
+                    w = _fit_and_score_pairs(X_tr, own_p, l2_reg=l2_reg)
+                oof[val_idx] = fe.transform(va, emb_map) @ w
+            cv_models[mid] = evaluate_model_scores(own_emb, oof, seed=seed)
+
+            pool_t = own_emb_train + ext_train_emb if use_ext else own_emb_train
+            fe_t = InsideFoldProbeFeaturizer(pca_k=pca_k, use_sty=use_sty, use_emb=True).fit(pool_t, emb_map)
+            X_own_et = fe_t.transform(own_emb_train, emb_map)
+            own_pt = [(hi, lo, m) for hi, lo, m, _ in build_composite_pairs(own_emb_train, comment_weight=0.20)]
+            if use_ext and ext_pairs_3x_emb:
+                X_ex_t = fe_t.transform(ext_train_emb, emb_map)
+                off_et = len(own_emb_train)
+                w_et = _fit_and_score_pairs(
+                    np.vstack([X_own_et, X_ex_t]),
+                    own_pt + [(hi + off_et, lo + off_et, m * aux_w) for hi, lo, m in ext_pairs_3x_emb],
+                    l2_reg=l2_reg,
+                )
+            else:
+                w_et = _fit_and_score_pairs(X_own_et, own_pt, l2_reg=l2_reg)
+
+            blind_models[mid] = evaluate_model_scores(own_emb_test, fe_t.transform(own_emb_test, emb_map) @ w_et, seed=seed)
+            ext_val_s = fe_t.transform(ext_val_emb, emb_map) @ w_et
+            ext_models[mid] = _eval_unseen_ext({str(r["clip_id"]): float(s) for r, s in zip(ext_val_emb, ext_val_s)})
+
+    # 5. Historical reference entries from cached LLM evals (Prism Duel 1.0 & rejected QLoRA)
+    p3_eval_path = MODELS_DIR / "phase3_qlora_eval.json"
+    if p3_eval_path.exists():
+        p3 = json.loads(p3_eval_path.read_text(encoding="utf-8"))
+        zs = p3.get("zeroshot_base_llm") or {}
+        if zs.get("blind_own_test"):
+            blind_models["prism-duel-1.0"] = zs["blind_own_test"]
+        if zs.get("val_external"):
+            ext_models["prism-duel-1.0"] = {"all_3x": zs["val_external"].get("overall") or {}, "high_contrast_10x": {}}
+        hist = p3.get("training_history") or []
+        if hist:
+            ep2 = hist[-1]
+            if ep2.get("blind_own_test"):
+                blind_models["prism-duel-1.0-qlora"] = ep2["blind_own_test"]
+            if ep2.get("val_external"):
+                ext_models["prism-duel-1.0-qlora"] = {"all_3x": ep2["val_external"].get("overall") or {}, "high_contrast_10x": {}}
+
+    # Track 4, 5, 6
+    prospective = eval_prospective_live()
+    ecosystem = eval_ecosystem_health()
+    ops = eval_ops_and_safety()
+
+    active_champion = "prism-oracle-2.0" if "prism-oracle-2.0" in cv_models else "prism-sieve-1.2"
+    gates = evaluate_promotion_gates(
+        cv_models[active_champion],
+        cv_models["baseline-duration-only"],
+        blind_models[active_champion],
+        leak_check,
+        ops,
+    )
+
+    leaderboard = {
+        "benchmark_version": BENCHMARK_VERSION,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "elapsed_sec": round(time.perf_counter() - t0, 2),
+        "active_champion": active_champion,
+        "dataset_summary": manifest["splits"],
+        "dataset_sha256": manifest["dataset_sha256"],
+        "promotion_gates": gates,
+        "tracks": {
+            "own_5fold_cv": {"models": cv_models},
+            "own_blind_temporal": {"leak_check": leak_check, "models": blind_models},
+            "unseen_external_creators": {"n_channels": len(val_channels), "models": ext_models},
+            "prospective_live": prospective,
+            "ecosystem_health": ecosystem,
+            "ops_and_safety": ops,
+        },
+    }
+
+    if save_outputs:
+        MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
+        MANIFEST_PATH.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        LEADERBOARD_JSON.write_text(json.dumps(leaderboard, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        LEADERBOARD_MD.write_text(render_leaderboard_markdown(leaderboard), encoding="utf-8")
+
+    return leaderboard
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run PrismBench 1.0 unified multi-track evaluation suite.")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--no-save", action="store_true", help="Print JSON summary without overwriting leaderboard files.")
+    parser.add_argument("--verify-gates", action="store_true", help="Exit non-zero if any promotion gate fails.")
+    args = parser.parse_args()
+
+    lb = run_prismbench(seed=args.seed, save_outputs=not args.no_save)
+    compact = {
+        "benchmark_version": lb["benchmark_version"],
+        "elapsed_sec": lb["elapsed_sec"],
+        "active_champion": lb["active_champion"],
+        "dataset_summary": lb["dataset_summary"],
+        "promotion_gates": lb["promotion_gates"],
+        "cv_headline": {
+            k: {
+                "acc": v["overall"]["pairwise_acc"],
+                "ge60": v["ge_60s"]["pairwise_acc"],
+                "evqa": (v.get("evqa_all") or {}).get("evqa_composite"),
+                "ece": v["overall"].get("ece"),
+                "lift": v.get("tier_ab_vs_c_view_lift"),
+            }
+            for k, v in lb["tracks"]["own_5fold_cv"]["models"].items()
+        },
+        "blind_headline": {
+            k: {"acc": v["overall"]["pairwise_acc"], "ge60": (v.get("ge_60s") or {}).get("pairwise_acc")}
+            for k, v in lb["tracks"]["own_blind_temporal"]["models"].items()
+        },
+    }
+    print(json.dumps(compact, indent=2, ensure_ascii=False))
+    if args.verify_gates and not lb["promotion_gates"]["all_passed"]:
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

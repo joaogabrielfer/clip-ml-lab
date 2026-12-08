@@ -21,6 +21,7 @@ All models share the **`Prism`** family using **`Prism <Archetype> <MAJOR>.<MINO
 | **Prism Judge 1.0** (`prism-judge-1.0`, tool) | **Human-in-the-loop judging bench** (reply A/B, worth-replying, blind clip A/B); owner labels weighted by learned agreement with real outcomes | `./judge [--lan]` (`scripts/judge_app.py`, + `judge_pool.py`, `judge_weights.py`, `models/judge_tasks.json`, `web/`) | **Active Tool** — local only, never posts (see §3C) |
 | **Episode Scanner** | Fast `<0.2s` CPU sliding-window transcript pre-scanner | `python3 scripts/scan_transcript.py` | **Active** (`--window 40` and `--window 70`) |
 | **SQLite Telemetry & `1d`/`1w` Tracker** | Daily view/comment curves, **3×/day `intraday_metrics`**, `edit_metrics`, and `1d`/`1w` calibration | `scripts/telemetry_db.py` (`data/clip_telemetry.db`) + `scripts/prediction_tracker.py` | **Active — Mandatory for `Oracle 2.1` / `2.2` / `Cutter 1.1` / `Reply`** |
+| **PrismBench 1.0 & CI Audit** | Unified 6-track benchmark (EVQA, ECE/Brier, blind temporal, unseen creators, live `1d`/`1w` reality) + 8 automated promotion gates + repo hygiene CI | `make bench` (`scripts/prism_bench.py --verify-gates`) · `make check` (`scripts/audit_repo.py` + `pytest`) | **Active Governance** (`models/prismbench_leaderboard.json`, `REPORTS/prismbench-leaderboard.md`, `.github/workflows/ci.yml`) |
 
 > **Why `prism-duel-1.0-qlora` is NOT default:** On blind evaluation ([REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md)), `r=16` LoRA overfit noisy `3.2×` external pairs (`train 81.8%` vs. `val 50.7%`). Do **not** pass `--use-adapter` to `judge_v3.py` in production.
 
@@ -369,8 +370,12 @@ python3 scripts/weekly_harvest.py \
 # 3. Grade all logged pre-publication predictions at 1-day (>=24h) and 1-week (>=168h)
 python3 scripts/prediction_tracker.py --grade
 
-# 4. Enforce zero residual media files on disk and /tmp
+# 4. Refresh PrismBench 1.0 leaderboard & verify all 8 automated promotion gates
+make bench
+
+# 5. Enforce zero residual media files on disk and /tmp + run CI audit & unit tests
 python3 scripts/cleanup_media.py
+make check
 ```
 
 ### What Gets Tracked Automatically (All Local, Gitignored)
@@ -402,8 +407,10 @@ Any agent auditing history, baselines, or rejected experiments should read:
 * [REPORTS/05-milestone1-ranker-v2.md](../REPORTS/05-milestone1-ranker-v2.md) — Comment-spark stylometry (`opinion_stance_hits`, `binary_debate_marker`, `comment_spark_proxy`), ephemeral Whisper ASR & Ranker v2 benchmark.
 * [REPORTS/06-wave2-1800-corpus-and-weekly-pipeline.md](../REPORTS/06-wave2-1800-corpus-and-weekly-pipeline.md) — Wave 2 `1,811`-clip corpus scale (`60%` `>=60s`) & weekly harvest pipeline.
 * [REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md) — Full `1,734`-clip GPU ASR, Ranker v2.2 (`57.36%` CV), QLoRA v1 overfitting diagnosis, and Zero-Shot Symmetric Logit Judge benchmark.
-* [REPORTS/09-prism-judge.md](../REPORTS/09-prism-judge.md) — Prism Judge: human-in-the-loop judging, active selection, format experiments, and learned (Beta-shrinkage) trust in the owner's labels vs real outcomes.
 * [REPORTS/08-v2-0-frozen-qwen3-4b-probe.md](../REPORTS/08-v2-0-frozen-qwen3-4b-probe.md) — **Model `v2.0` Champion breakthrough** (`60.27%` CV, `76.14%` blind temporal, `54.0%–55.3%` unseen creators, `0.25s/clip` GPU inference) and why frozen LLM probing beat 30M-parameter QLoRA by `+27.3 pp` and `18×` speed.
+* [REPORTS/09-prism-judge.md](../REPORTS/09-prism-judge.md) — Prism Judge: human-in-the-loop judging, active selection, format experiments, and learned (Beta-shrinkage) trust in the owner's labels vs real outcomes.
+* [REPORTS/10-frontier-benchmarks-and-lab-blueprint.md](../REPORTS/10-frontier-benchmarks-and-lab-blueprint.md) — External frontier short-video & reward-model benchmark synthesis (EVQA-SnapUGC, VideoPrism, MicroLens, KuaiRand, QVHighlights, Monolith, RewardBench 2, PMDC/SURE) + engineering blueprint for `Oracle 2.1`/`2.2`, `Cutter 1.1`, `Reply 1.1`, and `Judge 1.1`.
+* [REPORTS/prismbench-leaderboard.md](../REPORTS/prismbench-leaderboard.md) — Auto-generated **PrismBench 1.0** multi-track leaderboard and automated 8-gate promotion checklist.
 
 ---
 

@@ -27,7 +27,8 @@ All models follow **`Prism <Archetype> <MAJOR>.<MINOR>`** (`prism-<archetype>-<M
 ## Key Engineering Highlights
 
 * **Frozen LLM Probing Beat Naive QLoRA by `+27.3 pp` Blind and `~18×` Speed:** Fine-tuning `~30M` LoRA parameters (`r=16`) on `1,800` noisy pairs memorized specific clips (`81.8%` train vs `50.7%` unseen, `2.1 hours`). Freezing **`Qwen/Qwen3-4B-Instruct-2507`** (`O(N)` single forward pass per clip, `~7 min` for `1,716` clips) and fitting **35 L2-regularized weights** (`24` inside-fold PCA semantic directions + `11` comment-spark stylometry features) jumped blind temporal accuracy from `47.1%` → **`76.14%`** (`[67.1%, 85.2%]`) and 5-Fold GroupKFold to **`60.27%`** (`66.62%` `>=60s` with pure PCA-16 probe).
-* **Strict Zero-Leakage Validation:** Every model is evaluated on **5-Fold Source-Episode GroupKFold** (`source_group`), an **untouched source-disjoint temporal hold-out** (`id_overlap = 0`, `source_overlap = 0`), and **channel-disjoint unseen external creators** (`13` held-out channels), with all PCA, imputation, and z-scaling strictly inside training folds.
+* **Strict Zero-Leakage Validation & `PrismBench 1.0` Governance:** Every model is benchmarked uniformly via [`scripts/prism_bench.py`](scripts/prism_bench.py) (`make bench`) across **6 contamination-locked tracks** (5-Fold Source-Episode GroupKFold, EVQA `0.6·SROCC + 0.4·PLCC`, ECE/Brier calibration, source-disjoint blind temporal hold-out with `id_overlap = 0, source_overlap = 0`, channel-disjoint unseen external creators, live prospective `1d`/`1w` pre-publication reality, and ecosystem health) with SHA-256 dataset manifests and **8 automated promotion gates** ([`REPORTS/prismbench-leaderboard.md`](REPORTS/prismbench-leaderboard.md)).
+* **Frontier Research-Backed Roadmap & Automated CI:** External benchmark synthesis ([Report 10](REPORTS/10-frontier-benchmarks-and-lab-blueprint.md) — EVQA-SnapUGC, VideoPrism, MicroLens, KuaiRand, QVHighlights, Monolith, RewardBench 2, PMDC/SURE) directly shapes `Oracle 2.1`/`2.2`, `Cutter 1.1`, and `Judge 1.1`, while `make check` (`scripts/audit_repo.py` + `pytest`) and GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) enforce zero-media, registry integrity, sterilization, and unit tests on every push.
 * **Diagnosed & Fixed Target Confounding:** Discovered that standard sublinear age-normalization ($\alpha = 0.65$) over-penalized mature TikTok posts (`Spearman(age, vpd) = -0.151`), inflating recent low-view clips by `2.6×`. Switching mature (`>=24h`) pairs to intra-bucket `log1p(views)` eliminated recency leakage and lifted held-out accuracy across every generation.
 * **Monetizable `>=60s` Balance & Comment-Spark Modeling:** Curated corpus maintains `60.0%` `>=60s` representation with zero/negligible duration penalty, while pre-publication comment-spark features (`pop_culture_hits`, `comment_spark_proxy`, `binary_debate_marker`, `opinion_stance_hits`) drive strong comment correlation (`ρ = +0.276`).
 * **Local SQLite Telemetry + `1d` / `1w` Prospective Calibration:** [`telemetry_db.py`](scripts/telemetry_db.py) (`data/clip_telemetry.db`) tracks daily view/comment growth curves (`clips`, `daily_metrics`, `predictions`, `edit_metrics`), while [`prediction_tracker.py`](scripts/prediction_tracker.py) grades pre-publication predictions at **1 day (`>=24h`)** and **1 week (`>=168h`)**, flagging high-surprise clips (`|error| >= 30 pct`) for `Prism Oracle 2.1` & `2.2`.
@@ -57,6 +58,9 @@ clip-ml-lab/
 ├── AGENTS.md                          # Concise context & operating invariants for autonomous agents
 ├── README.md                          # Project overview, Prism family benchmarks, and quick start
 ├── ARCHITECTURE.md                    # Data schemas, normalization, validation protocol, and guardrails
+├── Makefile                           # Standardized lab commands (make check, make bench, make audit, make test)
+├── pyproject.toml                     # Package metadata, pytest & ruff configuration
+├── .github/workflows/ci.yml           # Automated GitHub Actions CI (repo hygiene audit + pytest suite)
 ├── .env.example                       # Template for local private archive/profile paths (.env is gitignored)
 ├── docs/
 │   ├── index.html                     # Static GitHub Pages / local interactive web demo (video + SRT analyzer)
@@ -101,9 +105,12 @@ clip-ml-lab/
 │   ├── train_v2_embedding_probe.py    # Prism Oracle 2.0 frozen Qwen3-4B embedding probe & ensemble trainer
 │   ├── evaluate_unseen.py             # Blind zero-shot evaluation on external unseen creators
 │   ├── benchmark_phase2.py            # Reproducible local Prism Quill 1.0 latency & factual-anchoring benchmark
+│   ├── prism_bench.py                 # PrismBench 1.0 unified 6-track benchmark & 8-gate promotion engine
+│   ├── audit_repo.py                  # Automated CI repo audit (registry schema, zero-media, sterilization, leak check)
 │   └── auto_improve.py                # Champion-vs-Challenger continuous retraining & tracking loop
 ├── models/
 │   ├── registry.json                  # Authoritative Prism model family registry
+│   ├── prismbench_leaderboard.json    # Machine-readable PrismBench 1.0 multi-track leaderboard & gate verdicts
 │   ├── edit_policy.json               # Living Prism Cutter post-edit QA thresholds
 │   ├── judge_tasks.json               # Prism Judge task/format/action registry (priors, selection, reasons)
 │   ├── reply_target_scorer.json       # Prism Reply Target Scorer weights + CV metrics (no comment text)
@@ -117,6 +124,8 @@ clip-ml-lab/
 │   └── phase3_qlora_eval.json         # Prism Duel 1.0 vs. Prism Duel 1.0-qlora blind benchmark
 ├── web/                               # Prism Judge Svelte 5 + Vite UI (npm run build -> web/dist, served by judge_app.py)
 ├── tests/
+│   ├── test_prism_bench.py            # PrismBench 1.0 metrics, leakage guard, calibration & promotion-gate tests
+│   ├── test_prism_core.py             # Stylometry, Prism Cutter critic, SQLite telemetry & repo audit tests
 │   ├── test_prism_judge.py            # Prism Judge weighting / serving / feedback tests (synthetic data)
 │   ├── test_prism_reply.py            # Prism Reply unit tests (python3 -m unittest discover -s tests)
 │   └── fixtures/synthetic_own_comments.jsonl  # Synthetic (invented) own-comment staging example
@@ -129,7 +138,9 @@ clip-ml-lab/
     ├── 06-wave2-1800-corpus-and-weekly-pipeline.md  # Wave 2 1,811-clip scale & automated harvest pipeline
     ├── 07-phase3-qlora-vs-zeroshot-benchmark.md     # 1,734-clip GPU ASR & Prism Duel 1.0 vs QLoRA overfit eval
     ├── 08-v2-0-frozen-qwen3-4b-probe.md             # Prism Oracle 2.0 breakthrough (60.3% CV / 76.1% blind)
-    └── 09-prism-judge.md                            # Prism Judge: human-in-the-loop judging with learned trust
+    ├── 09-prism-judge.md                            # Prism Judge: human-in-the-loop judging with learned trust
+    ├── 10-frontier-benchmarks-and-lab-blueprint.md  # External SOTA benchmark synthesis & frontier-lab blueprint
+    └── prismbench-leaderboard.md                    # Auto-generated PrismBench 1.0 multi-track leaderboard
 ```
 
 ---
@@ -199,6 +210,10 @@ python3 scripts/reply_studio.py --queue --generate
 python3 scripts/comments_db.py --log-reply --clip-id "post-178-slug" --target-comment-id "<cid>" \
   --reply-text "onde ele fala isso no vídeo?" --style-tag concrete_question --draft-id "<did>"
 python3 scripts/comments_db.py --lift-report
+
+# 10. PrismBench 1.0 & Lab CI Checks — unified 6-track benchmark, promotion gates, audit & tests
+make check   # runs scripts/audit_repo.py + pytest -q
+make bench   # runs scripts/prism_bench.py --verify-gates -> leaderboard JSON + MD
 ```
 
 ---
