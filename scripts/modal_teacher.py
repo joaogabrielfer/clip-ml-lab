@@ -113,19 +113,52 @@ def _remote_extract_impl(
             bnb_4bit_compute_dtype=torch.bfloat16,
         )
 
-    model = AutoModel.from_pretrained(model_id, **kwargs)
-    model.eval()
+    model = None
+    load_errors: list[str] = []
+    # Prefer base AutoModel (skips lm_head); fall back to multimodal/causal classes for VLM/MoE models like Qwen4-35B-A3B
+    candidate_loaders: list[tuple[str, Any]] = [("AutoModel", AutoModel)]
+    import transformers as _tf
+    for cls_name in ("AutoModelForImageTextToText", "AutoModelForMultimodalLM", "AutoModelForCausalLM"):
+        cls_obj = getattr(_tf, cls_name, None)
+        if cls_obj is not None:
+            candidate_loaders.append((cls_name, cls_obj))
+
+    for cls_name, cls_obj in candidate_loaders:
+        try:
+            model = cls_obj.from_pretrained(model_id, **kwargs)
+            print(f"[modal] Loaded via {cls_name} ({type(model).__name__})", flush=True)
+            break
+        except Exception as exc:
+            load_errors.append(f"{cls_name}: {exc}")
+
+    if model is None:
+        raise RuntimeError("Failed to load model with all AutoModel loaders:\n" + "\n".join(load_errors))
+
+    # For ConditionalGeneration / VLM wrappers, unwrap the text backbone when safe to avoid computing huge lm_head logits
+    encoder = model
+    if hasattr(model, "model") and hasattr(model.model, "language_model"):
+        encoder = model.model.language_model
+        print(f"[modal] Using unwrapped text backbone: {type(encoder).__name__}", flush=True)
+    elif hasattr(model, "language_model"):
+        encoder = model.language_model
+        print(f"[modal] Using unwrapped text backbone: {type(encoder).__name__}", flush=True)
+
+    encoder.eval()
     is_dedicated_embedder = "embedding" in model_id.lower()
 
     def _encode_batch(texts: list[str], max_len: int) -> np.ndarray:
         vecs = []
+        dev = next(encoder.parameters()).device
         for i in range(0, len(texts), batch_size):
             chunk = texts[i : i + batch_size]
             enc = tok(chunk, return_tensors="pt", padding=True, truncation=True, max_length=max_len)
-            enc = {k: v.to(model.device) for k, v in enc.items()}
+            enc = {k: v.to(dev) for k, v in enc.items() if k in ("input_ids", "attention_mask", "token_type_ids")}
             with torch.no_grad():
-                out = model(**enc, use_cache=False)
-                h = out.last_hidden_state.float()  # [B, T, D]
+                out = encoder(**enc, use_cache=False, output_hidden_states=True)
+                if hasattr(out, "last_hidden_state") and out.last_hidden_state is not None:
+                    h = out.last_hidden_state.float()  # [B, T, D]
+                else:
+                    h = out.hidden_states[-1].float()  # [B, T, D]
                 mask = enc["attention_mask"].unsqueeze(-1).float()
                 if is_dedicated_embedder:
                     # Last-token pooling (official Qwen3-Embedding pooling)
@@ -186,6 +219,8 @@ try:
             "numpy>=1.26.0",
             "sentencepiece",
             "safetensors",
+            "pillow",
+            "einops",
             "hf_transfer",
         )
         .env({"HF_HUB_ENABLE_HF_TRANSFER": "1"})
