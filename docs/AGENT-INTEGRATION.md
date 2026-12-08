@@ -12,11 +12,11 @@ All models share the **`Lume`** family (Brazilian *garimpo* / gemstone-craft sem
 
 | Model Name (Machine ID) | Symbolism / Role | Unified CLI / Artifact | Current Verified Status |
 | :--- | :--- | :--- | :--- |
-| **Lume Farol 2.2** (`lume-farol-2.2`) | **Flagship dual-embedding (opening-5s hook + full clip) tri-branch viral predictor** (`0–100`, Tier A/B/C) | `./lume score` (`models/lume_farol_2_2.json`) | **Active Champion** (`67.93%` CV, `73.84%` `>=60s`, EVQA `+0.4016`, ECE `0.0188`, `33.2×` lift, **`82.76%`** blind, **`88.00%`** blind `>=60s`) |
-| **Lume Bateia 1.2** (`lume-bateia-1.2`) | Fast CPU prospector's pan that **sifts out Tier C gravel** in `<1 ms` | `./lume sieve` (`models/ranker_v2.json`) | **Active Fast Filter** (`57.39%` CV, `80.17%` blind, **`79.3%`** live `1d` prospective) |
+| **Lume Farol 2.3** (`lume-farol-2.3`) | **Flagship multi-teacher cloud-distilled local 4B viral predictor** (`0–100`, Tier A/B/C) + calibrated **`P(>=3k)` breakout head** | `./lume score` (`models/lume_farol_2_3.json`) | **Active Champion** (`69.60%` CV, `79.57%` `>=60s`, EVQA `+0.4222`, ECE `0.0230`, Brier `0.1977`, `30.9×` lift, **`82.76%`** blind, **`90.00%`** blind `>=60s`, `P>=3k` AUC **`0.8634`**) |
+| **Lume Bateia 1.3** (`lume-bateia-1.3`) | Teacher-distilled fast CPU prospector's pan that **sifts out Tier C gravel** in `<0.1 ms` (native Rust) | `./lume fast-score` / `./lume sieve` (`models/ranker_v2.json`) | **Active Fast Filter** (`59.81%` CV, `68.30%` `>=60s`, **`81.90%`** blind, **`88.00%`** blind `>=60s`, **`79.3%`** live `1d` prospective) |
 | **Lume Quilate 1.0** (`lume-quilate-1.0`) | Carat weigher — head-to-head **A-vs-B semantic tie-breaker** | `./lume duel` (`scripts/judge_v3.py`) | **Active Tie-Breaker** (`60.0%` blind `>=60s`; `lume-quilate-1.0-qlora` gated off) |
-| **Lume Lapida 1.0** (`lume-lapida-1.0`) | Gem facet-cutter — grounded **hook & title writer** & EN-export advisor | `./lume hook` (`scripts/hook_studio.py`) | **Active Studio** (`92%` factual-overlap gate pass rate) |
-| **Lume Talhe 1.0** (`lume-talhe-1.0`) | The cut & bevel — post-edit **film critic** for rendered `.mp4` files | `./lume cut` (`models/edit_policy.json`) | **Active Critic** (`24/30` to `Talhe 1.1`; **`ρ=+0.634`** cuts/min vs views, **`ρ=+0.592`** score vs comments) |
+| **Lume Lapida 1.1** (`lume-lapida-1.1`) | Gem facet-cutter — grounded **hook & title writer** (auto-reranked by `Lume Farol 2.3` via warm worker) & EN-export advisor | `./lume hook` (`scripts/hook_studio.py`) | **Active Studio** (`92%` factual-overlap gate pass rate) |
+| **Lume Talhe 1.0** (`lume-talhe-1.0`) | The cut & bevel — post-edit **film critic** for rendered `.mp4` files (+ automatic opening-5s acoustic prosody logging into `edit_metrics.prosody_json`) | `./lume cut` (`models/edit_policy.json`) | **Active Critic** (`28/30` to `Talhe 1.1`; **`ρ=+0.634`** cuts/min vs views, **`ρ=+0.592`** score vs comments) |
 | **Lume Faísca 1.0** (`lume-faisca-1.0`) | Spark — **ultra-natural PT-BR comment replies** + randomized causal holdout | `./lume reply` (`data/comments_telemetry.db`) | **Draft Mode** (Target AUC `0.766`; Ranker owner OOF `63.9%` vs `38.9%` heuristic) |
 | **Lume Veio 1.0** (`lume-veio-1.0`) | Mineral vein — **adaptive video discovery** (channels, deep catalog, date-sorted search, public social buzz radar) & caption peak miner | `./lume scout` (`scripts/lume_veio.py`) | **Active Discovery Engine** (`.env` configured; zero cookies/video downloads) |
 | **Local Web Hub & Judging** | Unified local web dashboard (Benchmarks, Models, Logs, Roadmap, Julgar, Números, Bancada) with Beta-shrinkage learned owner trust weights | `./lume web [--lan]` / `./lume judge [--lan]` | **Active Local Hub** — local only, never posts (see §3C) |
@@ -134,19 +134,20 @@ python3 scripts/prediction_tracker.py --log \
   --duration 68.0
 ```
 
-#### Checkpoint A2 — After Rendering `.mp4` & BEFORE Uploading/Deleting (`Prism Cutter 1.0` Post-Edit QA!)
-**Run right after rendering the final `.mp4` (and BEFORE it gets deleted post-upload)** so the editing agent catches technical/pacing flaws and logs `edit_metrics` permanently into SQLite:
+#### Checkpoint A2 — After Rendering `.mp4` & BEFORE Uploading/Archiving (`Lume Talhe 1.0` Post-Edit QA + Opening-5s Prosody!)
+**Run right after rendering the final `.mp4` (and BEFORE upload cleanup)** so the editing agent catches technical/pacing flaws and logs `edit_metrics` + `prosody_json` (opening-5s pitch variance `F0`, voiced ratio, energy ratio, syllable rate) permanently into SQLite:
 ```bash
-# Fast deterministic audio + visual + safe-zone critic (~2s CPU, 0 temp files)
-python3 scripts/analyze_edit.py path/to/rendered_clip.mp4 \
+# Fast deterministic audio + opening-5s prosody + visual + safe-zone critic (~2s CPU, 0 temp files)
+./lume cut path/to/rendered_clip.mp4 \
   --clip-id "post-178-example-slug" --log-db
 
 # Optional Layer-2 multimodal visual critique (framing, captions, scroll-stop via Qwen3.5-4B VL)
-.venv/bin/python scripts/analyze_edit.py path/to/rendered_clip.mp4 \
+./lume cut path/to/rendered_clip.mp4 \
   --clip-id "post-178-example-slug" --log-db --vision
 ```
 * **`edit_status == FAIL` (or high-impact `WARN`):** Apply the machine-readable `edit_actions` (e.g., `trim_opening_silence`, `boost_audio_loudness`, `insert_visual_change` at exact `at_sec`, `raise_captions_above_bottom_ui`), re-render, and re-run `--log-db` so the final posted edit's metrics are stored.
-* **Adaptive editing policy (`models/edit_policy.json`):** The editing agent should read `models/edit_policy.json` before cutting/rendering. Once `>= 30` edit-tracked clips mature (`>= 24h`), `python3 scripts/analyze_edit.py --learn-policy` (also run automatically in `weekly_harvest.py`) updates thresholds empirically into **Prism Cutter 1.1** from real channel views & comments.
+* **Adaptive editing policy (`models/edit_policy.json`):** The editing agent should read `models/edit_policy.json` before cutting/rendering. Once `>= 30` edit-tracked clips mature (`>= 24h`, currently `28/30`), `python3 scripts/analyze_edit.py --learn-policy` (also run automatically in `weekly_harvest.py`) updates thresholds empirically into **Lume Talhe 1.1** from real channel views & comments.
+* **Optional External Media Archive (for `Lume Farol 3.0+` Multimodal Training):** Never store `.mp4` files inside this repository. If `CLIP_ML_MEDIA_ARCHIVE_DIR` is configured in `.env` (an external directory strictly *outside* `clip-ml-lab`), the production agent should copy the final posted `.mp4` to `$CLIP_ML_MEDIA_ARCHIVE_DIR/<clip_id>.mp4` right after publishing instead of deleting it permanently — enabling retroactive opening-5s vision/audio extraction for `Lume Farol 3.0+` while keeping this repo 100% zero-media (`./lume doctor`).
 
 #### Checkpoint B — Right After Publishing Each Clip (Tag Source Lane & Remote ID in SQLite)
 Record the published platform ID/URL and which content lane the clip came from (`timely_news`, `personal_catalog`, or `debate_podcast`):

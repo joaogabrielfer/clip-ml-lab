@@ -1,8 +1,8 @@
 {
   "benchmark_version": "Lume Bench 1.0",
-  "generated_at_utc": "2026-12-08T17:54:09.957111+00:00",
-  "elapsed_sec": 316.8,
-  "active_champion": "lume-farol-2.2",
+  "generated_at_utc": "2026-12-08T19:05:29.423843+00:00",
+  "elapsed_sec": 419.7,
+  "active_champion": "lume-farol-2.3",
   "dataset_summary": {
     "own_mature_n": 193,
     "own_with_qwen3_emb_n": 193,
@@ -527,6 +527,76 @@
               "hit_rate_ge_1k": 0.013
             }
           }
+        },
+        "lume-farol-2.3": {
+          "n_clips": 193,
+          "n_lt60": 109,
+          "n_ge60": 84,
+          "overall": {
+            "n_pairs": 2401,
+            "pairwise_acc": 0.696,
+            "ci95": [
+              0.6764,
+              0.7135
+            ],
+            "brier": 0.1977,
+            "ece": 0.023
+          },
+          "lt_60s": {
+            "n_pairs": 1319,
+            "pairwise_acc": 0.6141,
+            "ci95": [
+              0.5883,
+              0.6399
+            ],
+            "brier": 0.2324,
+            "ece": 0.0652,
+            "ndcg_10": 0.4548
+          },
+          "ge_60s": {
+            "n_pairs": 1082,
+            "pairwise_acc": 0.7957,
+            "ci95": [
+              0.7717,
+              0.8216
+            ],
+            "brier": 0.1554,
+            "ece": 0.0861,
+            "ndcg_10": 0.528,
+            "srocc": 0.5047,
+            "plcc": 0.4603,
+            "evqa_composite": 0.4869
+          },
+          "evqa_all": {
+            "srocc": 0.427,
+            "plcc": 0.415,
+            "evqa_composite": 0.4222
+          },
+          "spearman_comments": 0.2586,
+          "tier_ab_vs_c_view_lift": 30.87,
+          "tiers": {
+            "A": {
+              "n_clips": 58,
+              "median_views": 192,
+              "mean_views": 10074,
+              "mean_comments": 32.8,
+              "hit_rate_ge_1k": 0.2241
+            },
+            "B": {
+              "n_clips": 58,
+              "median_views": 157,
+              "mean_views": 279,
+              "mean_comments": 3.0,
+              "hit_rate_ge_1k": 0.0345
+            },
+            "C": {
+              "n_clips": 77,
+              "median_views": 84,
+              "mean_views": 168,
+              "mean_comments": 1.7,
+              "hit_rate_ge_1k": 0.013
+            }
+          }
         }
       }
     },
@@ -1026,6 +1096,76 @@
             }
           }
         },
+        "lume-farol-2.3": {
+          "n_clips": 49,
+          "n_lt60": 22,
+          "n_ge60": 27,
+          "overall": {
+            "n_pairs": 116,
+            "pairwise_acc": 0.8276,
+            "ci95": [
+              0.75,
+              0.8966
+            ],
+            "brier": 0.1221,
+            "ece": 0.1193
+          },
+          "lt_60s": {
+            "n_pairs": 16,
+            "pairwise_acc": 0.375,
+            "ci95": [
+              0.125,
+              0.625
+            ],
+            "brier": 0.3125,
+            "ece": 0.3264,
+            "ndcg_10": 0.5829
+          },
+          "ge_60s": {
+            "n_pairs": 100,
+            "pairwise_acc": 0.9,
+            "ci95": [
+              0.84,
+              0.96
+            ],
+            "brier": 0.0916,
+            "ece": 0.1789,
+            "ndcg_10": 0.7176,
+            "srocc": 0.6815,
+            "plcc": 0.5628,
+            "evqa_composite": 0.634
+          },
+          "evqa_all": {
+            "srocc": 0.4169,
+            "plcc": 0.4067,
+            "evqa_composite": 0.4128
+          },
+          "spearman_comments": 0.2661,
+          "tier_ab_vs_c_view_lift": 4.98,
+          "tiers": {
+            "A": {
+              "n_clips": 15,
+              "median_views": 154,
+              "mean_views": 1005,
+              "mean_comments": 5.8,
+              "hit_rate_ge_1k": 0.0667
+            },
+            "B": {
+              "n_clips": 14,
+              "median_views": 146,
+              "mean_views": 145,
+              "mean_comments": 1.8,
+              "hit_rate_ge_1k": 0.0
+            },
+            "C": {
+              "n_clips": 20,
+              "median_views": 93,
+              "mean_views": 118,
+              "mean_comments": 1.1,
+              "hit_rate_ge_1k": 0.0
+            }
+          }
+        },
         "lume-quilate-1.0": {
           "overall": {
             "n_pairs": 88,
@@ -1173,6 +1313,28 @@
             ],
             "brier": 0.2804,
             "ece": 0.1563
+          }
+        },
+        "lume-farol-2.3": {
+          "all_3x": {
+            "n_pairs": 252,
+            "pairwise_acc": 0.5278,
+            "ci95": [
+              0.4722,
+              0.5913
+            ],
+            "brier": 0.2681,
+            "ece": 0.1237
+          },
+          "high_contrast_10x": {
+            "n_pairs": 126,
+            "pairwise_acc": 0.4603,
+            "ci95": [
+              0.373,
+              0.5476
+            ],
+            "brier": 0.2853,
+            "ece": 0.1964
           }
         },
         "lume-quilate-1.0": {
@@ -1547,22 +1709,23 @@
         ]
       },
       "telemetry_store": {
-        "clips": 240,
+        "clips": 242,
         "daily_metrics": 1079,
-        "intraday_metrics": 523,
+        "intraday_metrics": 579,
         "predictions": 65,
         "edit_metrics": 28
       }
     },
     "ops_and_safety": {
-      "registry_models_count": 11,
+      "registry_models_count": 12,
       "registry_tools_count": 0,
       "missing_active_artifacts": [],
       "artifact_sizes_kb": {
+        "lume-farol-2.3": 1793.7,
         "lume-farol-2.2": 1792.8,
         "lume-farol-2.1": 698.1,
         "lume-farol-2.0": 652.5,
-        "lume-bateia-1.2": 6.5,
+        "lume-bateia-1.3": 6.6,
         "lume-bateia-1.0": 5.7,
         "lume-talhe-1.0": 0.8,
         "lume-faisca-1.0": 3.1

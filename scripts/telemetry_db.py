@@ -128,7 +128,8 @@ CREATE TABLE IF NOT EXISTS edit_metrics (
     edit_score_0_100 REAL,
     edit_status TEXT,
     actions_json TEXT,
-    vision_feedback_json TEXT
+    vision_feedback_json TEXT,
+    prosody_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS intraday_metrics (
@@ -237,6 +238,10 @@ def connect_db(db_path: Path = DB_PATH) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 30000")
     conn.executescript(SCHEMA_SQL)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(edit_metrics)").fetchall()}
+    if "prosody_json" not in cols:
+        conn.execute("ALTER TABLE edit_metrics ADD COLUMN prosody_json TEXT")
+        conn.commit()
     return conn
 
 

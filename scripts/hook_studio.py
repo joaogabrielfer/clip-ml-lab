@@ -191,13 +191,42 @@ def run_rewrite_best_of_n(
             seen_t.add(k)
             uniq_titles.append(t)
 
+    def _try_farol_worker(cand_title: str, cid: str) -> dict[str, Any] | None:
+        try:
+            payload = json.dumps({
+                "clip_id": cid,
+                "title": cand_title,
+                "transcript": transcript,
+                "duration_sec": duration_sec,
+                "lang": lang,
+                "log_prediction": False,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "http://127.0.0.1:8766/score",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                if resp.status == 200:
+                    return json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            return None
+        return None
+
+    reranker_used = str(ranker_model.get("model_version") or "lume-bateia")
     baseline_eval = None
     if current_title:
         b_rec = build_candidate_from_args(current_title, transcript, current_title, duration_sec, srt_path, "baseline")
         baseline_eval = score_record(b_rec, ranker_model)
+        bf = _try_farol_worker(current_title, "baseline")
+        if bf:
+            baseline_eval = {**baseline_eval, "viral_score_0_100": bf["viral_score_0_100"], "tier": bf["tier"], "raw_score": bf["raw_score"], "p_breakout_3k": bf.get("p_breakout_3k"), "reranked_by": bf.get("model_version")}
+            reranker_used = str(bf.get("model_version") or reranker_used)
 
     evaluated: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
+    farol_worker_available = True
     for idx, cand_title in enumerate(uniq_titles, 1):
         rec = build_candidate_from_args(cand_title, transcript, cand_title, duration_sec, srt_path, f"gen_{idx}")
         sc = score_record(rec, ranker_model)
@@ -210,6 +239,19 @@ def run_rewrite_best_of_n(
             "factual_gate_reasons": gate_reasons,
         }
         if passed:
+            if farol_worker_available:
+                fs = _try_farol_worker(cand_title, f"gen_{idx}")
+                if fs:
+                    item["bateia_score_0_100"] = item["viral_score_0_100"]
+                    item["viral_score_0_100"] = fs["viral_score_0_100"]
+                    item["tier"] = fs["tier"]
+                    item["raw_score"] = fs["raw_score"]
+                    if fs.get("p_breakout_3k") is not None:
+                        item["p_breakout_3k"] = fs["p_breakout_3k"]
+                    item["reranked_by"] = fs.get("model_version")
+                    reranker_used = str(fs.get("model_version") or reranker_used)
+                else:
+                    farol_worker_available = False
             evaluated.append(item)
         else:
             rejected.append(item)
@@ -225,7 +267,7 @@ def run_rewrite_best_of_n(
     return {
         "mode": "best_of_n_rewrite",
         "llm_model": llm_model,
-        "ranker_version": ranker_model.get("model_version"),
+        "ranker_version": reranker_used,
         "latency_sec": elapsed,
         "n_generated": len(uniq_titles),
         "n_passed_factual_gate": len(evaluated),

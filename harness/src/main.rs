@@ -189,6 +189,15 @@ fn native_feature_value(name: &str, title: &str, transcript: &str, duration_sec:
         0.0
     };
     let pop_hits = count_phrase_hits(&full_l, &["fifa", "playstation", "xbox", "netflix", "futebol", "flamengo", "corinthians", "iphone", "mc ", "funk", "rap", "novela", "bbb", "anime"]);
+    let dry_jargon = count_phrase_hits(&full_l, &["epistemol", "ontol", "hermenêut", "dialétic", "fenomenol", "neoliberal", "hegemoni", "paradigma", "metodolog", "infraestrutura", "superestrutura", "burocrac", "institucional"]);
+    let starts_filler = if ["então", "bom", "olha", "tipo", "assim", "né", "eh", "ah", "cara"]
+        .iter()
+        .any(|p| f5_l.starts_with(p))
+    {
+        1.0
+    } else {
+        0.0
+    };
     let opinion_hits = count_phrase_hits(&full_l, &["eu acho", "eu prefiro", "não tem como", "absurdo", "verdade", "mentira", "concordo", "discordo", "pior", "melhor", "errado", "certo"]);
     let binary_debate = if full_l.contains(" ou ") && (full_l.contains('?') || opinion_hits > 0.0) { 1.0 } else { 0.0 };
     let everyday = count_phrase_hits(&full_l, &["trabalho", "aluguel", "mercado", "ônibus", "salário", "escola", "hospital", "fila", "conta", "supermercado", "café", "arroz", "feijão"]);
@@ -203,6 +212,8 @@ fn native_feature_value(name: &str, title: &str, transcript: &str, duration_sec:
         "words_per_sec" => Some(if duration_sec > 0.0 { n_words / duration_sec } else { 0.0 }),
         "has_money_ref" => Some(has_money),
         "pop_culture_hits" => Some(pop_hits),
+        "dry_jargon_hits" => Some(dry_jargon),
+        "starts_with_filler" => Some(starts_filler),
         "opinion_stance_hits" => Some(opinion_hits),
         "binary_debate_marker" => Some(binary_debate),
         "everyday_anchor_hits" => Some(everyday),
@@ -289,10 +300,11 @@ fn cmd_fast_score(root: &Path, args: &[String]) -> i32 {
     } else {
         "C"
     };
+    let model_ver = extract_json_str(&raw_json, "model_version").unwrap_or_else(|| "lume-bateia-1.3".to_string());
     let latency_us = t0.elapsed().as_micros();
 
     println!(
-        "{{\n  \"engine\": \"rust-native\",\n  \"model_version\": \"lume-bateia-1.2\",\n  \"viral_score_0_100\": {:.1},\n  \"tier\": \"{tier}\",\n  \"raw_score\": {:.5},\n  \"duration_sec\": {:.1},\n  \"latency_us\": {latency_us}\n}}",
+        "{{\n  \"engine\": \"rust-native\",\n  \"model_version\": \"{model_ver}\",\n  \"viral_score_0_100\": {:.1},\n  \"tier\": \"{tier}\",\n  \"raw_score\": {:.5},\n  \"duration_sec\": {:.1},\n  \"latency_us\": {latency_us}\n}}",
         pct, raw_score, duration_sec
     );
     0
@@ -430,11 +442,11 @@ DISCOVERY & SCORING PIPELINE:
   scout      [args...]   Lume Veio 1.0     — Adaptive channels + search + social buzz + caption mining
   scan       [args...]   Lume Bateia Scan  — <0.2s sliding-window scanner on long transcripts
   fast-score [args...]   Lume Bateia Rust  — <0.1ms native Rust scorer (zero Python startup!)
-  sieve      [args...]   Lume Bateia 1.2   — Full CPU coarse filter (Markdown proposals, SRT, A/B)
-  score      [args...]   Lume Farol 2.2    — Champion GPU predictor (auto-uses warm worker if up!)
+  sieve      [args...]   Lume Bateia 1.3   — Teacher-distilled CPU filter (proposals, SRT, A/B)
+  score      [args...]   Lume Farol 2.3    — Champion GPU predictor + P(>=3k) breakout (uses worker!)
   worker     [--port]    Warm GPU daemon   — Keeps Qwen3-4B loaded in VRAM (~200ms/clip scoring)
   duel       [args...]   Lume Quilate 1.0  — Head-to-head A/B semantic tie-breaker (GPU)
-  hook       [args...]   Lume Lapida 1.0   — Grounded hook/title rewriter & EN-export advisor
+  hook       [args...]   Lume Lapida 1.1   — Grounded hook/title writer (Farol-reranked via worker)
 
 POST-EDIT & ENGAGEMENT:
   cut        [args...]   Lume Talhe 1.0    — Post-edit .mp4 pacing, audio & UI safe-zone critic

@@ -23,9 +23,13 @@ from prediction_tracker import log_prediction
 from storage_guard import PROJECT_ROOT
 from stylometry import duration_bucket, extract_stylometry
 
+DEFAULT_2_3 = PROJECT_ROOT / "models" / "lume_farol_2_3.json"
 DEFAULT_2_2 = PROJECT_ROOT / "models" / "lume_farol_2_2.json"
 DEFAULT_2_1 = PROJECT_ROOT / "models" / "lume_farol_2_1.json"
-PROBE_PATH = DEFAULT_2_2 if DEFAULT_2_2.exists() else (DEFAULT_2_1 if DEFAULT_2_1.exists() else (PROJECT_ROOT / "models" / "v2_0_probe.json"))
+PROBE_PATH = (
+    DEFAULT_2_3 if DEFAULT_2_3.exists()
+    else (DEFAULT_2_2 if DEFAULT_2_2.exists() else (DEFAULT_2_1 if DEFAULT_2_1.exists() else (PROJECT_ROOT / "models" / "v2_0_probe.json")))
+)
 
 
 def _embed_prompt(rec: dict[str, Any]) -> str:
@@ -181,6 +185,13 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
     }
     if hook_tension is not None:
         out["hook_body_tension"] = round(hook_tension, 4)
+    bcal = artifact.get("breakout_calibration") or {}
+    if "ge_3k" in bcal:
+        z3 = float(bcal["ge_3k"]["slope"]) * raw_score + float(bcal["ge_3k"]["intercept"])
+        out["p_breakout_3k"] = round(float(1.0 / (1.0 + np.exp(-np.clip(z3, -25.0, 25.0)))), 4)
+    if "ge_750" in bcal:
+        z7 = float(bcal["ge_750"]["slope"]) * raw_score + float(bcal["ge_750"]["intercept"])
+        out["p_top10_750"] = round(float(1.0 / (1.0 + np.exp(-np.clip(z7, -25.0, 25.0)))), 4)
     return out
 
 

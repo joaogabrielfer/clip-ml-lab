@@ -186,6 +186,45 @@ def analyze_audio_stream(video_path: Path, sample_rate: int = 16000) -> dict[str
     dur_min = max((n_frames * frame_sec) / 60.0, 1e-3)
     clipping_ratio = float(np.mean(np.abs(pcm) >= 0.985))
 
+    # Opening-5s Acoustic Prosody (pure NumPy autocorrelation F0 + cadence — feeds Lume Farol 3.0)
+    open5_n = min(n_frames, int(5.0 / frame_sec))
+    f0_vals: list[float] = []
+    min_lag = max(1, int(sample_rate / 360.0))  # 360 Hz upper vocal F0
+    max_lag = min(frame_len - 1, int(sample_rate / 75.0))  # 75 Hz lower vocal F0
+    for i in range(open5_n):
+        if not active[i]:
+            continue
+        seg = frames[i] - float(np.mean(frames[i]))
+        energy = float(np.dot(seg, seg))
+        if energy < 1e-6:
+            continue
+        ac = np.correlate(seg, seg, mode="full")[frame_len - 1 :]
+        win = ac[min_lag : max_lag + 1]
+        if win.size == 0:
+            continue
+        best_rel = int(np.argmax(win))
+        if float(win[best_rel]) / energy >= 0.35:
+            f0_vals.append(float(sample_rate) / float(min_lag + best_rel))
+
+    open5_rms = rms[:open5_n]
+    open5_mean_rms = float(np.mean(open5_rms)) if open5_rms.size else 0.0
+    full_mean_rms = float(np.mean(rms)) if rms.size else 1e-6
+    # Syllable/emphasis cadence via local RMS peaks in opening 5s
+    syl_peaks = 0
+    if open5_rms.size >= 3:
+        pk_thresh = max(float(np.percentile(open5_rms, 55)), 1e-4)
+        for i in range(1, open5_rms.size - 1):
+            if open5_rms[i] >= pk_thresh and open5_rms[i] > open5_rms[i - 1] and open5_rms[i] >= open5_rms[i + 1]:
+                syl_peaks += 1
+    open5_sec = max(open5_n * frame_sec, 0.5)
+    prosody = {
+        "opening_5s_pitch_mean_hz": round(float(np.mean(f0_vals)), 1) if f0_vals else 0.0,
+        "opening_5s_pitch_std_hz": round(float(np.std(f0_vals)), 1) if len(f0_vals) >= 3 else 0.0,
+        "opening_5s_voiced_ratio": round(len(f0_vals) / max(open5_n, 1), 4),
+        "opening_5s_energy_ratio": round(open5_mean_rms / max(full_mean_rms, 1e-6), 4),
+        "opening_5s_syllable_rate_hz": round(syl_peaks / open5_sec, 2),
+    }
+
     return {
         "first_speech_delay_sec": first_speech_delay,
         "opening_3s_silence_ratio": round(float(1.0 - np.mean(open_act)), 4),
@@ -197,6 +236,7 @@ def analyze_audio_stream(video_path: Path, sample_rate: int = 16000) -> dict[str
         "clipping_ratio": round(clipping_ratio, 5),
         "longest_mid_silence_sec": round(longest_mid_sil, 2),
         "mid_silence_count_ge_0_6s": int(mid_sil_ge_06),
+        "prosody": prosody,
     }
 
 
@@ -474,8 +514,8 @@ def save_edit_metrics_to_db(clip_id: str, metrics: dict[str, Any], eval_res: dic
                 scene_cuts_count, visual_changes_per_min, longest_static_shot_sec, longest_static_shot_start_sec,
                 opening_3s_visual_motion, mean_visual_motion, caption_band_activity,
                 bottom_overlay_collision_risk, right_rail_collision_risk,
-                edit_score_0_100, edit_status, actions_json, vision_feedback_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                edit_score_0_100, edit_status, actions_json, vision_feedback_json, prosody_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(clip_id) DO UPDATE SET
                 analyzed_at_utc=excluded.analyzed_at_utc,
                 duration_sec=excluded.duration_sec,
@@ -506,7 +546,8 @@ def save_edit_metrics_to_db(clip_id: str, metrics: dict[str, Any], eval_res: dic
                 edit_score_0_100=excluded.edit_score_0_100,
                 edit_status=excluded.edit_status,
                 actions_json=excluded.actions_json,
-                vision_feedback_json=COALESCE(excluded.vision_feedback_json, edit_metrics.vision_feedback_json)
+                vision_feedback_json=COALESCE(excluded.vision_feedback_json, edit_metrics.vision_feedback_json),
+                prosody_json=COALESCE(excluded.prosody_json, edit_metrics.prosody_json)
             """,
             (
                 clip_id, now_iso,
@@ -525,6 +566,7 @@ def save_edit_metrics_to_db(clip_id: str, metrics: dict[str, Any], eval_res: dic
                 eval_res["edit_score_0_100"], eval_res["edit_status"],
                 json.dumps(eval_res["edit_actions"], ensure_ascii=False),
                 json.dumps(vision, ensure_ascii=False) if vision else None,
+                json.dumps(metrics.get("prosody"), ensure_ascii=False) if metrics.get("prosody") else None,
             ),
         )
     conn.close()

@@ -131,3 +131,14 @@ def test_modal_teacher_slug_and_soft_distillation_fit():
     sw = np.ones(4, dtype=np.float64)
     w = ect.fit_soft_pairwise_logreg_l2(diffs, soft_y, sw, l2_reg=1.0)
     assert w[0] > 0.2
+
+
+def test_breakout_platt_calibrator_monotonic_and_high_auc() -> None:
+    from train_lume_farol_2_3 import fit_platt_calibrator
+
+    scores = np.array([-2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.8, 2.2, 2.8], dtype=np.float64)
+    y_bin = np.array([0, 0, 0, 0, 0, 0, 0, 1, 1, 1], dtype=np.float64)
+    cal = fit_platt_calibrator(scores, y_bin)
+    assert cal["slope"] > 0.0
+    assert cal["oof_roc_auc"] >= 0.95
+    assert cal["n_positives"] == 3

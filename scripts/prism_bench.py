@@ -1249,6 +1249,48 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
                 ext_s_22 = _predict_tri_branch(st_b, ext_val_emb, emb_map, hook_map)
                 ext_models["lume-farol-2.2"] = _eval_unseen_ext({str(r["clip_id"]): float(s) for r, s in zip(ext_val_emb, ext_s_22)})
 
+                # 4d. Lume Farol 2.3 Champion (Multi-Teacher Cloud-Distilled Local 4B + Viral Breakout Head)
+                t_slugs = ["qwen4-35b-a3b", "qwen3-embedding-8b"]
+                t_paths = [(DATA_DIR / f"cloud_{s}_embeddings.npz", DATA_DIR / f"cloud_{s}_hook_embeddings.npz") for s in t_slugs]
+                if all(fp.exists() and hp.exists() for fp, hp in t_paths):
+                    from eval_cloud_teacher import _fit_distilled_local_student, _prepare_local_fold_cache
+                    from train_lume_farol_2_3 import DEFAULT_ALPHA, _committee_teacher_scores, _load_npz
+
+                    t_maps = {s: (_load_npz(fp), _load_npz(hp)) for s, (fp, hp) in zip(t_slugs, t_paths)}
+                    if all(all(str(r["clip_id"]) in e and str(r["clip_id"]) in h for e, h in t_maps.values()) for r in own_emb):
+                        t_ext: dict[str, tuple[list[dict[str, Any]], list[tuple[int, int, float]]]] = {}
+                        for s, (e, _) in t_maps.items():
+                            et = [r for r in ext_train if str(r["clip_id"]) in e]
+                            t_ext[s] = (et, _build_ext_pairs(et, min_ratio=10.0, max_per_ch=25, seed=seed))
+
+                        oof_23 = np.zeros(len(own_emb), dtype=np.float64)
+                        for val_idx in folds_emb:
+                            vset = set(val_idx)
+                            tr = [own_emb[i] for i in range(len(own_emb)) if i not in vset]
+                            va = [own_emb[i] for i in val_idx]
+                            comm_tr = _committee_teacher_scores(tr, t_maps, t_ext)
+                            fc = _prepare_local_fold_cache(tr, ext_train_emb, emb_map, hook_map)
+                            st_23 = _fit_distilled_local_student(
+                                tr, ext_train_emb, emb_map, hook_map, comm_tr, ext_pairs_10x_emb,
+                                alpha=DEFAULT_ALPHA, fold_cache=fc,
+                            )
+                            oof_23[val_idx] = _predict_tri_branch(st_23, va, emb_map, hook_map)
+                        cv_models["lume-farol-2.3"] = evaluate_model_scores(own_emb, oof_23, seed=seed)
+
+                        comm_b = _committee_teacher_scores(own_emb_train, t_maps, t_ext)
+                        fc_b = _prepare_local_fold_cache(own_emb_train, ext_train_emb, emb_map, hook_map)
+                        st_23_b = _fit_distilled_local_student(
+                            own_emb_train, ext_train_emb, emb_map, hook_map, comm_b, ext_pairs_10x_emb,
+                            alpha=DEFAULT_ALPHA, fold_cache=fc_b,
+                        )
+                        blind_models["lume-farol-2.3"] = evaluate_model_scores(
+                            own_emb_test, _predict_tri_branch(st_23_b, own_emb_test, emb_map, hook_map), seed=seed
+                        )
+                        ext_s_23 = _predict_tri_branch(st_23_b, ext_val_emb, emb_map, hook_map)
+                        ext_models["lume-farol-2.3"] = _eval_unseen_ext({
+                            str(r["clip_id"]): float(s) for r, s in zip(ext_val_emb, ext_s_23)
+                        })
+
     # 5. Historical reference entries from cached LLM evals (Lume Quilate 1.0 & rejected QLoRA)
     p3_eval_path = MODELS_DIR / "phase3_qlora_eval.json"
     if p3_eval_path.exists():
@@ -1272,9 +1314,13 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
     ops = eval_ops_and_safety()
 
     active_champion = (
-        "lume-farol-2.2"
-        if "lume-farol-2.2" in cv_models
-        else ("lume-farol-2.1" if "lume-farol-2.1" in cv_models else "lume-bateia-1.2")
+        "lume-farol-2.3"
+        if "lume-farol-2.3" in cv_models
+        else (
+            "lume-farol-2.2"
+            if "lume-farol-2.2" in cv_models
+            else ("lume-farol-2.1" if "lume-farol-2.1" in cv_models else "lume-bateia-1.2")
+        )
     )
     gates = evaluate_promotion_gates(
         cv_models[active_champion],

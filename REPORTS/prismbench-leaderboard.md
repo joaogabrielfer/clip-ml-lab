@@ -1,6 +1,6 @@
 # Lume Bench 1.0 — Official Multi-Track Leaderboard
 
-**Generated:** `2026-12-08T17:54:09.957111+00:00` · **Active Champion:** `lume-farol-2.2` · **Promotion Gates:** `ALL PASSED`
+**Generated:** `2026-12-08T19:05:29.423843+00:00` · **Active Champion:** `lume-farol-2.3` · **Promotion Gates:** `ALL PASSED`
 
 ---
 
@@ -8,7 +8,7 @@
 
 | Model ID | 5-Fold CV Acc (95% CI) | CV `>=60s` | CV EVQA (`0.6·ρ+0.4·r`) | CV Comments `ρ` | CV ECE / Brier | Blind Temporal (`id/src overlap=0`) | Blind `>=60s` | Tier A/B vs C Lift |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `lume-farol-2.2` | **67.93%** [65.8%, 69.9%] | 73.84% | +0.4016 | +0.2851 | 0.0188 / 0.2069 | **82.76%** (`n=116`) | 88.00% | 33.2× |
+| `lume-farol-2.2` | 67.93% [65.8%, 69.9%] | 73.84% | +0.4016 | +0.2851 | 0.0188 / 0.2069 | 82.76% (`n=116`) | 88.00% | 33.2× |
 | `lume-farol-2.1` | 63.64% [61.6%, 65.6%] | 68.21% | +0.3433 | +0.2808 | 0.0466 / 0.2317 | 80.17% (`n=116`) | 86.00% | 30.1× |
 | `lume-farol-2.0` | 62.77% [60.7%, 64.6%] | 66.54% | +0.3111 | +0.2494 | 0.043 / 0.2358 | 75.00% (`n=116`) | 80.00% | 4.0× |
 | `lume-farol-2.0-pca16` | 65.35% [63.4%, 67.3%] | 69.78% | +0.2907 | +0.1700 | 0.0324 / 0.2176 | 72.41% (`n=116`) | 80.00% | 24.2× |
@@ -27,6 +27,7 @@
 | `lume-farol-2.0-pca16` | 45.63% (`n=252`) | 44.44% (`n=126`) | 0.2931 | 0.1895 |
 | `lume-farol-2.1` | 53.57% (`n=252`) | 53.97% (`n=126`) | 0.2707 | 0.1251 |
 | `lume-farol-2.2` | 53.17% (`n=252`) | 50.00% (`n=126`) | 0.2756 | 0.1254 |
+| `lume-farol-2.3` | 52.78% (`n=252`) | 46.03% (`n=126`) | 0.2681 | 0.1237 |
 | `lume-quilate-1.0` | 52.00% (`n=150`) | — | 0.2766 | — |
 | `lume-quilate-1.0-qlora` | 50.67% (`n=150`) | — | 0.3148 | — |
 
@@ -52,7 +53,7 @@
 
 ## Track 6 — Ops, Safety & Promotion Gates
 
-* **Safety & Integrity:** Registry models = `11` · Missing artifacts = `0` · Residual media = `0`.
+* **Safety & Integrity:** Registry models = `12` · Missing artifacts = `0` · Residual media = `0`.
 
 ### Promotion Gate Checklist
 

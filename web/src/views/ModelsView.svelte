@@ -44,10 +44,12 @@
 
   function friendlyModel(id) {
     const map = {
+      "lume-farol-2.3": "Lume Farol 2.3",
       "lume-farol-2.2": "Lume Farol 2.2",
       "lume-farol-2.1": "Lume Farol 2.1",
       "lume-farol-2.0": "Lume Farol 2.0",
       "lume-farol-2.0-pca16": "Farol 2.0 (PCA-16)",
+      "lume-bateia-1.3": "Lume Bateia 1.3",
       "lume-bateia-1.2": "Lume Bateia 1.2",
       "lume-bateia-1.0": "Lume Bateia 1.0",
       "lume-quilate-1.0": "Lume Quilate 1.0",
@@ -99,10 +101,12 @@
   const gatesPassed = $derived(gateEntries.filter(([, ok]) => ok).length);
 
   const rankingOrder = [
+    "lume-farol-2.3",
     "lume-farol-2.2",
     "lume-farol-2.1",
     "lume-farol-2.0",
     "lume-farol-2.0-pca16",
+    "lume-bateia-1.3",
     "lume-bateia-1.2",
     "lume-bateia-1.0",
     "baseline-duration-only",
@@ -426,8 +430,8 @@
       <section class="surface">
         <div class="surface-head">
           <div>
-            <h2>Lume Lapida 1.0 · Títulos &amp; Ganchos</h2>
-            <p class="hint">Reescreve hooks/títulos com trava factual que bloqueia clickbait inventado.</p>
+            <h2>Lume Lapida 1.1 · Títulos &amp; Ganchos</h2>
+            <p class="hint">Reescreve hooks/títulos com trava factual e reranqueamento automático pelo Lume Farol 2.3 (worker).</p>
           </div>
           <span class="badge ok">Ativo</span>
         </div>
@@ -513,13 +517,6 @@
             <p class="hint">{pv.upgrade}</p>
           </div>
         {/each}
-        <div class="rm-row">
-          <div class="rm-head">
-            <strong>Bake-off Multimodal em Nuvem Gratuita (Modal $30/mês · Kaggle T4×2)</strong>
-            <span class="badge ok">Pesquisa</span>
-          </div>
-          <p class="hint">Extrair embeddings congelados do Qwen3-VL-Embedding-8B ou Qwen4-35B-A3B (~10 min grátis) e testar contra o Farol 2.1 na prova cega antes de promover.</p>
-        </div>
       </div>
     </section>
 

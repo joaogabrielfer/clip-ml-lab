@@ -1,7 +1,7 @@
 {
   "schema_version": "3.1",
   "family": "Lume",
-  "updated_at_utc": "2026-12-08T17:48:00+00:00",
+  "updated_at_utc": "2026-12-08T19:00:00+00:00",
   "naming_convention": "Lume <Archetype> <MAJOR>.<MINOR> (machine id: lume-<archetype>-<MAJOR>.<MINOR>, no 'v' prefix). Only ML models carry archetypes; infrastructure tools use plain functional names under the ./lume Rust harness.",
   "harness": {
     "name": "Lume",
@@ -11,16 +11,41 @@
   },
   "models": [
     {
+      "display_name": "Lume Farol 2.3",
+      "id": "lume-farol-2.3",
+      "archetype": "Farol",
+      "version": "2.3",
+      "symbolism": "Lighthouse — flagship multi-teacher cloud-distilled local 4B viral predictor + calibrated >=3k breakout head",
+      "architecture": "Multi-Teacher Cloud Committee (Qwen4-35B-A3B + Qwen3-Embedding-8B, alpha=0.15) soft-distilled into Local Qwen3-4B Dual-Embedding (Opening-5s Hook + Full) Tri-Branch + Platt Breakout Head P(>=3k)",
+      "artifact": "models/lume_farol_2_3.json",
+      "eval_artifact": "models/prismbench_leaderboard.json",
+      "cli": "./lume score",
+      "status": "champion",
+      "metrics": {
+        "group_5fold_cv": 0.696,
+        "group_5fold_cv_ge60": 0.7957,
+        "evqa_composite": 0.4222,
+        "spearman_comments_oof": 0.2586,
+        "ece": 0.023,
+        "brier": 0.1977,
+        "blind_temporal_holdout": 0.8276,
+        "blind_temporal_ge60": 0.9,
+        "tier_ab_vs_c_view_lift": 30.87,
+        "breakout_3k_oof_roc_auc": 0.8634,
+        "top10_750_oof_roc_auc": 0.7754
+      }
+    },
+    {
       "display_name": "Lume Farol 2.2",
       "id": "lume-farol-2.2",
       "archetype": "Farol",
       "version": "2.2",
-      "symbolism": "Lighthouse — flagship dual-embedding (opening-5s hook + full clip) tri-branch viral & comment-spark predictor",
+      "symbolism": "Previous Champion dual-embedding (opening-5s hook + full clip) tri-branch viral & comment-spark predictor",
       "architecture": "Tri-Branch Ensemble: 40% Qwen3-4B (Full PCA-16 + Opening-5s Hook PCA-6 + Hook-Body Tension + Stylometry-11 + >=10x Transfer) + 30% Own Pure Semantic PCA-16 + 30% Core-8 Bateia",
       "artifact": "models/lume_farol_2_2.json",
       "eval_artifact": "models/prismbench_leaderboard.json",
-      "cli": "./lume score",
-      "status": "champion",
+      "cli": ".venv/bin/python scripts/score_v2_0.py --probe models/lume_farol_2_2.json",
+      "status": "previous_champion",
       "metrics": {
         "group_5fold_cv": 0.6793,
         "group_5fold_cv_ge60": 0.7384,
@@ -73,20 +98,21 @@
       }
     },
     {
-      "display_name": "Lume Bateia 1.2",
-      "id": "lume-bateia-1.2",
+      "display_name": "Lume Bateia 1.3",
+      "id": "lume-bateia-1.3",
       "archetype": "Bateia",
-      "version": "1.2",
-      "symbolism": "Prospector's pan — ultra-fast CPU coarse filter (<0.1ms native Rust) that sifts out Tier C gravel",
-      "architecture": "Comment-Spark Stylometry-11 L2 Bradley-Terry + 2,368 same-channel transfer pairs",
+      "version": "1.3",
+      "symbolism": "Prospector's pan — teacher-distilled ultra-fast CPU coarse filter (<0.1ms native Rust) that sifts out Tier C gravel",
+      "architecture": "Core-8 Stylometry + duration L2 Bradley-Terry distilled from Lume Farol teacher soft targets (alpha=0.25)",
       "artifact": "models/ranker_v2.json",
-      "eval_artifact": "models/ranker_v2_eval.json",
+      "eval_artifact": "models/prismbench_leaderboard.json",
       "cli": "./lume fast-score | ./lume sieve",
       "status": "active_fast_filter",
       "metrics": {
-        "group_5fold_cv": 0.5739,
-        "group_5fold_cv_ge60": 0.6229,
-        "blind_temporal_holdout": 0.8017,
+        "group_5fold_cv": 0.5981,
+        "group_5fold_cv_ge60": 0.683,
+        "blind_temporal_holdout": 0.819,
+        "blind_temporal_ge60": 0.88,
         "prospective_1d_pairwise": 0.793
       }
     },
@@ -142,12 +168,12 @@
       }
     },
     {
-      "display_name": "Lume Lapida 1.0",
-      "id": "lume-lapida-1.0",
+      "display_name": "Lume Lapida 1.1",
+      "id": "lume-lapida-1.1",
       "archetype": "Lapida",
-      "version": "1.0",
-      "symbolism": "Gem facet-cutter — grounded hook & title rewriter, Stage-1.5 narrative triage & EN-export advisor",
-      "architecture": "Local Ollama qwen2.5:3b + factual-overlap anti-reward-hacking gate",
+      "version": "1.1",
+      "symbolism": "Gem facet-cutter — grounded hook & title rewriter reranked by Lume Farol 2.3 (warm worker) with factual gate",
+      "architecture": "Local Ollama qwen2.5:3b + factual-overlap anti-reward-hacking gate + Lume Farol 2.3 warm-worker Best-of-N reranker (fallback: Bateia 1.3)",
       "artifact": null,
       "eval_artifact": "models/prismbench_leaderboard.json",
       "cli": "./lume hook",
@@ -162,14 +188,14 @@
       "id": "lume-talhe-1.0",
       "archetype": "Talhe",
       "version": "1.0",
-      "symbolism": "The cut & bevel — post-edit film critic auditing dead air, loudness, jump-cuts, static shots & UI safe zones",
-      "architecture": "Deterministic ffprobe/ffmpeg + NumPy signal analyzer + adaptive SQLite edit_policy (+ optional --vision VL)",
+      "symbolism": "The cut & bevel — post-edit film critic auditing dead air, loudness, jump-cuts, static shots, UI safe zones & opening-5s acoustic prosody",
+      "architecture": "Deterministic ffprobe/ffmpeg + NumPy signal & opening-5s F0/cadence prosody analyzer + adaptive SQLite edit_policy (+ optional --vision VL)",
       "artifact": "models/edit_policy.json",
       "eval_artifact": "models/prismbench_leaderboard.json",
       "cli": "./lume cut",
       "status": "active_post_edit_critic",
       "metrics": {
-        "clips_audited": 24,
+        "clips_audited": 28,
         "spearman_vpm_vs_views": 0.6336,
         "spearman_score_vs_comments": 0.5919
       }
@@ -228,20 +254,26 @@
     {
       "display_name": "Lume Talhe 1.1",
       "id": "lume-talhe-1.1",
-      "target_window": "6 more audited clips (24/30)",
-      "upgrade": "Auto-learned edit_policy.json thresholds from >=30 mature clips in SQLite (building on live rho=+0.634 cuts/min signal)"
+      "target_window": "2 more audited clips (28/30)",
+      "upgrade": "Auto-learned edit_policy.json thresholds from >=30 mature clips in SQLite (building on live rho=+0.634 cuts/min signal + new opening-5s acoustic prosody logging)"
     },
     {
-      "display_name": "Lume Farol 2.3",
-      "id": "lume-farol-2.3",
-      "target_window": "~Dec 18-28",
-      "upgrade": "Multimodal-lite fusion adding zero-retention acoustic delivery + visual framing/motion probes + free Modal/Kaggle teacher bake-off with Qwen3-VL-Embedding-8B / Qwen4-35B-A3B"
+      "display_name": "Lume Farol 3.0",
+      "id": "lume-farol-3.0",
+      "target_window": "Friday Sprint (~Dec 11)",
+      "upgrade": "Multi-Teacher Cloud Committee + Dedicated Tail-Weighted Viral Breakout Head P(>=3k views) + 4-Beat Narrative Trajectory (Hook->Setup->Escalation->Payoff) + Zero-Shot 6-Dimension Viral Rubric + Multimodal Fusion (Opening-5s Acoustic Prosody + Qwen3.5-4B Visual Keyframes from external media archive + Talhe edit_metrics)"
+    },
+    {
+      "display_name": "Lume Quilate 1.1",
+      "id": "lume-quilate-1.1",
+      "target_window": "Friday Sprint (~Dec 11)",
+      "upgrade": "Upgrade A/B tie-breaker backbone to local Qwen3.5-4B with opening-5s hook & structured rubric tie-breaking"
     },
     {
       "display_name": "Lume Faisca 1.1",
       "id": "lume-faisca-1.1",
       "target_window": "after >=50 graded replies",
-      "upgrade": "Retrained Best-of-N Reply Quality Ranker calibrated on real 72h thread outcomes + owner gold edits"
+      "upgrade": "Cloud-distilled Target Scorer + Best-of-N Reply Quality Ranker calibrated on real 72h thread outcomes + owner gold edits"
     }
   ]
 }

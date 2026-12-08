@@ -21,8 +21,9 @@ import numpy as np
 from prism_bench import DATA_DIR, MODELS_DIR, _load_own_mature
 from score_candidates import load_model, score_record
 
+FAROL_2_3_PATH = MODELS_DIR / "lume_farol_2_3.json"
 FAROL_2_2_PATH = MODELS_DIR / "lume_farol_2_2.json"
-FAROL_PATH = FAROL_2_2_PATH if FAROL_2_2_PATH.exists() else (MODELS_DIR / "lume_farol_2_1.json")
+FAROL_PATH = FAROL_2_3_PATH if FAROL_2_3_PATH.exists() else (FAROL_2_2_PATH if FAROL_2_2_PATH.exists() else (MODELS_DIR / "lume_farol_2_1.json"))
 BATEIA_PATH = MODELS_DIR / "ranker_v2.json"
 EMB_CACHE = DATA_DIR / "qwen3_4b_embeddings.npz"
 HOOK_EMB_CACHE = DATA_DIR / "qwen3_4b_hook_embeddings.npz"

@@ -101,7 +101,7 @@ def _remote_extract_impl(
     tok.padding_side = "left" if "embedding" in model_id.lower() else "right"
 
     kwargs: dict[str, Any] = {
-        "device_map": "auto",
+        "device_map": {"": 0} if load_4bit else "auto",
         "trust_remote_code": True,
         "dtype": torch.bfloat16,
     }
@@ -221,14 +221,16 @@ try:
             "safetensors",
             "pillow",
             "einops",
-            "hf_transfer",
+            "tiktoken",
+            "xgrammar",
+            "hf_xet",
         )
-        .env({"HF_HUB_ENABLE_HF_TRANSFER": "1"})
+        .env({"HF_XET_HIGH_PERFORMANCE": "1"})
     )
     hf_vol = modal.Volume.from_name("lume-hf-cache", create_if_missing=True)
     app = modal.App("lume-cloud-teacher", image=image)
 
-    @app.function(gpu="L40S", timeout=1800, volumes={"/hf-cache": hf_vol})
+    @app.function(gpu="L40S", memory=32768, timeout=1800, volumes={"/hf-cache": hf_vol})
     def extract_l40s(
         payloads: list[dict[str, str]],
         model_id: str,
@@ -236,21 +238,23 @@ try:
         batch_size: int = 16,
         extract_hooks_for_all: bool = False,
     ) -> dict[str, Any]:
-        res = _remote_extract_impl(payloads, model_id, load_4bit, batch_size, extract_hooks_for_all)
-        hf_vol.commit()
-        return res
+        try:
+            return _remote_extract_impl(payloads, model_id, load_4bit, batch_size, extract_hooks_for_all)
+        finally:
+            hf_vol.commit()
 
-    @app.function(gpu="A100-80GB", timeout=1800, volumes={"/hf-cache": hf_vol})
+    @app.function(gpu="A100-80GB", memory=65536, timeout=1800, volumes={"/hf-cache": hf_vol})
     def extract_a100_80g(
         payloads: list[dict[str, str]],
         model_id: str,
-        load_4bit: bool = True,
-        batch_size: int = 8,
+        load_4bit: bool = False,
+        batch_size: int = 16,
         extract_hooks_for_all: bool = False,
     ) -> dict[str, Any]:
-        res = _remote_extract_impl(payloads, model_id, load_4bit, batch_size, extract_hooks_for_all)
-        hf_vol.commit()
-        return res
+        try:
+            return _remote_extract_impl(payloads, model_id, load_4bit, batch_size, extract_hooks_for_all)
+        finally:
+            hf_vol.commit()
 
     @app.local_entrypoint()
     def main(
