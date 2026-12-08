@@ -76,3 +76,19 @@ def test_canonical_model_alias_resolution():
     assert pb._canonical_model_id("v2.0_fused_qwen3_4b_probe") == "prism-oracle-2.0"
     assert pb._canonical_model_id("ranker_v2.2") == "prism-sieve-1.2"
     assert pb._canonical_model_id("prism-oracle-2.0") == "prism-oracle-2.0"
+
+
+def test_prism_lab_overview_contract():
+    import judge_app as ja
+    from storage_guard import PROJECT_ROOT
+
+    assert (PROJECT_ROOT / "models" / "registry.json").exists()
+    assert ja.LEADERBOARD_PATH == PROJECT_ROOT / "models" / "prismbench_leaderboard.json"
+    st = ja.AppState(
+        PROJECT_ROOT / "data" / "nonexistent.db",
+        PROJECT_ROOT / "data" / "nonexistent_c.db",
+        False,
+        None,
+        8765,
+    )
+    assert st.bench_status["running"] is False

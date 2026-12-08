@@ -43,6 +43,7 @@ from telemetry_db import DB_PATH, connect_db
 
 DIST_DIR = PROJECT_ROOT / "web" / "dist"
 REGISTRY_PATH = PROJECT_ROOT / "models" / "registry.json"
+LEADERBOARD_PATH = PROJECT_ROOT / "models" / "prismbench_leaderboard.json"
 SIEVE_PATH = PROJECT_ROOT / "models" / "ranker_v2.json"
 MAX_BODY = 64 * 1024
 WEB_DIR = PROJECT_ROOT / "web"
@@ -186,6 +187,37 @@ class AppState:
         self.last_weight_update = 0.0
         self.keeper: PoolKeeper | None = None
         self.seen_clients: dict[str, dict[str, Any]] = {}  # client_id -> response, so UI retries never double-save
+        self.bench_status: dict[str, Any] = {"running": False, "last": None, "error": None}
+
+    def start_bench(self) -> dict[str, Any]:
+        with self.lock:
+            if self.bench_status.get("running"):
+                return {"started": False, "bench": dict(self.bench_status)}
+            self.bench_status["running"] = True
+            self.bench_status["error"] = None
+
+        def _worker() -> None:
+            try:
+                proc = subprocess.run(
+                    [sys.executable, str(PROJECT_ROOT / "scripts" / "prism_bench.py")],
+                    cwd=str(PROJECT_ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                )
+                if proc.returncode != 0:
+                    err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip().splitlines()[-1]
+                    self.bench_status["error"] = err[:240]
+                else:
+                    self.bench_status["last"] = time.strftime("%H:%M")
+                    self.bench_status["error"] = None
+            except Exception as exc:
+                self.bench_status["error"] = str(exc)[:240]
+            finally:
+                self.bench_status["running"] = False
+
+        threading.Thread(target=_worker, daemon=True, name="prism-bench").start()
+        return {"started": True, "bench": dict(self.bench_status)}
 
     def cfg(self) -> dict[str, Any]:
         return load_config(CONFIG_PATH)
@@ -340,6 +372,14 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                         conn.close()
                 if u.path == "/api/registry":
                     return self._json(json.loads(REGISTRY_PATH.read_text(encoding="utf-8")))
+                if u.path == "/api/overview":
+                    reg = json.loads(REGISTRY_PATH.read_text(encoding="utf-8")) if REGISTRY_PATH.exists() else {}
+                    lb = json.loads(LEADERBOARD_PATH.read_text(encoding="utf-8")) if LEADERBOARD_PATH.exists() else None
+                    return self._json({
+                        "registry": reg,
+                        "leaderboard": lb,
+                        "bench": dict(state.bench_status),
+                    })
                 if u.path == "/api/sieve-model":
                     return self._json(json.loads(SIEVE_PATH.read_text(encoding="utf-8")))
                 if u.path == "/api/lan":
@@ -411,6 +451,8 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                     return self._json(lab_score(body))
                 if u.path == "/api/weights/update":
                     return self._json(state.maybe_update_weights(force=True) or {})
+                if u.path == "/api/bench/run":
+                    return self._json(state.start_bench())
                 return self._json({"error": "not found"}, 404)
             except ValueError as exc:
                 return self._json({"error": str(exc)}, 400)
@@ -494,6 +536,7 @@ def main() -> int:
     p.add_argument("--comments-db", type=Path, default=COMMENTS_DB_PATH)
     p.add_argument("--no-browser", action="store_true", help="Don't open the browser on start.")
     p.add_argument("--no-refill", action="store_true", help="Don't start the background pool keeper / Ollama.")
+    p.add_argument("--section", default="julgar", choices=["julgar", "modelos", "numeros", "bancada"], help="Initial section to open in the browser.")
     args = p.parse_args()
     ensure_ui()
     ollama_proc = None if args.no_refill else ensure_ollama()
@@ -513,10 +556,10 @@ def main() -> int:
         if not args.no_browser:
             webbrowser.open(f"http://127.0.0.1:{args.port}/")
         return 0
-    local_url = f"http://127.0.0.1:{args.port}/"
-    print(f"\nPrism Judge: {local_url}")
+    local_url = f"http://127.0.0.1:{args.port}/#/{args.section}"
+    print(f"\nPrism Lab: {local_url}")
     if args.lan:
-        print(f"Phone (same Wi-Fi): http://{lan_ip()}:{args.port}/?k={key}   (or scan the QR in Números)")
+        print(f"Phone (same Wi-Fi): http://{lan_ip()}:{args.port}/?k={key}#/{args.section}   (or scan the QR in Números)")
         print("LAN mode: anyone on this network with the key can read comments.")
     print("Stop with Ctrl+C. Judgments are saved as you answer.\n")
     if not args.no_refill:

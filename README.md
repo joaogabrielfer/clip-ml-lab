@@ -58,7 +58,9 @@ clip-ml-lab/
 ├── AGENTS.md                          # Concise context & operating invariants for autonomous agents
 ├── README.md                          # Project overview, Prism family benchmarks, and quick start
 ├── ARCHITECTURE.md                    # Data schemas, normalization, validation protocol, and guardrails
-├── Makefile                           # Standardized lab commands (make check, make bench, make audit, make test)
+├── Makefile                           # Standardized lab commands (make check, make bench, make lab, make clean)
+├── lab                                # One-command launcher for Prism Lab local web hub (#/modelos)
+├── judge                              # One-command launcher for Prism Judge judging mode (#/julgar)
 ├── pyproject.toml                     # Package metadata, pytest & ruff configuration
 ├── .github/workflows/ci.yml           # Automated GitHub Actions CI (repo hygiene audit + pytest suite)
 ├── .env.example                       # Template for local private archive/profile paths (.env is gitignored)
@@ -145,14 +147,15 @@ clip-ml-lab/
 
 ---
 
-## Prism Judge — Local Human-in-the-Loop Judging App
+## Prism Lab & Prism Judge — Unified Local Control Center
 
 ```bash
-./judge          # http://127.0.0.1:8765 (this machine only), opens the browser
-./judge --lan    # also the phone on the same Wi-Fi: open the printed URL or scan the QR in Números
+./lab            # http://127.0.0.1:8765/#/modelos (Modelos & PrismBench hub, opens browser)
+./judge          # http://127.0.0.1:8765/#/julgar  (jumps straight into judging)
+./lab --lan      # also reachable from your phone on the same Wi-Fi (link + QR in Números)
 ```
 
-One command does everything: it rebuilds `web/dist` when the UI changed (`npm install` on first run), starts a local Ollama if it is installed, and a background keeper refreshes outcomes and refills each queue (reply pairs via Prism Reply, worth-replying, blind clip pairs) when it runs low — also immediately when a queue runs dry. The LAN key is stable per machine (`data/judge_lan_key`, gitignored), so the phone's saved link keeps working. Manual refill is still available: `python3 scripts/judge_pool.py --replies 20 --worth --clips 40`.
+One local web app hosts the whole lab (**Modelos & PrismBench** across all `Prism` models with an in-browser **Rodar PrismBench** trigger, **Julgar** for fast human-in-the-loop labeling, **Números** for learned trust weights & QR code, and **Bancada** for interactive clip/SRT testing). One command rebuilds `web/dist` when `web/` changed, starts local Ollama if installed, and keeps judging queues filled in the background. The LAN key is stable per machine (`data/judge_lan_key`, gitignored). Manual refill is still available: `python3 scripts/judge_pool.py --replies 20 --worth --clips 40`.
 
 * **Tasks** ([`models/judge_tasks.json`](models/judge_tasks.json)): reply A vs B on the same comment (5-point scale + *nenhuma presta* with reasons, *não responderia*, *reescrever* → gold SFT example, *pular*), "worth replying?" (sim / talvez / não, swipe on phones), and blind clip A vs B (known-outcome pairs + scout candidates graded later). New tasks are a registry entry + a small renderer.
 * **Data quality:** randomized sides, ~5% swapped repeats (self-consistency, position bias), visible-time latency with fast-answer down-weighting, active selection of model-uncertain / disagreeing items, and format experiments compared in the stats page.

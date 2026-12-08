@@ -1,9 +1,9 @@
-// Hash router: #/julgar/<task>, #/numeros, #/bancada/<tab>
+// Hash router: #/julgar/<task>, #/modelos/<tab>, #/numeros, #/bancada/<tab>
 export const route = $state({ view: "julgar", arg: "" });
 
 function parse() {
   const [, view = "julgar", arg = ""] = (window.location.hash || "#/julgar").split("/");
-  route.view = ["julgar", "numeros", "bancada"].includes(view) ? view : "julgar";
+  route.view = ["julgar", "modelos", "numeros", "bancada"].includes(view) ? view : "julgar";
   route.arg = decodeURIComponent(arg || "");
 }
 

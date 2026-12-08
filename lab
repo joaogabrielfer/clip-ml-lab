@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# Prism Lab local control center (Modelos & PrismBench + Julgar + Números + Bancada).
+#   ./lab          this computer only (opens Modelos & PrismBench)
+#   ./lab --lan    also the phone on the same Wi-Fi
+cd "$(dirname "$0")" && exec python3 -u scripts/judge_app.py --section modelos "$@"

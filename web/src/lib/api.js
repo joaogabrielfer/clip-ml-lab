@@ -51,6 +51,8 @@ export const api = {
   weights: () => call("GET", "/api/weights"),
   updateWeights: () => call("POST", "/api/weights/update", {}),
   registry: () => call("GET", "/api/registry"),
+  overview: () => call("GET", "/api/overview"),
+  runBench: () => call("POST", "/api/bench/run", {}),
   lan: () => call("GET", "/api/lan"),
   lab: (title, transcript, duration_sec, subtitles, alt_titles = []) =>
     call("POST", "/api/lab/score", { title, transcript, duration_sec, subtitles, alt_titles }),

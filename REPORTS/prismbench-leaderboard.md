@@ -1,6 +1,6 @@
 # PrismBench 1.0 — Official Multi-Track Leaderboard
 
-**Generated:** `2026-12-08T16:00:29.885304+00:00` · **Active Champion:** `prism-oracle-2.0` · **Promotion Gates:** `ALL PASSED`
+**Generated:** `2026-12-08T16:25:19.661224+00:00` · **Active Champion:** `prism-oracle-2.0` · **Promotion Gates:** `ALL PASSED`
 
 ---
 
@@ -8,8 +8,9 @@
 
 | Model ID | 5-Fold CV Acc (95% CI) | CV `>=60s` | CV EVQA (`0.6·ρ+0.4·r`) | CV Comments `ρ` | CV ECE / Brier | Blind Temporal (`id/src overlap=0`) | Blind `>=60s` | Tier A/B vs C Lift |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `prism-oracle-2.0` | **59.79%** [57.5%, 62.1%] | 60.06% | +0.3187 | +0.2697 | 0.0709 / 0.2504 | **73.91%** (`n=92`) | 47.83% | 28.1× |
-| `prism-oracle-2.0-pca16-ge60` | 60.01% [57.9%, 62.2%] | 66.05% | +0.2780 | +0.1875 | 0.0786 / 0.2383 | 70.65% (`n=92`) | 69.57% | 12.8× |
+| `prism-oracle-2.1-candidate` | 63.64% [61.6%, 65.6%] | 68.21% | +0.3433 | +0.2808 | 0.0466 / 0.2317 | 80.17% (`n=116`) | 86.00% | 30.1× |
+| `prism-oracle-2.0` | **62.77%** [60.7%, 64.6%] | 66.54% | +0.3111 | +0.2494 | 0.043 / 0.2358 | **75.00%** (`n=116`) | 80.00% | 4.0× |
+| `prism-oracle-2.0-pca16-ge60` | 65.35% [63.4%, 67.3%] | 69.78% | +0.2907 | +0.1700 | 0.0324 / 0.2176 | 72.41% (`n=116`) | 80.00% | 24.2× |
 | `prism-sieve-1.2` | 57.39% [55.4%, 59.3%] | 62.29% | +0.2393 | +0.1920 | 0.0911 / 0.26 | 80.17% (`n=116`) | 84.00% | 3.1× |
 | `prism-sieve-1.0` | 60.52% [58.5%, 62.5%] | 67.56% | +0.2839 | +0.2444 | 0.0709 / 0.2501 | 81.90% (`n=116`) | 85.00% | 27.9× |
 | `baseline-duration-only` | 51.94% [50.1%, 54.0%] | 55.31% | +0.3298 | +0.1340 | 0.0492 / 0.2527 | 54.31% (`n=116`) | 53.00% | 8.4× |
@@ -21,8 +22,9 @@
 | Model ID | All Pairs (`>=3.2×`) | High-Contrast (`>=10×`) | Brier | ECE |
 | :--- | :---: | :---: | :---: | :---: |
 | `prism-sieve-1.2` | 51.98% (`n=252`) | 50.79% (`n=126`) | 0.2734 | 0.1458 |
-| `prism-oracle-2.0` | 52.38% (`n=252`) | 52.38% (`n=126`) | 0.2936 | 0.1569 |
-| `prism-oracle-2.0-pca16-ge60` | 46.03% (`n=252`) | 44.44% (`n=126`) | 0.286 | 0.1671 |
+| `prism-oracle-2.0` | 55.56% (`n=252`) | 58.73% (`n=126`) | 0.2746 | 0.1301 |
+| `prism-oracle-2.0-pca16-ge60` | 45.63% (`n=252`) | 44.44% (`n=126`) | 0.2931 | 0.1895 |
+| `prism-oracle-2.1-candidate` | 53.57% (`n=252`) | 53.97% (`n=126`) | 0.2707 | 0.1251 |
 | `prism-duel-1.0` | 52.00% (`n=150`) | — | 0.2766 | — |
 | `prism-duel-1.0-qlora` | 50.67% (`n=150`) | — | 0.3148 | — |
 
@@ -34,11 +36,18 @@
 | `prism-oracle-2.0` | `33` | `21` | 75.0% (`n=104`) | +0.4401 | 21.4 | `0` |
 | `prism-sieve-1.2` | `33` | `21` | 79.3% (`n=104`) | +0.5187 | 23.4 | `0` |
 
-## Track 5 & 6 — Ecosystem Health & Promotion Gates
+## Track 5 — Full Companion Model Suite (`Reply`, `Cutter`, `Quill`, `Judge`)
 
-* **Prism Reply 1.0:** Target Scorer 5-Fold AUC = `0.7661` · Reply Ranker OOF Acc = `0.5769` (`owner=0.875`).
-* **Prism Cutter 1.0:** `24` clips audited (`80.0%` toward `Prism Cutter 1.1` auto-learning threshold).
-* **Prism Judge 1.0:** `170` active human judgments across `3` learned weight versions (`{'clip_ab': 10, 'reply_ab': 103, 'worth_reply': 57}`).
+| Model / Component | Primary Metric | Baseline / Reference | Sample / Readiness | Status |
+| :--- | :--- | :--- | :--- | :---: |
+| `prism-reply-target-1.0` | AUC `≥1` = `0.7661` · PR-AUC `≥3` = `0.5299` · Low-likes AUC = `0.6311` | Heuristic AUC `0.7487` / PR-AUC `≥3` `0.3786` | `425` comments / `44` clips | `PROMOTED` |
+| `prism-reply-ranker-1.0` | OOF All = `0.5538` · Engagement = `0.5511` · **Owner = `0.6389`** | Heuristic All `0.5894` / Owner `0.3889` | `1152` pairs (`36` owner) | `GATED` |
+| `prism-cutter-1.0` | Median score = `88.0` · Dead air = `0.1s` · Cuts/min = `7.2` | `ρ(score, views)` = `0.417` (`n=12`) | `24/30` (`80.0%` to `1.1`) | `ACTIVE` |
+| `prism-quill-1.0` | Factual-overlap gate = `92.0%` · Median latency = `9.04s` | Title score inflation = `0.0` | `25` variants / `5` clips | `ACTIVE` |
+| `prism-judge-1.0` | Active judgments = `165` · Weight ver = `jw-20261205T201118-29f495` (`3` versions) | Tasks: `{'reply_ab': 98, 'worth_reply': 57, 'clip_ab': 10}` | Reply exp arms: `{'control_holdout': 2, 'treated': 4}` | `ACTIVE` |
+
+## Track 6 — Ops, Safety & Promotion Gates
+
 * **Safety & Integrity:** Registry models = `8` · Missing artifacts = `0` · Residual media = `0`.
 
 ### Promotion Gate Checklist

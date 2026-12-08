@@ -335,7 +335,8 @@ Public `yt-dlp --write-comments --skip-download -J` (nothing written to disk) ov
 Local web app where the owner judges ~50 items/day (~5 s each) on desktop (keys `1`–`5`, `N` nenhuma presta, `X` não responderia, `E` reescrever, `S` pular, `Z` desfazer) or phone (thumb bar + swipe). Full design and open questions: [`REPORTS/09-prism-judge.md`](../REPORTS/09-prism-judge.md).
 
 ```bash
-./judge [--lan]                                         # all-in-one: rebuilds stale UI, starts Ollama, auto-refills low queues, opens browser
+./lab [--lan]                                           # unified local Prism Lab web hub (opens Modelos & PrismBench)
+./judge [--lan]                                         # all-in-one: rebuilds stale UI, starts Ollama, auto-refills low queues, opens Julgar
 python3 scripts/judge_pool.py --replies 20 --worth --clips 40   # manual pool refill: Prism Reply drafts (local Ollama), comments, blind clip pairs
 python3 scripts/judge_pool.py --clip-scout data/staging/scout_<date>.jsonl   # optional: unposted scout candidates
 python3 scripts/judge_pool.py --refresh-outcomes        # grade scout pairs once both clips matured (>=168h)

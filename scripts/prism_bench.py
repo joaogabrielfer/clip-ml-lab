@@ -504,46 +504,231 @@ def eval_prospective_live() -> dict[str, Any]:
 # Track 5: Ecosystem Health (Reply, Cutter, Quill, Judge)
 # ---------------------------------------------------------------------------
 
-def eval_ecosystem_health() -> dict[str, Any]:
+def _safe_spearman(xs: list[float], ys: list[float]) -> float | None:
+    if len(xs) < 5:
+        return None
+    r = spearman_rho(np.asarray(ys, dtype=np.float64), np.asarray(xs, dtype=np.float64))
+    return None if r is None or not math.isfinite(r) else round(float(r), 4)
+
+
+def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     reg = json.loads((MODELS_DIR / "registry.json").read_text(encoding="utf-8")) if (MODELS_DIR / "registry.json").exists() else {}
     out: dict[str, Any] = {}
 
-    # Reply metrics from registry / model artifacts
+    # 1. Prism Reply 1.0 (Target Scorer + Reply Quality Ranker + Live Causal Experiment)
     reply_entry = next((m for m in reg.get("models", []) if m.get("id") == "prism-reply-1.0"), {})
-    out["prism-reply-1.0"] = {
-        "target_scorer": (reply_entry.get("target_scorer") or {}).get("metrics") or {},
-        "reply_ranker": (reply_entry.get("reply_ranker") or {}).get("metrics") or {},
+    ts_path = MODELS_DIR / "reply_target_scorer.json"
+    rr_path = MODELS_DIR / "reply_ranker.json"
+    ts_art = json.loads(ts_path.read_text(encoding="utf-8")) if ts_path.exists() else {}
+    rr_art = json.loads(rr_path.read_text(encoding="utf-8")) if rr_path.exists() else {}
+
+    ts_dt = (ts_art.get("cv_candidates") or {}).get("decision_time") or {}
+    ts_base = (ts_art.get("cv_baselines") or {}).get("heuristic_priority_current_queue") or {}
+    ts_summary = {
+        "promoted": ts_art.get("promoted"),
+        "trained_at_utc": ts_art.get("trained_at_utc"),
+        "n_eligible": ts_art.get("n_eligible"),
+        "n_clips": ts_art.get("n_clips"),
+        "base_rate_ge1": ts_art.get("base_rate_ge1_eligible"),
+        "queue_min_score": ts_art.get("queue_min_score"),
+        "group_5fold_auc_ge1": ts_dt.get("auc_ge1") or (reply_entry.get("target_scorer") or {}).get("metrics", {}).get("group_5fold_auc_ge1"),
+        "group_5fold_pr_auc_ge1": ts_dt.get("pr_auc_ge1"),
+        "group_5fold_pr_auc_ge3": ts_dt.get("pr_auc_ge3"),
+        "low_likes_auc_ge1": ts_dt.get("low_likes_auc_ge1"),
+        "precision_top10pct": ts_dt.get("precision_top10pct"),
+        "baseline_heuristic_auc_ge1": ts_base.get("auc_ge1"),
+        "baseline_heuristic_pr_auc_ge3": ts_base.get("pr_auc_ge3"),
+        "tiers_oof": ts_art.get("tiers_oof") or {},
+    }
+    rr_m = rr_art.get("metrics") or (reply_entry.get("reply_ranker") or {}).get("metrics") or {}
+    rr_summary = {
+        "promoted": rr_art.get("promoted"),
+        "trained_at_utc": rr_art.get("trained_at_utc"),
+        "l2_lambda": rr_art.get("l2_lambda"),
+        **rr_m,
+        "top_weights": (rr_art.get("top_weights") or [])[:6],
     }
 
-    # Quill metrics
-    quill_entry = next((m for m in reg.get("models", []) if m.get("id") == "prism-quill-1.0"), {})
-    out["prism-quill-1.0"] = quill_entry.get("metrics") or {}
+    comments_stats: dict[str, Any] = {}
+    cdb_path = DATA_DIR / "comments_telemetry.db"
+    if cdb_path.exists():
+        cc = sqlite3.connect(str(cdb_path))
+        try:
+            by_src = {str(r[0]): int(r[1]) for r in cc.execute("SELECT source_type, COUNT(*) FROM comments GROUP BY source_type")}
+            exp_arms = {str(r[0]): int(r[1]) for r in cc.execute("SELECT treatment_group, COUNT(*) FROM comment_experiments GROUP BY treatment_group")}
+            draft_st = {str(r[0]): int(r[1]) for r in cc.execute("SELECT status, COUNT(*) FROM reply_drafts GROUP BY status")}
+            n_posted = int(cc.execute("SELECT COUNT(*) FROM our_replies").fetchone()[0])
+            n_ext_ch = int(cc.execute("SELECT COUNT(*) FROM external_channels").fetchone()[0])
+            n_ext_vid = int(cc.execute("SELECT COUNT(*) FROM harvested_videos").fetchone()[0])
+            comments_stats = {
+                "comments_total": sum(by_src.values()),
+                "comments_by_source": by_src,
+                "external_channels": n_ext_ch,
+                "harvested_videos": n_ext_vid,
+                "drafts_by_status": draft_st,
+                "experiment_arms": exp_arms,
+                "posted_replies": n_posted,
+                "tau_hat_ready": exp_arms.get("treated", 0) >= 5 and exp_arms.get("control_holdout", 0) >= 5,
+            }
+        except sqlite3.Error:
+            comments_stats = {}
+        finally:
+            cc.close()
 
-    # Cutter & Judge live SQLite counts
+    out["prism-reply-1.0"] = {
+        "target_scorer": ts_summary,
+        "reply_ranker": rr_summary,
+        "experiment": comments_stats,
+    }
+
+    # 2. Prism Quill 1.0 (Grounding Gate & Latency Benchmark)
+    quill_entry = next((m for m in reg.get("models", []) if m.get("id") == "prism-quill-1.0"), {})
+    p2_path = MODELS_DIR / "phase2_benchmark.json"
+    if p2_path.exists():
+        p2 = json.loads(p2_path.read_text(encoding="utf-8"))
+        out["prism-quill-1.0"] = {
+            "llm_model": p2.get("llm_model"),
+            "n_clips_tested": p2.get("n_clips_tested"),
+            "total_variants_generated": p2.get("total_variants_generated"),
+            "total_variants_passed_factual_gate": p2.get("total_variants_passed_factual_gate"),
+            "factual_gate_pass_rate": p2.get("factual_gate_pass_rate"),
+            "median_latency_sec": p2.get("median_latency_sec"),
+            "mean_score_lift_vs_baseline": p2.get("mean_score_lift_vs_baseline"),
+            "en_export_tested": len(p2.get("en_export_checks") or []),
+        }
+    else:
+        out["prism-quill-1.0"] = quill_entry.get("metrics") or {}
+
+    # 3. Prism Cutter 1.0 (Post-Edit QA Audit + Live Correlation with Views)
     db_path = DATA_DIR / "clip_telemetry.db"
+    views_by_id: dict[str, float] = {}
+    comments_by_id: dict[str, float] = {}
+    if own_mature:
+        for r in own_mature:
+            lm = r.get("latest_metrics") or {}
+            v = float(lm.get("views") or r.get("views") or 0.0)
+            c = float(lm.get("comments") or r.get("comments") or 0.0)
+            if v > 0:
+                lv, lc = math.log1p(v), math.log1p(c)
+                for key in (str(r.get("clip_id") or ""), str(r.get("folder") or "")):
+                    if key:
+                        views_by_id[key] = lv
+                        comments_by_id[key] = lc
+
     if db_path.exists():
         conn = sqlite3.connect(str(db_path))
         try:
-            edit_rows = conn.execute("SELECT edit_status, COUNT(*), AVG(edit_score_0_100) FROM edit_metrics GROUP BY edit_status").fetchall()
-            edit_total = sum(r[1] for r in edit_rows)
+            edit_rows = conn.execute(
+                "SELECT clip_id, edit_status, edit_score_0_100, first_speech_delay_sec, "
+                "overall_rms_db, visual_changes_per_min, longest_static_shot_sec FROM edit_metrics"
+            ).fetchall()
+            edit_total = len(edit_rows)
+            by_status_acc: dict[str, list[float]] = defaultdict(list)
+            scores_all, delays_all, rms_all, vpm_all, static_all = [], [], [], [], []
+            mat_scores, mat_vpm, mat_delays, mat_views, mat_comms = [], [], [], [], []
+            for cid, st, sc, delay, rms, vpm, stat in edit_rows:
+                by_status_acc[str(st)].append(float(sc or 0.0))
+                if sc is not None:
+                    scores_all.append(float(sc))
+                if delay is not None:
+                    delays_all.append(float(delay))
+                if rms is not None:
+                    rms_all.append(float(rms))
+                if vpm is not None:
+                    vpm_all.append(float(vpm))
+                if stat is not None:
+                    static_all.append(float(stat))
+                if str(cid) in views_by_id and sc is not None:
+                    mat_scores.append(float(sc))
+                    mat_vpm.append(float(vpm or 0.0))
+                    mat_delays.append(float(delay or 0.0))
+                    mat_views.append(views_by_id[str(cid)])
+                    mat_comms.append(comments_by_id[str(cid)])
+
             out["prism-cutter-1.0"] = {
                 "clips_audited": edit_total,
+                "mature_matched": len(mat_views),
+                "target_clips_for_1_1": 30,
                 "progress_to_cutter_1_1_pct": round(min(100.0, 100.0 * edit_total / 30.0), 1),
-                "by_status": {str(r[0]): {"n": int(r[1]), "mean_score": round(float(r[2] or 0.0), 1)} for r in edit_rows},
+                "median_edit_score": round(float(np.median(scores_all)), 1) if scores_all else None,
+                "median_first_speech_delay_sec": round(float(np.median(delays_all)), 2) if delays_all else None,
+                "median_rms_db": round(float(np.median(rms_all)), 1) if rms_all else None,
+                "median_visual_changes_per_min": round(float(np.median(vpm_all)), 1) if vpm_all else None,
+                "median_longest_static_shot_sec": round(float(np.median(static_all)), 1) if static_all else None,
+                "spearman_score_vs_views": _safe_spearman(mat_scores, mat_views),
+                "spearman_vpm_vs_views": _safe_spearman(mat_vpm, mat_views),
+                "spearman_delay_vs_views": _safe_spearman(mat_delays, mat_views),
+                "spearman_score_vs_comments": _safe_spearman(mat_scores, mat_comms),
+                "by_status": {
+                    st: {"n": len(vals), "mean_score": round(float(np.mean(vals)), 1)}
+                    for st, vals in by_status_acc.items()
+                },
             }
         except sqlite3.Error:
             out["prism-cutter-1.0"] = {"clips_audited": 0}
 
+        # 4. Prism Judge 1.0 (Live Trust Weights, Consistency & Bias)
         try:
-            j_rows = conn.execute("SELECT task_type, COUNT(*) FROM human_judgments WHERE COALESCE(undone, 0) = 0 GROUP BY task_type").fetchall()
+            import judge_db as jdb
+            from judge_weights import CONFIG_PATH as JUDGE_CFG_PATH, load_config as load_judge_cfg
+
+            conn.row_factory = sqlite3.Row
+            jcfg = load_judge_cfg(JUDGE_CFG_PATH)
+            jst = jdb.stats(conn, jcfg)
             wv_count = conn.execute("SELECT COUNT(*) FROM judge_weight_versions").fetchone()[0]
             out["prism-judge-1.0"] = {
-                "total_active_judgments": sum(r[1] for r in j_rows),
-                "by_task": {str(r[0]): int(r[1]) for r in j_rows},
+                "total_active_judgments": int(jst.get("total", 0)),
+                "today": int(jst.get("today", 0)),
+                "daily_target": int(jst.get("daily_target", 50)),
+                "streak_days": int(jst.get("streak_days", 0)),
+                "weight_version": jst.get("weight_version"),
                 "weight_versions": int(wv_count),
+                "by_task": {t["task_type"]: int(t["n_total"]) for t in jst.get("tasks", [])},
+                "tasks": [
+                    {
+                        "task_type": t["task_type"],
+                        "label": t["label"],
+                        "n_total": int(t["n_total"]),
+                        "pool_open": int(t["pool_open"]),
+                        "prior_weight": t["prior_weight"],
+                        "weight_all": (t.get("weight") or {}).get("all", t["prior_weight"]),
+                        "outcome_n": (t.get("outcome_accuracy") or {}).get("n", 0),
+                        "outcome_raw": (t.get("outcome_accuracy") or {}).get("raw"),
+                        "outcome_posterior": (t.get("outcome_accuracy") or {}).get("posterior"),
+                        "outcome_ci": (t.get("outcome_accuracy") or {}).get("ci"),
+                        "repeat_n": (t.get("consistency") or {}).get("n", 0),
+                        "repeat_agreement": (t.get("consistency") or {}).get("agreement"),
+                        "position_left_rate": (t.get("position_bias") or {}).get("left_rate"),
+                        "median_latency_ms": (t.get("latency") or {}).get("median_ms"),
+                    }
+                    for t in jst.get("tasks", [])
+                ],
+            }
+        except Exception:
+            try:
+                j_rows = conn.execute(
+                    "SELECT task_type, COUNT(*) FROM human_judgments WHERE COALESCE(undone, 0) = 0 GROUP BY task_type"
+                ).fetchall()
+                wv_count = conn.execute("SELECT COUNT(*) FROM judge_weight_versions").fetchone()[0]
+                out["prism-judge-1.0"] = {
+                    "total_active_judgments": sum(r[1] for r in j_rows),
+                    "by_task": {str(r[0]): int(r[1]) for r in j_rows},
+                    "weight_versions": int(wv_count),
+                }
+            except sqlite3.Error:
+                out["prism-judge-1.0"] = {"total_active_judgments": 0}
+
+        # 5. Live Telemetry Store Summary
+        try:
+            out["telemetry_store"] = {
+                "clips": int(conn.execute("SELECT COUNT(*) FROM clips").fetchone()[0]),
+                "daily_metrics": int(conn.execute("SELECT COUNT(*) FROM daily_metrics").fetchone()[0]),
+                "intraday_metrics": int(conn.execute("SELECT COUNT(*) FROM intraday_metrics").fetchone()[0]),
+                "predictions": int(conn.execute("SELECT COUNT(*) FROM predictions").fetchone()[0]),
+                "edit_metrics": int(conn.execute("SELECT COUNT(*) FROM edit_metrics").fetchone()[0]),
             }
         except sqlite3.Error:
-            out["prism-judge-1.0"] = {"total_active_judgments": 0}
+            pass
         conn.close()
     return out
 
@@ -631,6 +816,7 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
     cv_map = lb["tracks"]["own_5fold_cv"]["models"]
     bt_map = lb["tracks"]["own_blind_temporal"]["models"]
     order = [
+        "prism-oracle-2.1-candidate",
         "prism-oracle-2.0",
         "prism-oracle-2.0-pca16-ge60",
         "prism-sieve-1.2",
@@ -707,13 +893,28 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
     eco = lb["tracks"]["ecosystem_health"]
     ops = lb["tracks"]["ops_and_safety"]
     gates = lb["promotion_gates"]["gates"]
+    rep = eco.get("prism-reply-1.0") or {}
+    rts = rep.get("target_scorer") or {}
+    rrk = rep.get("reply_ranker") or {}
+    rexp = rep.get("experiment") or {}
+    cut = eco.get("prism-cutter-1.0") or {}
+    qui = eco.get("prism-quill-1.0") or {}
+    jdg = eco.get("prism-judge-1.0") or {}
+
     lines.extend([
         "",
-        "## Track 5 & 6 — Ecosystem Health & Promotion Gates",
+        "## Track 5 — Full Companion Model Suite (`Reply`, `Cutter`, `Quill`, `Judge`)",
         "",
-        f"* **Prism Reply 1.0:** Target Scorer 5-Fold AUC = `{eco.get('prism-reply-1.0', {}).get('target_scorer', {}).get('group_5fold_auc_ge1', '—')}` · Reply Ranker OOF Acc = `{eco.get('prism-reply-1.0', {}).get('reply_ranker', {}).get('oof_acc_all', '—')}` (`owner={eco.get('prism-reply-1.0', {}).get('reply_ranker', {}).get('oof_acc_owner', '—')}`).",
-        f"* **Prism Cutter 1.0:** `{eco.get('prism-cutter-1.0', {}).get('clips_audited', 0)}` clips audited (`{eco.get('prism-cutter-1.0', {}).get('progress_to_cutter_1_1_pct', 0)}%` toward `Prism Cutter 1.1` auto-learning threshold).",
-        f"* **Prism Judge 1.0:** `{eco.get('prism-judge-1.0', {}).get('total_active_judgments', 0)}` active human judgments across `{eco.get('prism-judge-1.0', {}).get('weight_versions', 0)}` learned weight versions (`{eco.get('prism-judge-1.0', {}).get('by_task', {})}`).",
+        "| Model / Component | Primary Metric | Baseline / Reference | Sample / Readiness | Status |",
+        "| :--- | :--- | :--- | :--- | :---: |",
+        f"| `prism-reply-target-1.0` | AUC `≥1` = `{rts.get('group_5fold_auc_ge1', '—')}` · PR-AUC `≥3` = `{rts.get('group_5fold_pr_auc_ge3', '—')}` · Low-likes AUC = `{rts.get('low_likes_auc_ge1', '—')}` | Heuristic AUC `{rts.get('baseline_heuristic_auc_ge1', '—')}` / PR-AUC `≥3` `{rts.get('baseline_heuristic_pr_auc_ge3', '—')}` | `{rts.get('n_eligible', '—')}` comments / `{rts.get('n_clips', '—')}` clips | `{'PROMOTED' if rts.get('promoted') else 'FALLBACK'}` |",
+        f"| `prism-reply-ranker-1.0` | OOF All = `{rrk.get('oof_acc_all', '—')}` · Engagement = `{rrk.get('oof_acc_engagement', '—')}` · **Owner = `{rrk.get('oof_acc_owner', '—')}`** | Heuristic All `{rrk.get('baseline_heuristic_all', '—')}` / Owner `{rrk.get('baseline_heuristic_owner', '—')}` | `{rrk.get('n_pairs_total', '—')}` pairs (`{rrk.get('n_pairs_owner', 0)}` owner) | `{'PROMOTED' if rrk.get('promoted') else 'GATED'}` |",
+        f"| `prism-cutter-1.0` | Median score = `{cut.get('median_edit_score', '—')}` · Dead air = `{cut.get('median_first_speech_delay_sec', '—')}s` · Cuts/min = `{cut.get('median_visual_changes_per_min', '—')}` | `ρ(score, views)` = `{cut.get('spearman_score_vs_views', '—')}` (`n={cut.get('mature_matched', 0)}`) | `{cut.get('clips_audited', 0)}/30` (`{cut.get('progress_to_cutter_1_1_pct', 0)}%` to `1.1`) | `ACTIVE` |",
+        f"| `prism-quill-1.0` | Factual-overlap gate = `{(qui.get('factual_gate_pass_rate') or 0)*100:.1f}%` · Median latency = `{qui.get('median_latency_sec', '—')}s` | Title score inflation = `{qui.get('mean_score_lift_vs_baseline', 0.0)}` | `{qui.get('total_variants_generated', '—')}` variants / `{qui.get('n_clips_tested', '—')}` clips | `ACTIVE` |",
+        f"| `prism-judge-1.0` | Active judgments = `{jdg.get('total_active_judgments', 0)}` · Weight ver = `{jdg.get('weight_version', '—')}` (`{jdg.get('weight_versions', 0)}` versions) | Tasks: `{jdg.get('by_task', {})}` | Reply exp arms: `{rexp.get('experiment_arms', {})}` | `ACTIVE` |",
+        "",
+        "## Track 6 — Ops, Safety & Promotion Gates",
+        "",
         f"* **Safety & Integrity:** Registry models = `{ops['registry_models_count']}` · Missing artifacts = `{len(ops['missing_active_artifacts'])}` · Residual media = `{ops['forbidden_media_found']}`.",
         "",
         "### Promotion Gate Checklist",
@@ -945,6 +1146,75 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
             ext_val_s = fe_t.transform(ext_val_emb, emb_map) @ w_et
             ext_models[mid] = _eval_unseen_ext({str(r["clip_id"]): float(s) for r, s in zip(ext_val_emb, ext_val_s)})
 
+        # 4b. Prism Oracle 2.1 Candidate: PCA-16 + Stylometry-11 + >=10x High-Contrast Transfer + Core-8 Sieve Hybrid
+        ext_pairs_10x_emb = _build_ext_pairs(ext_train_emb, min_ratio=10.0, max_per_ch=25, seed=seed)
+        oof_21 = np.zeros(len(own_emb), dtype=np.float64)
+        for val_idx in folds_emb:
+            val_set = set(val_idx)
+            tr = [own_emb[i] for i in range(len(own_emb)) if i not in val_set]
+            va = [own_emb[i] for i in val_idx]
+            fe_p = InsideFoldProbeFeaturizer(pca_k=16, use_sty=True, use_emb=True).fit(tr + ext_train_emb, emb_map)
+            X_tr_p = fe_p.transform(tr, emb_map)
+            own_p = [(hi, lo, m) for hi, lo, m, _ in build_composite_pairs(tr, comment_weight=0.20)]
+            if ext_pairs_10x_emb:
+                X_ex_p = fe_p.transform(ext_train_emb, emb_map)
+                off = len(tr)
+                w_p = _fit_and_score_pairs(
+                    np.vstack([X_tr_p, X_ex_p]),
+                    own_p + [(hi + off, lo + off, m * 0.25) for hi, lo, m in ext_pairs_10x_emb],
+                    l2_reg=45.0,
+                )
+            else:
+                w_p = _fit_and_score_pairs(X_tr_p, own_p, l2_reg=45.0)
+            s_probe_tr = X_tr_p @ w_p
+            s_probe_va = fe_p.transform(va, emb_map) @ w_p
+
+            fe_c = FoldFeaturizer(CORE_STYLOMETRY_8, include_duration=True, use_tfidf=False).fit(tr)
+            X_tr_c = fe_c.transform(tr)
+            w_c = _fit_and_score_pairs(X_tr_c, [(hi, lo, m) for hi, lo, m, _ in build_view_pairs(tr, min_margin=1.10)], l2_reg=15.0)
+            s_sieve_tr = X_tr_c @ w_c
+            s_sieve_va = fe_c.transform(va) @ w_c
+
+            # Z-standardize each component strictly on the training fold before blending
+            zp = (s_probe_va - float(np.mean(s_probe_tr))) / max(float(np.std(s_probe_tr)), 1e-6)
+            zs = (s_sieve_va - float(np.mean(s_sieve_tr))) / max(float(np.std(s_sieve_tr)), 1e-6)
+            oof_21[val_idx] = 0.60 * zp + 0.40 * zs
+        cv_models["prism-oracle-2.1-candidate"] = evaluate_model_scores(own_emb, oof_21, seed=seed)
+
+        fe_p_t = InsideFoldProbeFeaturizer(pca_k=16, use_sty=True, use_emb=True).fit(own_emb_train + ext_train_emb, emb_map)
+        X_own_pt = fe_p_t.transform(own_emb_train, emb_map)
+        own_p_t = [(hi, lo, m) for hi, lo, m, _ in build_composite_pairs(own_emb_train, comment_weight=0.20)]
+        if ext_pairs_10x_emb:
+            X_ex_pt = fe_p_t.transform(ext_train_emb, emb_map)
+            off_pt = len(own_emb_train)
+            w_pt = _fit_and_score_pairs(
+                np.vstack([X_own_pt, X_ex_pt]),
+                own_p_t + [(hi + off_pt, lo + off_pt, m * 0.25) for hi, lo, m in ext_pairs_10x_emb],
+                l2_reg=45.0,
+            )
+        else:
+            w_pt = _fit_and_score_pairs(X_own_pt, own_p_t, l2_reg=45.0)
+        sp_tr = X_own_pt @ w_pt
+        sp_te = fe_p_t.transform(own_emb_test, emb_map) @ w_pt
+        sp_ex = fe_p_t.transform(ext_val_emb, emb_map) @ w_pt
+
+        fe_c_t = FoldFeaturizer(CORE_STYLOMETRY_8, include_duration=True, use_tfidf=False).fit(own_emb_train)
+        X_own_ct = fe_c_t.transform(own_emb_train)
+        w_ct = _fit_and_score_pairs(X_own_ct, [(hi, lo, m) for hi, lo, m, _ in build_view_pairs(own_emb_train, min_margin=1.10)], l2_reg=15.0)
+        sc_tr = X_own_ct @ w_ct
+        sc_te = fe_c_t.transform(own_emb_test) @ w_ct
+        sc_ex = fe_c_t.transform(ext_val_emb) @ w_ct
+
+        zp_te = (sp_te - float(np.mean(sp_tr))) / max(float(np.std(sp_tr)), 1e-6)
+        zs_te = (sc_te - float(np.mean(sc_tr))) / max(float(np.std(sc_tr)), 1e-6)
+        blind_models["prism-oracle-2.1-candidate"] = evaluate_model_scores(own_emb_test, 0.60 * zp_te + 0.40 * zs_te, seed=seed)
+
+        zp_ex = (sp_ex - float(np.mean(sp_tr))) / max(float(np.std(sp_tr)), 1e-6)
+        zs_ex = (sc_ex - float(np.mean(sc_tr))) / max(float(np.std(sc_tr)), 1e-6)
+        ext_models["prism-oracle-2.1-candidate"] = _eval_unseen_ext({
+            str(r["clip_id"]): float(s) for r, s in zip(ext_val_emb, 0.60 * zp_ex + 0.40 * zs_ex)
+        })
+
     # 5. Historical reference entries from cached LLM evals (Prism Duel 1.0 & rejected QLoRA)
     p3_eval_path = MODELS_DIR / "phase3_qlora_eval.json"
     if p3_eval_path.exists():
@@ -964,7 +1234,7 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
 
     # Track 4, 5, 6
     prospective = eval_prospective_live()
-    ecosystem = eval_ecosystem_health()
+    ecosystem = eval_ecosystem_health(own_mature=own_mature)
     ops = eval_ops_and_safety()
 
     active_champion = "prism-oracle-2.0" if "prism-oracle-2.0" in cv_models else "prism-sieve-1.2"
