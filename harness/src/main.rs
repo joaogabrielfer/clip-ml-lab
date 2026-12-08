@@ -442,6 +442,8 @@ POST-EDIT & ENGAGEMENT:
 
 BENCHMARKING, SELF-IMPROVEMENT & DEV CI:
   bench        [args...] Evaluation suite  — 6-track zero-leakage benchmark & 8 promotion gates
+  cloud        [args...] Modal GPU Teacher — Extract 8B/35B embeddings on free $30/mo Modal tier
+  cloud-eval   [args...] Cloud Bake-Off    — Zero-leakage comparison & teacher->student distillation
   disagreement [args...] PMDC sampler      — Highest-disagreement pairs (Farol vs Bateia) for judging
   self-improve           Full gate-protected continuous improvement & verification cycle
   check                  Run full CI suite (audit + pytest + cargo test)
@@ -449,6 +451,24 @@ BENCHMARKING, SELF-IMPROVEMENT & DEV CI:
   clean                  Purge caches & verify zero residual media files
   daily | intraday | grade | harvest       Telemetry snapshot, grading & twice-weekly harvest"#
     );
+}
+
+fn cmd_cloud(root: &Path, args: &[String]) -> i32 {
+    let venv_modal = root.join(".venv").join("bin").join("modal");
+    let modal_bin = if venv_modal.exists() {
+        venv_modal.to_string_lossy().to_string()
+    } else {
+        "modal".to_string()
+    };
+    let mut cmd_args = vec!["run".to_string(), "scripts/modal_teacher.py".to_string()];
+    cmd_args.extend_from_slice(args);
+    match Command::new(&modal_bin).current_dir(root).args(&cmd_args).status() {
+        Ok(st) => st.code().unwrap_or(1),
+        Err(_) => {
+            eprintln!("Modal CLI not found. One-time setup (Modal Starter gives $30/month free):\n  .venv/bin/pip install modal\n  .venv/bin/modal setup\nThen run:\n  ./lume cloud --model Qwen/Qwen3-Embedding-8B --gpu L40S");
+            1
+        }
+    }
 }
 
 fn dispatch(root: &Path, args: &[String]) -> i32 {
@@ -476,6 +496,8 @@ fn dispatch(root: &Path, args: &[String]) -> i32 {
         "clean" => cmd_clean(root),
         "fast-score" => cmd_fast_score(root, rest),
         "worker" => run_py(root, true, "lume_worker.py", rest),
+        "cloud" => cmd_cloud(root, rest),
+        "cloud-eval" => run_py(root, false, "eval_cloud_teacher.py", rest),
         "disagreement" | "pmdc" => run_py(root, false, "lume_disagreement.py", rest),
         "scout" | "veio" => run_py(root, false, "lume_veio.py", rest),
         "scan" => run_py(root, false, "scan_transcript.py", rest),

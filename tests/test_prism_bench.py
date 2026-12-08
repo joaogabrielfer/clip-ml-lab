@@ -116,3 +116,18 @@ def test_lume_lab_overview_contract():
         8765,
     )
     assert st.bench_status["running"] is False
+
+
+def test_modal_teacher_slug_and_soft_distillation_fit():
+    import eval_cloud_teacher as ect
+    import modal_teacher as mt
+
+    assert mt.model_slug("Qwen/Qwen3-Embedding-8B") == "qwen3-embedding-8b"
+    assert mt.model_slug("Qwen/Qwen4-35B-A3B") == "qwen4-35b-a3b"
+
+    # Soft-target logistic fit should learn positive weight on positively correlated feature
+    diffs = np.array([[2.0, 0.1], [1.5, -0.2], [-2.0, -0.1], [-1.5, 0.2]], dtype=np.float64)
+    soft_y = np.array([0.9, 0.85, 0.1, 0.15], dtype=np.float64)
+    sw = np.ones(4, dtype=np.float64)
+    w = ect.fit_soft_pairwise_logreg_l2(diffs, soft_y, sw, l2_reg=1.0)
+    assert w[0] > 0.2

@@ -14,6 +14,7 @@ Operate everything through the single native Rust CLI **`./lume`** (`harness/Car
 * `./lume worker` — Start persistent localhost GPU daemon (`127.0.0.1:8766`) so `./lume score` runs in `~200 ms/clip`.
 * `./lume check` — Run full CI suite (`audit_repo.py` + `pytest -q` + `cargo test`). Run before every commit.
 * `./lume bench` — Run the 6-track contamination-locked benchmark & verify all 8 promotion gates.
+* `./lume cloud` / `./lume cloud-eval` — Extract frozen `8B`/`35B` cloud teacher embeddings on Modal's `$30/mo` free tier (`scripts/modal_teacher.py`) and run zero-leakage bake-off + local student distillation (`scripts/eval_cloud_teacher.py`).
 * `./lume self-improve` — Run the full gate-protected continuous improvement cycle + PMDC disagreement sampling.
 * `./lume clean` — Purge caches and verify zero residual media files.
 

@@ -38,6 +38,8 @@ Only ML models carry archetypes (`Lume <Archetype> <MAJOR>.<MINOR>`); everything
 ./lume score --clip-id post-210 --title "..." --transcript-file clip.txt --duration 68 --log-prediction
 ./lume cut rendered.mp4 --clip-id post-210 --log-db
 ./lume bench            # run 6-track zero-leakage benchmark & verify 8 promotion gates
+./lume cloud --model Qwen/Qwen3-Embedding-8B --gpu L40S   # free $30/mo Modal cloud extraction
+./lume cloud-eval --slug qwen3-embedding-8b               # zero-leakage bake-off & distillation
 ./lume self-improve     # gated continuous improvement + PMDC disagreement sampling
 ./lume check            # full CI suite (repo audit + pytest + cargo test)
 ```
