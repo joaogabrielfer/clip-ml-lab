@@ -76,14 +76,14 @@
 <div class="progress-hairline" class:done={goalMet} style="--pct: {pct}%" aria-hidden="true"></div>
 
 <header class="bar">
-  <a class="mark" href="#/modelos" aria-label="Lume Lab, modelos e Lume Prova">
+  <a class="mark" href="#/modelos" aria-label="Lume, início">
     <svg viewBox="0 0 32 32" width="24" height="24" aria-hidden="true">
       <path d="M16 4 L28 26 H4 Z" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" />
       <path d="M1 17 L12.5 17" stroke="currentColor" stroke-width="2" />
       <path d="M19 15 L31 10" stroke="var(--a)" stroke-width="2.2" />
       <path d="M19.5 17.6 L31 19.4" stroke="var(--b)" stroke-width="2.2" />
     </svg>
-    <span>Lume Lab</span>
+    <span>Lume</span>
   </a>
   <nav aria-label="Seções">
     {#each nav as n}

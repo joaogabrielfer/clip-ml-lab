@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Lume Veio 1.0 — Automated Video Discovery, Bandit Lane Allocator & Zero-Download Moment Miner.
+"""Lume Veio 1.0 — Adaptive Multi-Surface Video Discovery, Social Buzz Radar & Moment Miner.
 
-Replaces manual ad-hoc video searching by generic agents with a deterministic, ML-driven pipeline:
-  1. Polls configured channels (new uploads + deep catalog sampling) via `yt-dlp --flat-playlist --skip-download`.
-  2. Runs independent YouTube search queries (`ytsearchN:...`) to catch guest podcasts, debates & interviews.
-  3. Deduplicates against SQLite `clips` and optional `USED-WINDOWS.txt`.
-  4. Scores candidate episodes using view velocity, title comment-spark stylometry, freshness, and an
-     empirical UCB1 source-lane bandit computed from real SQLite `1d`/`1w` performance.
-  5. Optionally pulls public auto-captions (`--write-auto-sub --skip-download` into ephemeral `/tmp` dir,
-     deleted immediately in `finally:`) and runs Lume Bateia sliding-window mining (`<60s` & `>=60s`)
-     to emit exact peak timestamps for the top episodes.
+Replaces static/manual video searching with an adaptive, zero-cookie discovery engine:
+  1. Main Channel Focus (recent uploads + deep catalog sampling from `.env` CLIP_ML_SOURCE_CHANNELS).
+  2. Adaptive Multi-Angle YouTube Search (recent date-sorted `ytsearchdate`, podcasts/interviews/debates,
+     and buzz-triggered queries so breaking interviews on NEW channels are never missed).
+  3. Public Social & News Buzz Radar (Google News PT-BR RSS + Bluesky public search API — zero cookies,
+     zero auth) extracts trending topics/quotes being discussed right now and automatically hunts the
+     original YouTube clip behind each viral talking point.
+  4. Empirical UCB1 Source-Lane Bandit + Channel Novelty Tracking in SQLite (`veio_discoveries`).
+  5. Optional Zero-Download Auto-Caption Mining (`--mine-top K`) using Lume Bateia sliding windows
+     (`<60s` & `>=60s`) inside an auto-deleted `/tmp` directory.
 
 Privacy & safety invariants:
   - Zero cookies, zero anti-bot bypasses, zero video/audio downloads.
@@ -23,11 +24,13 @@ import json
 import math
 import os
 import re
-import shutil
 import sqlite3
 import subprocess
-import tempfile
 import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -41,6 +44,20 @@ from telemetry_db import DB_PATH
 ENV_PATH = PROJECT_ROOT / ".env"
 BATEIA_MODEL_PATH = PROJECT_ROOT / "models" / "ranker_v2.json"
 YT_ID_RE = re.compile(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})")
+WORD_RE = re.compile(r"[a-zà-ÿ0-9]{4,}", re.I)
+
+PT_STOPWORDS = {
+    "para", "como", "mais", "sobre", "isso", "esse", "essa", "este", "esta", "aqui", "onde",
+    "quando", "porque", "pelo", "pela", "pelos", "pelas", "numa", "neste", "nesta", "muito",
+    "muita", "muitos", "tudo", "todo", "toda", "todos", "todas", "pode", "podem", "fazer",
+    "feito", "fala", "falou", "disse", "dizer", "hoje", "ontem", "agora", "ainda", "depois",
+    "antes", "contra", "entre", "desde", "sempre", "nunca", "mesmo", "mesma", "outro", "outra",
+    "outros", "outras", "video", "vídeo", "canal", "youtube", "cortes", "corte", "live",
+    "podcast", "entrevista", "brasil", "brasileiro", "brasileira", "gente", "coisa", "parte",
+    "quem", "qual", "quais", "esse", "está", "estão", "estava", "foram", "seria", "temos",
+    "tenho", "tinha", "eles", "elas", "você", "vocês", "nosso", "nossa", "dele", "dela",
+    "https", "http", "com", "www", "globo", "folha", "estadao", "poder360", "metropoles",
+}
 
 
 def load_dotenv_vars(path: Path = ENV_PATH) -> dict[str, str]:
@@ -63,12 +80,94 @@ def load_dotenv_vars(path: Path = ENV_PATH) -> dict[str, str]:
     return out
 
 
+def _http_get_text(url: str, timeout: int = 12) -> str:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "LumeVeio/1.0 (+local-research; public-feeds-only)"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="ignore")
+
+
+def fetch_social_buzz(speaker_query: str, max_keywords: int = 5) -> dict[str, Any]:
+    """Queries public Google News RSS + Bluesky public API to detect trending topics around the speaker."""
+    q = speaker_query.strip()
+    if not q:
+        return {"sources_checked": [], "items": [], "top_keywords": []}
+
+    speaker_tokens = {w.lower() for w in WORD_RE.findall(q)}
+    items: list[dict[str, Any]] = []
+    sources_checked: list[str] = []
+
+    # 1. Google News PT-BR RSS (public, zero auth)
+    try:
+        rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl=pt-BR&gl=BR&ceid=BR:pt-419"
+        xml_text = _http_get_text(rss_url, timeout=10)
+        root = ET.fromstring(xml_text)
+        sources_checked.append("google_news_rss")
+        for item in root.findall(".//item")[:15]:
+            title = (item.findtext("title") or "").strip()
+            pub = (item.findtext("pubDate") or "").strip()
+            if title:
+                # Strip trailing " - Publisher"
+                clean = title.rsplit(" - ", 1)[0].strip()
+                items.append({"source": "google_news", "text": clean, "published": pub, "weight": 2.0})
+    except Exception:
+        pass
+
+    # 2. Bluesky Public Search API (public, zero auth)
+    try:
+        bsky_url = (
+            "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts?"
+            + urllib.parse.urlencode({"q": q, "limit": 25, "sort": "top"})
+        )
+        raw = json.loads(_http_get_text(bsky_url, timeout=10))
+        sources_checked.append("bluesky_public")
+        for post in (raw.get("posts") or [])[:25]:
+            txt = ((post.get("record") or {}).get("text") or "").strip()
+            likes = int(post.get("likeCount") or 0)
+            reposts = int(post.get("repostCount") or 0)
+            replies = int(post.get("replyCount") or 0)
+            if txt:
+                w = 1.0 + math.log1p(likes + 2 * reposts + replies)
+                items.append({
+                    "source": "bluesky",
+                    "text": txt[:240],
+                    "engagement": likes + reposts + replies,
+                    "weight": round(w, 2),
+                })
+    except Exception:
+        pass
+
+    # Extract weighted trending topic keywords (excluding stopwords & speaker tokens)
+    kw_scores: Counter[str] = Counter()
+    for it in items:
+        toks = set(w.lower() for w in WORD_RE.findall(it["text"]))
+        for tok in toks:
+            if tok in PT_STOPWORDS or tok in speaker_tokens or tok.isdigit():
+                continue
+            kw_scores[tok] += float(it.get("weight", 1.0))
+
+    top_keywords = [
+        {"keyword": kw, "buzz_score": round(sc, 2)}
+        for kw, sc in kw_scores.most_common(max_keywords)
+        if sc >= 2.0
+    ]
+    return {
+        "sources_checked": sources_checked,
+        "n_mentions": len(items),
+        "top_keywords": top_keywords,
+        "sample_headlines": [it["text"][:140] for it in items[:6]],
+    }
+
+
 def compute_lane_bandit_priors(db_path: Path = DB_PATH) -> dict[str, dict[str, Any]]:
     """Computes UCB1 source-lane rewards from real mature views in SQLite telemetry."""
     defaults = {
         "timely_news": {"n": 0, "mean_log_views": 5.2, "ucb_bonus": 0.25},
         "personal_catalog": {"n": 0, "mean_log_views": 5.2, "ucb_bonus": 0.25},
         "debate_podcast": {"n": 0, "mean_log_views": 5.2, "ucb_bonus": 0.25},
+        "social_buzz": {"n": 0, "mean_log_views": 5.2, "ucb_bonus": 0.35},
     }
     if not db_path.exists():
         return defaults
@@ -104,10 +203,61 @@ def compute_lane_bandit_priors(db_path: Path = DB_PATH) -> dict[str, dict[str, A
         n = len(vals)
         mean_lv = (sum(vals) / n) if n else global_mean
         explore = math.sqrt(2.0 * math.log(total_n + 2.0) / (n + 1.0))
-        # Normalized bonus centered around 0
         ucb_bonus = round((mean_lv - global_mean) * 0.35 + min(0.40, explore * 0.15), 4)
         out[lane] = {"n": n, "mean_log_views": round(mean_lv, 3), "ucb_bonus": ucb_bonus}
     return out
+
+
+def ensure_veio_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS veio_discoveries (
+            discovered_at_utc TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            channel TEXT,
+            title TEXT,
+            source_lane TEXT,
+            discovery_surface TEXT,
+            veio_score REAL,
+            views INTEGER,
+            buzz_matched TEXT,
+            PRIMARY KEY (discovered_at_utc, video_id)
+        )
+        """
+    )
+
+
+def log_discoveries_to_db(episodes: list[dict[str, Any]], db_path: Path = DB_PATH) -> None:
+    if not episodes or not db_path.exists():
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn = sqlite3.connect(str(db_path))
+    try:
+        ensure_veio_table(conn)
+        for ep in episodes[:20]:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO veio_discoveries
+                (discovered_at_utc, video_id, channel, title, source_lane, discovery_surface, veio_score, views, buzz_matched)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now_iso,
+                    ep.get("video_id", ""),
+                    ep.get("channel", ""),
+                    ep.get("title", ""),
+                    ep.get("source_lane", ""),
+                    ep.get("discovery_surface", ""),
+                    float(ep.get("veio_score") or 0.0),
+                    ep.get("views"),
+                    ",".join(ep.get("buzz_matches") or []),
+                ),
+            )
+        conn.commit()
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()
 
 
 def load_used_video_ids(db_path: Path = DB_PATH, used_windows_path: Path | None = None) -> set[str]:
@@ -136,7 +286,11 @@ def load_used_video_ids(db_path: Path = DB_PATH, used_windows_path: Path | None 
 
 def infer_lane(entry: dict[str, Any], discovery_source: str) -> str:
     title_l = str(entry.get("title") or "").lower()
-    if discovery_source == "search" or any(k in title_l for k in ("podcast", "debate", "entrevista", "cortes", "flow", "inteligência", "desce a letra")):
+    if discovery_source == "buzz_search":
+        return "social_buzz"
+    if discovery_source in ("search", "search_recent") or any(
+        k in title_l for k in ("podcast", "debate", "entrevista", "cortes", "flow", "inteligência", "desce a letra")
+    ):
         return "debate_podcast"
     if discovery_source == "catalog":
         return "personal_catalog"
@@ -148,10 +302,14 @@ def score_episode_candidate(
     lane: str,
     bandit: dict[str, dict[str, Any]],
     now_ts: float | None = None,
+    buzz_keywords: list[str] | None = None,
+    discovery_surface: str = "recent",
+    known_channels: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Deterministic pre-watch episode quality score combining velocity, comment-spark title & lane bandit."""
+    """Deterministic pre-watch episode quality score combining velocity, comment-spark, social buzz & lane bandit."""
     now = now_ts if now_ts is not None else time.time()
     title = str(entry.get("title") or "").strip()
+    title_l = title.lower()
     views = float(entry.get("view_count") or 0.0)
     duration = float(entry.get("duration") or 0.0)
 
@@ -168,26 +326,35 @@ def score_episode_candidate(
 
     views_per_day = views / max(age_days, 0.25)
     vel_score = math.log1p(views_per_day) if views > 0 else 2.0
-    # Prefer long-form source videos (5 min - 3.5h) rich in extractable clips; down-rank tiny <2m shorts
-    dur_bonus = 0.35 if 300 <= duration <= 12600 else (-0.40 if 0 < duration < 120 else 0.0)
-    fresh_bonus = 0.45 if age_days <= 3.0 else (0.20 if age_days <= 14.0 else 0.0)
+    dur_bonus = 0.35 if 300 <= duration <= 14400 else (-0.45 if 0 < duration < 120 else 0.0)
+    fresh_bonus = 0.50 if age_days <= 3.0 else (0.25 if age_days <= 14.0 else 0.0)
 
     sty = extract_stylometry(title=title, caption="", transcript=title, duration_sec=60.0)
     spark = float(sty.get("comment_spark_proxy") or 0.0)
     lane_bonus = float((bandit.get(lane) or {}).get("ucb_bonus") or 0.0)
 
-    total = round(0.55 * vel_score + 0.30 * spark + dur_bonus + fresh_bonus + lane_bonus, 4)
+    buzz_matches = [kw for kw in (buzz_keywords or []) if kw and kw in title_l]
+    buzz_bonus = min(1.20, 0.45 * len(buzz_matches))
+
+    ch_name = str(entry.get("channel") or entry.get("uploader") or "").strip()
+    is_new_channel = bool(known_channels and ch_name and ch_name.lower() not in known_channels)
+    novelty_bonus = 0.20 if is_new_channel and discovery_surface != "recent" else 0.0
+
+    total = round(0.50 * vel_score + 0.30 * spark + dur_bonus + fresh_bonus + lane_bonus + buzz_bonus + novelty_bonus, 4)
     return {
         "video_id": str(entry.get("id") or ""),
         "url": entry.get("webpage_url") or entry.get("url") or (f"https://www.youtube.com/watch?v={entry.get('id')}" if entry.get("id") else ""),
         "title": title,
-        "channel": str(entry.get("channel") or entry.get("uploader") or ""),
+        "channel": ch_name,
+        "is_new_channel": is_new_channel,
         "duration_sec": int(duration) if duration else None,
         "views": int(views) if views else None,
         "age_days": round(age_days, 2),
         "views_per_day": round(views_per_day, 1) if views else None,
         "source_lane": lane,
+        "discovery_surface": discovery_surface,
         "title_spark": round(spark, 3),
+        "buzz_matches": buzz_matches,
         "lane_ucb_bonus": lane_bonus,
         "veio_score": total,
     }
@@ -204,7 +371,10 @@ def fetch_flat_playlist(target: str, start: int = 1, end: int = 20, timeout_sec:
         "-J",
         target,
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
     if proc.returncode != 0 or not proc.stdout.strip():
         return []
     try:
@@ -214,7 +384,7 @@ def fetch_flat_playlist(target: str, start: int = 1, end: int = 20, timeout_sec:
     return list(data.get("entries") or [])
 
 
-def fetch_ephemeral_captions_and_mine(video_url: str, top_k: int = 4, timeout_sec: int = 45) -> dict[str, Any]:
+def fetch_ephemeral_captions_and_mine(video_url: str, top_k: int = 3, timeout_sec: int = 45) -> dict[str, Any]:
     """Downloads ONLY public auto-captions into an ephemeral /tmp dir, mines <60s & >=60s peaks, then deletes."""
     with managed_tmp_dir(prefix="veio_sub") as work:
         cmd = [
@@ -228,7 +398,10 @@ def fetch_ephemeral_captions_and_mine(video_url: str, top_k: int = 4, timeout_se
             "-o", str(work / "%(id)s.%(ext)s"),
             video_url,
         ]
-        subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+        try:
+            subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+        except (OSError, subprocess.TimeoutExpired):
+            return {"captions_available": False, "windows_lt60": [], "windows_ge60": []}
         sub_files = sorted(list(work.glob("*.vtt")) + list(work.glob("*.srt")))
         if not sub_files:
             return {"captions_available": False, "windows_lt60": [], "windows_ge60": []}
@@ -245,44 +418,71 @@ def fetch_ephemeral_captions_and_mine(video_url: str, top_k: int = 4, timeout_se
 def run_discovery(
     channels: list[str],
     search_queries: list[str],
-    recent_per_channel: int = 12,
-    catalog_sample: int = 12,
-    search_limit: int = 20,
+    recent_per_channel: int = 10,
+    catalog_sample: int = 10,
+    search_limit: int = 12,
     mine_top: int = 0,
     top_episodes: int = 12,
+    use_buzz: bool = True,
     db_path: Path = DB_PATH,
     used_windows_path: Path | None = None,
+    log_db: bool = True,
 ) -> dict[str, Any]:
     bandit = compute_lane_bandit_priors(db_path)
     used_ids = load_used_video_ids(db_path, used_windows_path)
     seen: dict[str, dict[str, Any]] = {}
+    known_channels: set[str] = set()
 
+    # 1. Social & Web Buzz Radar (discovers trending topics around the speaker TODAY)
+    primary_query = search_queries[0] if search_queries else ""
+    buzz = fetch_social_buzz(primary_query) if (use_buzz and primary_query) else {"sources_checked": [], "n_mentions": 0, "top_keywords": []}
+    buzz_kws = [x["keyword"] for x in buzz.get("top_keywords") or []]
+
+    # 2. Main channel focus (recent uploads + deep catalog)
     for ch in channels:
         if not ch.strip():
             continue
         for ent in fetch_flat_playlist(ch.strip(), start=1, end=recent_per_channel):
             vid = str(ent.get("id") or "")
+            if ent.get("channel") or ent.get("uploader"):
+                known_channels.add(str(ent.get("channel") or ent.get("uploader")).lower())
             if not vid or vid in used_ids or vid in seen:
                 continue
             lane = infer_lane(ent, "recent")
-            seen[vid] = score_episode_candidate(ent, lane, bandit)
+            seen[vid] = score_episode_candidate(
+                ent, lane, bandit, buzz_keywords=buzz_kws, discovery_surface="channel_recent", known_channels=known_channels
+            )
         if catalog_sample > 0:
             for ent in fetch_flat_playlist(ch.strip(), start=recent_per_channel + 15, end=recent_per_channel + 15 + catalog_sample):
                 vid = str(ent.get("id") or "")
                 if not vid or vid in used_ids or vid in seen:
                     continue
                 lane = infer_lane(ent, "catalog")
-                seen[vid] = score_episode_candidate(ent, lane, bandit)
+                seen[vid] = score_episode_candidate(
+                    ent, lane, bandit, buzz_keywords=buzz_kws, discovery_surface="channel_catalog", known_channels=known_channels
+                )
 
+    # 3. Adaptive Multi-Angle YouTube Search (relevance + date-sorted breaking interviews + buzz queries)
+    adaptive_targets: list[tuple[str, str]] = []
     for q in search_queries:
-        if not q.strip():
+        qs = q.strip()
+        if not qs:
             continue
-        for ent in fetch_flat_playlist(f"ytsearch{search_limit}:{q.strip()}", start=1, end=search_limit):
+        adaptive_targets.append((f"ytsearch{search_limit}:{qs}", "search"))
+        adaptive_targets.append((f"ytsearchdate{max(8, search_limit // 2)}:{qs} entrevista podcast debate", "search_recent"))
+    for kw in buzz_kws[:2]:
+        if primary_query:
+            adaptive_targets.append((f"ytsearch8:{primary_query} {kw}", "buzz_search"))
+
+    for target, surface in adaptive_targets:
+        for ent in fetch_flat_playlist(target, start=1, end=search_limit):
             vid = str(ent.get("id") or "")
             if not vid or vid in used_ids or vid in seen:
                 continue
-            lane = infer_lane(ent, "search")
-            seen[vid] = score_episode_candidate(ent, lane, bandit)
+            lane = infer_lane(ent, surface)
+            seen[vid] = score_episode_candidate(
+                ent, lane, bandit, buzz_keywords=buzz_kws, discovery_surface=surface, known_channels=known_channels
+            )
 
     ranked = sorted(seen.values(), key=lambda r: -r["veio_score"])[:top_episodes]
 
@@ -291,26 +491,33 @@ def run_discovery(
             if ep.get("url"):
                 ep["mined_peaks"] = fetch_ephemeral_captions_and_mine(ep["url"], top_k=3)
 
+    if log_db:
+        log_discoveries_to_db(ranked, db_path=db_path)
+
     return {
         "model_version": "lume-veio-1.0",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "social_buzz": buzz,
         "lane_bandit": bandit,
         "n_used_filtered": len(used_ids),
         "n_candidates_found": len(seen),
+        "n_new_channels_found": sum(1 for r in ranked if r.get("is_new_channel")),
         "top_episodes": ranked,
     }
 
 
 def main() -> int:
     env = load_dotenv_vars()
-    p = argparse.ArgumentParser(description="Lume Veio 1.0 — Automated Video Discovery & Moment Miner.")
+    p = argparse.ArgumentParser(description="Lume Veio 1.0 — Adaptive Multi-Surface Video Discovery & Moment Miner.")
     p.add_argument("--channels", type=str, default=env.get("CLIP_ML_SOURCE_CHANNELS", ""), help="Comma-separated channel URLs")
     p.add_argument("--query", type=str, default=env.get("CLIP_ML_SPEAKER_QUERY", ""), help="Comma-separated YouTube search queries")
-    p.add_argument("--recent", type=int, default=12, help="Recent videos per channel")
-    p.add_argument("--catalog", type=int, default=12, help="Older catalog videos per channel")
-    p.add_argument("--search-limit", type=int, default=20, help="Results per YouTube search query")
+    p.add_argument("--recent", type=int, default=10, help="Recent videos per channel")
+    p.add_argument("--catalog", type=int, default=10, help="Older catalog videos per channel")
+    p.add_argument("--search-limit", type=int, default=12, help="Results per YouTube search query")
     p.add_argument("--mine-top", type=int, default=0, help="Pull ephemeral auto-captions and mine peak timestamps on top K episodes")
     p.add_argument("--top", type=int, default=12, help="Number of ranked episodes to return")
+    p.add_argument("--no-buzz", action="store_true", help="Disable public Google News / Bluesky buzz radar")
+    p.add_argument("--no-log-db", action="store_true", help="Skip logging discoveries to SQLite")
     p.add_argument("--out", type=Path, default=None, help="Optional JSON output file (gitignored data/staging/...)")
     args = p.parse_args()
 
@@ -334,7 +541,9 @@ def main() -> int:
         search_limit=args.search_limit,
         mine_top=args.mine_top,
         top_episodes=args.top,
+        use_buzz=not args.no_buzz,
         used_windows_path=used_path,
+        log_db=not args.no_log_db,
     )
     txt = json.dumps(res, indent=2, ensure_ascii=False)
     if args.out:

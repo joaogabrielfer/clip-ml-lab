@@ -263,6 +263,72 @@ def lan_ip() -> str:
         s.close()
 
 
+def _check_warm_worker() -> dict[str, Any]:
+    try:
+        with urlopen("http://127.0.0.1:8766/health", timeout=0.25) as r:
+            if r.status == 200:
+                return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        pass
+    return {"ok": False}
+
+
+def _collect_lab_logs(db_path: Path) -> dict[str, Any]:
+    logs: dict[str, Any] = {"harvests": [], "recent_predictions": [], "veio_discoveries": []}
+    # 1. Recent weekly harvest logs
+    h_path = PROJECT_ROOT / "REPORTS" / "weekly_harvest_log.jsonl"
+    if h_path.exists():
+        lines = [l for l in h_path.read_text(encoding="utf-8", errors="ignore").splitlines() if l.strip()]
+        for raw in lines[-8:][::-1]:
+            try:
+                logs["harvests"].append(json.loads(raw))
+            except json.JSONDecodeError:
+                pass
+    # 2. Recent graded 1d prospective predictions (clip_id + score vs actual 24h views)
+    p_path = PROJECT_ROOT / "data" / "prediction_calibration_log.jsonl"
+    if p_path.exists():
+        lines = [l for l in p_path.read_text(encoding="utf-8", errors="ignore").splitlines() if l.strip()]
+        parsed = []
+        for raw in lines:
+            try:
+                r = json.loads(raw)
+                d1 = (r.get("outcomes") or {}).get("d1")
+                if d1:
+                    parsed.append({
+                        "logged_at": r.get("logged_at_utc"),
+                        "clip_id": r.get("clip_id"),
+                        "model": r.get("model_version"),
+                        "pred_score": r.get("predicted_score_0_100"),
+                        "tier": r.get("predicted_tier"),
+                        "actual_views_1d": d1.get("views"),
+                        "actual_comments_1d": d1.get("comments"),
+                        "error_pct": d1.get("error_pct"),
+                    })
+            except json.JSONDecodeError:
+                pass
+        logs["recent_predictions"] = parsed[-12:][::-1]
+    # 3. Recent Lume Veio discoveries from SQLite
+    if db_path.exists():
+        conn = sqlite3.connect(str(db_path))
+        try:
+            rows = conn.execute(
+                "SELECT discovered_at_utc, video_id, channel, title, source_lane, discovery_surface, veio_score, views, buzz_matched "
+                "FROM veio_discoveries ORDER BY discovered_at_utc DESC, veio_score DESC LIMIT 12"
+            ).fetchall()
+            logs["veio_discoveries"] = [
+                {
+                    "at": r[0], "video_id": r[1], "channel": r[2], "title": r[3],
+                    "lane": r[4], "surface": r[5], "score": r[6], "views": r[7], "buzz": r[8],
+                }
+                for r in rows
+            ]
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+    return logs
+
+
 def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "PrismJudge/1.0"
@@ -379,6 +445,8 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                         "registry": reg,
                         "leaderboard": lb,
                         "bench": dict(state.bench_status),
+                        "worker": _check_warm_worker(),
+                        "logs": _collect_lab_logs(state.db),
                     })
                 if u.path == "/api/sieve-model":
                     return self._json(json.loads(SIEVE_PATH.read_text(encoding="utf-8")))

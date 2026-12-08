@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Lume GPU Worker — Persistent localhost JSON-RPC daemon keeping Qwen3-4B warm in VRAM.
+
+Eliminates the ~5-8s cold-boot model load penalty on every `lume score` call, dropping
+Lume Farol 2.1 inference latency to ~150-250ms per clip. Localhost-only (`127.0.0.1:8766`).
+
+Usage:
+  ./lume worker                 # starts warm GPU worker on 127.0.0.1:8766
+  ./lume score --clip-id ...    # automatically routes to warm worker when running
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from prediction_tracker import log_prediction
+from score_v2_0 import PROBE_PATH, load_v2_0_scorer, score_record_v2_0
+from stylometry import duration_bucket, extract_stylometry
+
+DEFAULT_PORT = 8766
+
+
+class WorkerState:
+    def __init__(self, probe_path: Path) -> None:
+        self.probe_path = probe_path
+        self.started_at = time.time()
+        self.lock = threading.Lock()
+        self.requests_served = 0
+        self.artifact, self.backbone, self.tokenizer = load_v2_0_scorer(probe_path)
+        self.model_version = str(self.artifact.get("model_version") or "lume-farol-2.1")
+
+    def score(self, payload: dict[str, Any]) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        title = str(payload.get("title") or "")
+        tr = str(payload.get("transcript") or "").strip()
+        if not tr:
+            raise ValueError("transcript is required")
+        dur = float(payload.get("duration_sec") or payload.get("duration") or 60.0)
+        clip_id = str(payload.get("clip_id") or "candidate")
+        lang = str(payload.get("lang") or "pt")
+
+        f3 = " ".join(tr.split()[:10])
+        f5 = " ".join(tr.split()[:18])
+        sty = extract_stylometry(
+            title=title,
+            caption=str(payload.get("caption") or ""),
+            transcript=tr,
+            duration_sec=dur,
+            first_3s_text=f3,
+            first_5s_text=f5,
+        )
+        rec = {
+            "clip_id": clip_id,
+            "duration_sec": dur,
+            "duration_bucket": duration_bucket(dur),
+            "text": {"title": title, "transcript": tr, "first_5s_text": f5, "language": lang},
+            "stylometry": sty,
+        }
+        with self.lock:
+            out = score_record_v2_0(self.artifact, self.backbone, self.tokenizer, rec)
+            self.requests_served += 1
+
+        out["latency_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+        out["via_warm_worker"] = True
+
+        if payload.get("log_prediction"):
+            log_prediction(
+                clip_id=clip_id,
+                model_version=out["model_version"],
+                predicted_score_0_100=out["viral_score_0_100"],
+                predicted_tier=out["tier"],
+                predicted_comment_spark=out.get("comment_spark_proxy"),
+                title=title,
+                duration_sec=dur,
+            )
+        return out
+
+
+def make_handler(state: WorkerState) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def _json(self, obj: Any, status: int = 200) -> None:
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/health":
+                return self._json({
+                    "ok": True,
+                    "model_version": state.model_version,
+                    "requests_served": state.requests_served,
+                    "uptime_sec": round(time.time() - state.started_at, 1),
+                })
+            self._json({"error": "not found"}, 404)
+
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path != "/score":
+                return self._json({"error": "not found"}, 404)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+                return self._json(state.score(body))
+            except ValueError as exc:
+                return self._json({"error": str(exc)}, 400)
+            except Exception as exc:
+                return self._json({"error": str(exc)}, 500)
+
+    return Handler
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="Lume GPU Worker — warm localhost scorer for Lume Farol 2.1.")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.add_argument("--probe", type=Path, default=PROBE_PATH)
+    args = p.parse_args()
+
+    print(f"[lume-worker] Loading {args.probe.name} into GPU VRAM...", flush=True)
+    state = WorkerState(args.probe)
+    srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state))
+    print(f"[lume-worker] Ready: {state.model_version} listening on http://127.0.0.1:{args.port} (~200ms/clip)", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

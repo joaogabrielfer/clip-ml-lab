@@ -1,13 +1,11 @@
 {
-  "schema_version": "3.0",
+  "schema_version": "3.1",
   "family": "Lume",
-  "previous_family": "Prism",
-  "updated_at_utc": "2026-12-08T16:40:00+00:00",
-  "naming_convention": "Lume <Archetype> <MAJOR>.<MINOR> (machine id: lume-<archetype>-<MAJOR>.<MINOR>, no 'v' prefix). Brazilian Garimpo/Craft family: Farol (flagship viral & comment-spark predictor), Bateia (sub-ms CPU coarse filter), Quilate (A/B tie-breaker), Lapida (grounded hook/title facet-cutter), Talhe (post-edit video/audio critic), Faisca (natural PT-BR comment replies + causal lift), Veio (automated video discovery & moment miner), Crivo (human-in-the-loop judging & local hub), Prova (6-track benchmark & 8-gate promotion engine).",
+  "updated_at_utc": "2026-12-08T17:25:00+00:00",
+  "naming_convention": "Lume <Archetype> <MAJOR>.<MINOR> (machine id: lume-<archetype>-<MAJOR>.<MINOR>, no 'v' prefix). Only ML models carry archetypes; infrastructure tools use plain functional names under the ./lume Rust harness.",
   "harness": {
-    "name": "Lume Harness",
-    "id": "lume-harness-1.0",
-    "language": "Rust (control plane) + Python/CUDA (compute kernels)",
+    "name": "Lume",
+    "language": "Rust (control plane + native CPU scoring) + Python/CUDA (GPU kernels & training)",
     "cli": "./lume",
     "crate_manifest": "harness/Cargo.toml"
   },
@@ -15,11 +13,10 @@
     {
       "display_name": "Lume Farol 2.1",
       "id": "lume-farol-2.1",
-      "legacy_id": "prism-oracle-2.1-candidate",
       "archetype": "Farol",
       "version": "2.1",
       "symbolism": "Lighthouse — flagship viral & comment-spark predictor shining light ahead before editing",
-      "architecture": "Hybrid Frozen Qwen3-4B-Instruct-2507 (PCA-16) + Stylometry-11 + >=10x High-Contrast Transfer (60%) + Core-8 Bateia Branch (40%)",
+      "architecture": "Hybrid Frozen Qwen3-4B-Instruct-2507 (PCA-16) + Stylometry-11 + >=10x Transfer (60%) + Core-8 Bateia Branch (40%)",
       "artifact": "models/lume_farol_2_1.json",
       "eval_artifact": "models/prismbench_leaderboard.json",
       "cli": "./lume score",
@@ -37,7 +34,6 @@
     {
       "display_name": "Lume Farol 2.0",
       "id": "lume-farol-2.0",
-      "legacy_id": "prism-oracle-2.0",
       "archetype": "Farol",
       "version": "2.0",
       "symbolism": "Previous Champion viral & comment-spark probe (PCA-24 + Stylometry-11)",
@@ -56,14 +52,13 @@
     {
       "display_name": "Lume Bateia 1.2",
       "id": "lume-bateia-1.2",
-      "legacy_id": "prism-sieve-1.2",
       "archetype": "Bateia",
       "version": "1.2",
-      "symbolism": "Prospector's pan — ultra-fast CPU coarse filter that sifts out Tier C gravel in <1ms",
+      "symbolism": "Prospector's pan — ultra-fast CPU coarse filter (<0.1ms native Rust) that sifts out Tier C gravel",
       "architecture": "Comment-Spark Stylometry-11 L2 Bradley-Terry + 2,368 same-channel transfer pairs",
       "artifact": "models/ranker_v2.json",
       "eval_artifact": "models/ranker_v2_eval.json",
-      "cli": "./lume sieve",
+      "cli": "./lume fast-score | ./lume sieve",
       "status": "active_fast_filter",
       "metrics": {
         "group_5fold_cv": 0.5739,
@@ -75,10 +70,9 @@
     {
       "display_name": "Lume Bateia 1.0",
       "id": "lume-bateia-1.0",
-      "legacy_id": "prism-sieve-1.0",
       "archetype": "Bateia",
       "version": "1.0",
-      "symbolism": "Original Phase 1 tabular pairwise baseline (now also forms the 40% fast branch of Lume Farol 2.1)",
+      "symbolism": "Original tabular pairwise baseline (also powers the 40% fast branch inside Lume Farol 2.1)",
       "architecture": "Core-8 Stylometry + duration L2 Bradley-Terry",
       "artifact": "models/ranker_v1.json",
       "eval_artifact": "models/ranker_v1_eval.json",
@@ -92,7 +86,6 @@
     {
       "display_name": "Lume Quilate 1.0",
       "id": "lume-quilate-1.0",
-      "legacy_id": "prism-duel-1.0",
       "archetype": "Quilate",
       "version": "1.0",
       "symbolism": "Carat weigher — head-to-head A-vs-B semantic tie-breaker (position-debiased logit probability)",
@@ -111,7 +104,6 @@
     {
       "display_name": "Lume Quilate 1.0-qlora",
       "id": "lume-quilate-1.0-qlora",
-      "legacy_id": "prism-duel-1.0-qlora",
       "archetype": "Quilate",
       "version": "1.0-qlora",
       "symbolism": "Experimental r=16 QLoRA branch (rejected by blind anti-overfitting gate)",
@@ -129,13 +121,12 @@
     {
       "display_name": "Lume Lapida 1.0",
       "id": "lume-lapida-1.0",
-      "legacy_id": "prism-quill-1.0",
       "archetype": "Lapida",
       "version": "1.0",
       "symbolism": "Gem facet-cutter — grounded hook & title rewriter, Stage-1.5 narrative triage & EN-export advisor",
       "architecture": "Local Ollama qwen2.5:3b + factual-overlap anti-reward-hacking gate",
       "artifact": null,
-      "eval_artifact": "REPORTS/04-phase2-local-llm-eval.md",
+      "eval_artifact": "models/prismbench_leaderboard.json",
       "cli": "./lume hook",
       "status": "active_studio",
       "metrics": {
@@ -146,7 +137,6 @@
     {
       "display_name": "Lume Talhe 1.0",
       "id": "lume-talhe-1.0",
-      "legacy_id": "prism-cutter-1.0",
       "archetype": "Talhe",
       "version": "1.0",
       "symbolism": "The cut & bevel — post-edit film critic auditing dead air, loudness, jump-cuts, static shots & UI safe zones",
@@ -164,11 +154,10 @@
     {
       "display_name": "Lume Faisca 1.0",
       "id": "lume-faisca-1.0",
-      "legacy_id": "prism-reply-1.0",
       "archetype": "Faisca",
       "version": "1.0",
       "symbolism": "Spark — calm, ultra-natural PT-BR comment replies (3-5/day) + Target Scorer + Quality Ranker + causal holdout",
-      "architecture": "Local Ollama gemma2:9b + subtext comprehension + hard grounding/anti-AI gates + Target Scorer + pairwise Quality Ranker",
+      "architecture": "Local Ollama gemma2:9b + subtext prompt + hard grounding gates + Target Scorer + pairwise Quality Ranker",
       "artifact": "models/reply_ranker.json",
       "eval_artifact": "models/prismbench_leaderboard.json",
       "cli": "./lume reply",
@@ -178,8 +167,7 @@
         "ranker_oof_owner": 0.6389
       },
       "target_scorer": {
-        "id": "lume-faisca-alvo-1.0",
-        "legacy_id": "prism-reply-target-1.0",
+        "id": "lume-faisca-target-1.0",
         "artifact": "models/reply_target_scorer.json",
         "cli": "python3 scripts/train_reply_target.py",
         "metrics": {
@@ -190,7 +178,6 @@
       },
       "reply_ranker": {
         "id": "lume-faisca-ranker-1.0",
-        "legacy_id": "prism-reply-ranker-1.0",
         "artifact": "models/reply_ranker.json",
         "cli": "python3 scripts/train_reply_ranker.py",
         "metrics": {
@@ -205,8 +192,8 @@
       "id": "lume-veio-1.0",
       "archetype": "Veio",
       "version": "1.0",
-      "symbolism": "Mineral vein — automated video discovery (new uploads, deep catalog, independent search), UCB1 lane bandit & ephemeral caption moment miner",
-      "architecture": "Zero-download yt-dlp metadata/search sweep + UCB1 SQLite lane bandit + ephemeral auto-caption Lume Bateia sliding-window miner",
+      "symbolism": "Mineral vein — adaptive video discovery (channels, deep catalog, date-sorted search, public social buzz radar) & caption moment miner",
+      "architecture": "Zero-download yt-dlp sweep + public Google News/Bluesky buzz radar + UCB1 lane bandit + ephemeral auto-caption Bateia miner",
       "artifact": null,
       "eval_artifact": null,
       "cli": "./lume scout",
@@ -225,54 +212,13 @@
       "display_name": "Lume Farol 2.2",
       "id": "lume-farol-2.2",
       "target_window": "~Dec 18-28",
-      "upgrade": "Multimodal-lite fusion adding zero-retention acoustic delivery + visual framing/motion probes, de-confounded against Lume Faisca interventions"
+      "upgrade": "Multimodal-lite fusion adding zero-retention acoustic delivery + visual framing/motion probes + free Modal/Kaggle bake-off with Qwen3-VL-Embedding-8B / Qwen4-35B-A3B"
     },
     {
       "display_name": "Lume Faisca 1.1",
       "id": "lume-faisca-1.1",
       "target_window": "after >=50 graded replies",
-      "upgrade": "Retrained Best-of-N Reply Quality Ranker calibrated on real 72h thread outcomes + Lume Crivo owner gold edits"
-    },
-    {
-      "display_name": "Lume Harness 1.1",
-      "id": "lume-harness-1.1",
-      "target_window": "Next sprint",
-      "upgrade": "Native Rust sub-ms Bateia/Target/Ranker inference + built-in SQLite WAL telemetry & MCP tool server for autonomous agents"
-    }
-  ],
-  "tools": [
-    {
-      "display_name": "Lume Crivo 1.0",
-      "id": "lume-crivo-1.0",
-      "legacy_id": "prism-judge-1.0",
-      "archetype": "Crivo",
-      "version": "1.0",
-      "symbolism": "Master's scrutiny & unified local Lume Lab hub (Modelos & Lume Prova + Julgar + Números + Bancada)",
-      "architecture": "Stdlib Python server (scripts/judge_app.py) + Svelte 5 UI (web/) + Beta-shrinkage learned owner trust weights",
-      "artifact": "models/judge_tasks.json",
-      "eval_artifact": "models/prismbench_leaderboard.json",
-      "cli": "./lume lab [--lan]",
-      "status": "active_human_in_the_loop_tool",
-      "metrics": {
-        "active_judgments": 165,
-        "weight_versions": 3
-      }
-    },
-    {
-      "display_name": "Lume Prova 1.0",
-      "id": "lume-prova-1.0",
-      "legacy_id": "prismbench-1.0",
-      "archetype": "Prova",
-      "version": "1.0",
-      "symbolism": "Assay / purity test — contamination-locked 6-track evaluation benchmark & automated 8-gate promotion engine",
-      "architecture": "5-Fold GroupKFold CV + EVQA + ECE/Brier + Blind Temporal + Unseen Creators + Live 1d/1w Reality + Full Suite Audit",
-      "artifact": "models/prismbench_leaderboard.json",
-      "eval_artifact": "REPORTS/prismbench-leaderboard.md",
-      "cli": "./lume prova",
-      "status": "active_benchmark_harness",
-      "metrics": {
-        "promotion_gates_passed": 8
-      }
+      "upgrade": "Retrained Best-of-N Reply Quality Ranker calibrated on real 72h thread outcomes + owner gold edits"
     }
   ]
 }

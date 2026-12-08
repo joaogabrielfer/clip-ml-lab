@@ -59,7 +59,7 @@ MANIFEST_PATH = DATA_DIR / "prismbench_manifest.json"
 LEADERBOARD_JSON = MODELS_DIR / "prismbench_leaderboard.json"
 LEADERBOARD_MD = REPORTS_DIR / "prismbench-leaderboard.md"
 
-BENCHMARK_VERSION = "Lume Prova 1.0"
+BENCHMARK_VERSION = "Lume Bench 1.0"
 
 MODEL_VERSION_ALIASES = {
     "v2.0_fused_qwen3_4b_probe": "lume-farol-2.0",
@@ -676,7 +676,7 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
         except sqlite3.Error:
             out["lume-talhe-1.0"] = {"clips_audited": 0}
 
-        # 4. Lume Crivo 1.0 (Live Trust Weights, Consistency & Bias)
+        # 4. Human Judging Loop (Live Trust Weights, Consistency & Bias)
         try:
             import judge_db as jdb
             from judge_weights import CONFIG_PATH as JUDGE_CFG_PATH, load_config as load_judge_cfg
@@ -685,7 +685,7 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
             jcfg = load_judge_cfg(JUDGE_CFG_PATH)
             jst = jdb.stats(conn, jcfg)
             wv_count = conn.execute("SELECT COUNT(*) FROM judge_weight_versions").fetchone()[0]
-            out["lume-crivo-1.0"] = {
+            out["human_judging"] = {
                 "total_active_judgments": int(jst.get("total", 0)),
                 "today": int(jst.get("today", 0)),
                 "daily_target": int(jst.get("daily_target", 50)),
@@ -719,13 +719,13 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
                     "SELECT task_type, COUNT(*) FROM human_judgments WHERE COALESCE(undone, 0) = 0 GROUP BY task_type"
                 ).fetchall()
                 wv_count = conn.execute("SELECT COUNT(*) FROM judge_weight_versions").fetchone()[0]
-                out["lume-crivo-1.0"] = {
+                out["human_judging"] = {
                     "total_active_judgments": sum(r[1] for r in j_rows),
                     "by_task": {str(r[0]): int(r[1]) for r in j_rows},
                     "weight_versions": int(wv_count),
                 }
             except sqlite3.Error:
-                out["lume-crivo-1.0"] = {"total_active_judgments": 0}
+                out["human_judging"] = {"total_active_judgments": 0}
 
         # 5. Live Telemetry Store Summary
         try:
@@ -908,19 +908,19 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
     rexp = rep.get("experiment") or {}
     cut = eco.get("lume-talhe-1.0") or {}
     qui = eco.get("lume-lapida-1.0") or {}
-    jdg = eco.get("lume-crivo-1.0") or {}
+    jdg = eco.get("human_judging") or {}
 
     lines.extend([
         "",
-        "## Track 5 — Full Companion Model Suite (`Faísca`, `Talhe`, `Lapida`, `Crivo`)",
+        "## Track 5 — Companion Models & Human Judging (`Faísca`, `Talhe`, `Lapida`, Judging)",
         "",
         "| Model / Component | Primary Metric | Baseline / Reference | Sample / Readiness | Status |",
         "| :--- | :--- | :--- | :--- | :---: |",
-        f"| `lume-faisca-alvo-1.0` | AUC `≥1` = `{rts.get('group_5fold_auc_ge1', '—')}` · PR-AUC `≥3` = `{rts.get('group_5fold_pr_auc_ge3', '—')}` · Low-likes AUC = `{rts.get('low_likes_auc_ge1', '—')}` | Heuristic AUC `{rts.get('baseline_heuristic_auc_ge1', '—')}` / PR-AUC `≥3` `{rts.get('baseline_heuristic_pr_auc_ge3', '—')}` | `{rts.get('n_eligible', '—')}` comments / `{rts.get('n_clips', '—')}` clips | `{'PROMOTED' if rts.get('promoted') else 'FALLBACK'}` |",
+        f"| `lume-faisca-target-1.0` | AUC `≥1` = `{rts.get('group_5fold_auc_ge1', '—')}` · PR-AUC `≥3` = `{rts.get('group_5fold_pr_auc_ge3', '—')}` · Low-likes AUC = `{rts.get('low_likes_auc_ge1', '—')}` | Heuristic AUC `{rts.get('baseline_heuristic_auc_ge1', '—')}` / PR-AUC `≥3` `{rts.get('baseline_heuristic_pr_auc_ge3', '—')}` | `{rts.get('n_eligible', '—')}` comments / `{rts.get('n_clips', '—')}` clips | `{'PROMOTED' if rts.get('promoted') else 'FALLBACK'}` |",
         f"| `lume-faisca-ranker-1.0` | OOF All = `{rrk.get('oof_acc_all', '—')}` · Engagement = `{rrk.get('oof_acc_engagement', '—')}` · **Owner = `{rrk.get('oof_acc_owner', '—')}`** | Heuristic All `{rrk.get('baseline_heuristic_all', '—')}` / Owner `{rrk.get('baseline_heuristic_owner', '—')}` | `{rrk.get('n_pairs_total', '—')}` pairs (`{rrk.get('n_pairs_owner', 0)}` owner) | `{'PROMOTED' if rrk.get('promoted') else 'GATED'}` |",
         f"| `lume-talhe-1.0` | Median score = `{cut.get('median_edit_score', '—')}` · Dead air = `{cut.get('median_first_speech_delay_sec', '—')}s` · Cuts/min = `{cut.get('median_visual_changes_per_min', '—')}` | `ρ(cuts/min, views)` = `{cut.get('spearman_vpm_vs_views', '—')}` · `ρ(score, comments)` = `{cut.get('spearman_score_vs_comments', '—')}` (`n={cut.get('mature_matched', 0)}`) | `{cut.get('clips_audited', 0)}/30` (`{cut.get('progress_to_talhe_1_1_pct', 0)}%` to `1.1`) | `ACTIVE` |",
         f"| `lume-lapida-1.0` | Factual-overlap gate = `{(qui.get('factual_gate_pass_rate') or 0)*100:.1f}%` · Median latency = `{qui.get('median_latency_sec', '—')}s` | Title score inflation = `{qui.get('mean_score_lift_vs_baseline', 0.0)}` | `{qui.get('total_variants_generated', '—')}` variants / `{qui.get('n_clips_tested', '—')}` clips | `ACTIVE` |",
-        f"| `lume-crivo-1.0` | Active judgments = `{jdg.get('total_active_judgments', 0)}` · Weight ver = `{jdg.get('weight_version', '—')}` (`{jdg.get('weight_versions', 0)}` versions) | Tasks: `{jdg.get('by_task', {})}` | Faísca exp arms: `{rexp.get('experiment_arms', {})}` | `ACTIVE` |",
+        f"| `human_judging` | Active judgments = `{jdg.get('total_active_judgments', 0)}` · Weight ver = `{jdg.get('weight_version', '—')}` (`{jdg.get('weight_versions', 0)}` versions) | Tasks: `{jdg.get('by_task', {})}` | Faísca exp arms: `{rexp.get('experiment_arms', {})}` | `ACTIVE` |",
         "",
         "## Track 6 — Ops, Safety & Promotion Gates",
         "",

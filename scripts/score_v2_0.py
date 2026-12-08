@@ -148,6 +148,7 @@ def main() -> int:
     parser.add_argument("--lang", type=str, default="pt")
     parser.add_argument("--log-prediction", action="store_true", help="Log score to 1d/1w calibration tracker.")
     parser.add_argument("--probe", type=Path, default=PROBE_PATH)
+    parser.add_argument("--cold", action="store_true", help="Bypass warm local GPU worker and load model directly.")
     args = parser.parse_args()
 
     tr = args.transcript
@@ -155,6 +156,32 @@ def main() -> int:
         tr = args.transcript_file.read_text(encoding="utf-8").strip()
     if not tr:
         raise SystemExit("Provide --transcript or --transcript-file.")
+
+    # Auto-route to persistent warm GPU worker (`./lume worker`) for ~200ms scoring when available
+    if not args.cold and args.probe == PROBE_PATH:
+        import urllib.request
+
+        try:
+            payload = json.dumps({
+                "clip_id": args.clip_id,
+                "title": args.title,
+                "transcript": tr,
+                "duration_sec": args.duration,
+                "lang": args.lang,
+                "log_prediction": args.log_prediction,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "http://127.0.0.1:8766/score",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                if resp.status == 200:
+                    print(resp.read().decode("utf-8"))
+                    return 0
+        except Exception:
+            pass
 
     f3 = " ".join(tr.split()[:10])
     f5 = " ".join(tr.split()[:18])

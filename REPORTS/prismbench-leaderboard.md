@@ -1,4 +1,4 @@
-# Lume Prova 1.0 — Official Multi-Track Leaderboard
+# Lume Bench 1.0 — Official Multi-Track Leaderboard
 
 **Generated:** `2026-12-08T16:44:23.469450+00:00` · **Active Champion:** `lume-farol-2.1` · **Promotion Gates:** `ALL PASSED`
 
@@ -38,15 +38,15 @@
 | `lume-quilate-1.0` | `9` | `9` | 77.3% (`n=11`) | +0.4261 | 19.6 | `0` |
 | `v2.0_embedding_probe` | `3` | `0` | — | — | — | `0` |
 
-## Track 5 — Full Companion Model Suite (`Faísca`, `Talhe`, `Lapida`, `Crivo`)
+## Track 5 — Companion Models & Human Judging (`Faísca`, `Talhe`, `Lapida`, Judging)
 
 | Model / Component | Primary Metric | Baseline / Reference | Sample / Readiness | Status |
 | :--- | :--- | :--- | :--- | :---: |
-| `lume-faisca-alvo-1.0` | AUC `≥1` = `0.7661` · PR-AUC `≥3` = `0.5299` · Low-likes AUC = `0.6311` | Heuristic AUC `0.7487` / PR-AUC `≥3` `0.3786` | `425` comments / `44` clips | `PROMOTED` |
+| `lume-faisca-target-1.0` | AUC `≥1` = `0.7661` · PR-AUC `≥3` = `0.5299` · Low-likes AUC = `0.6311` | Heuristic AUC `0.7487` / PR-AUC `≥3` `0.3786` | `425` comments / `44` clips | `PROMOTED` |
 | `lume-faisca-ranker-1.0` | OOF All = `0.5538` · Engagement = `0.5511` · **Owner = `0.6389`** | Heuristic All `0.5894` / Owner `0.3889` | `1152` pairs (`36` owner) | `GATED` |
 | `lume-talhe-1.0` | Median score = `88.0` · Dead air = `0.1s` · Cuts/min = `8.8` | `ρ(cuts/min, views)` = `0.6336` · `ρ(score, comments)` = `0.5919` (`n=12`) | `28/30` (`93.3%` to `1.1`) | `ACTIVE` |
 | `lume-lapida-1.0` | Factual-overlap gate = `92.0%` · Median latency = `9.04s` | Title score inflation = `0.0` | `25` variants / `5` clips | `ACTIVE` |
-| `lume-crivo-1.0` | Active judgments = `165` · Weight ver = `jw-20261205T201118-29f495` (`3` versions) | Tasks: `{'reply_ab': 98, 'worth_reply': 57, 'clip_ab': 10}` | Faísca exp arms: `{'control_holdout': 2, 'treated': 4}` | `ACTIVE` |
+| `human_judging` | Active judgments = `165` · Weight ver = `jw-20261205T201118-29f495` (`3` versions) | Tasks: `{'reply_ab': 98, 'worth_reply': 57, 'clip_ab': 10}` | Faísca exp arms: `{'control_holdout': 2, 'treated': 4}` | `ACTIVE` |
 
 ## Track 6 — Ops, Safety & Promotion Gates
 

@@ -1,5 +1,5 @@
 {
-  "benchmark_version": "Lume Prova 1.0",
+  "benchmark_version": "Lume Bench 1.0",
   "generated_at_utc": "2026-12-08T16:44:23.469450+00:00",
   "elapsed_sec": 138.57,
   "active_champion": "lume-farol-2.1",
@@ -1312,7 +1312,14 @@
           }
         }
       },
-      "lume-crivo-1.0": {
+      "telemetry_store": {
+        "clips": 238,
+        "daily_metrics": 1079,
+        "intraday_metrics": 523,
+        "predictions": 65,
+        "edit_metrics": 28
+      },
+      "human_judging": {
         "total_active_judgments": 165,
         "today": 0,
         "daily_target": 50,
@@ -1383,13 +1390,6 @@
             "median_latency_ms": 10556
           }
         ]
-      },
-      "telemetry_store": {
-        "clips": 238,
-        "daily_metrics": 1079,
-        "intraday_metrics": 523,
-        "predictions": 65,
-        "edit_metrics": 28
       }
     },
     "ops_and_safety": {

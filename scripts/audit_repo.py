@@ -49,22 +49,21 @@ def check_registry() -> list[str]:
         errors.append(f"registry.json family must be 'Lume', got {reg.get('family')!r}")
 
     seen_ids: set[str] = set()
-    for section in ("models", "tools"):
-        for entry in reg.get(section, []):
-            mid = str(entry.get("id") or "")
-            dname = str(entry.get("display_name") or "")
-            if not LUME_ID_RE.match(mid):
-                errors.append(f"Invalid Lume machine id in {section}: {mid!r}")
-            if not LUME_DISPLAY_RE.match(dname):
-                errors.append(f"Invalid Lume display_name in {section}: {dname!r}")
-            if mid in seen_ids:
-                errors.append(f"Duplicate id in registry.json: {mid!r}")
-            seen_ids.add(mid)
+    for entry in reg.get("models", []):
+        mid = str(entry.get("id") or "")
+        dname = str(entry.get("display_name") or "")
+        if not LUME_ID_RE.match(mid):
+            errors.append(f"Invalid Lume machine id in models: {mid!r}")
+        if not LUME_DISPLAY_RE.match(dname):
+            errors.append(f"Invalid Lume display_name in models: {dname!r}")
+        if mid in seen_ids:
+            errors.append(f"Duplicate id in registry.json: {mid!r}")
+        seen_ids.add(mid)
 
-            art = entry.get("artifact")
-            if art and not str(art).endswith("/") and entry.get("status") != "rejected_overfit":
-                if not (PROJECT_ROOT / art).exists():
-                    errors.append(f"Missing active artifact for {mid}: {art}")
+        art = entry.get("artifact")
+        if art and not str(art).endswith("/") and entry.get("status") != "rejected_overfit":
+            if not (PROJECT_ROOT / art).exists():
+                errors.append(f"Missing active artifact for {mid}: {art}")
     return errors
 
 

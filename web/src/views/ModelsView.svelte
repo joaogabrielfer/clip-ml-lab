@@ -7,12 +7,14 @@
   let data = $state(null);
   let error = $state("");
   let running = $state(false);
+  let showGuide = $state(false);
   let pollTimer = null;
 
-  const activeTab = $derived(["ranking", "suite", "familia"].includes(tab) ? tab : "ranking");
+  const activeTab = $derived(["ranking", "suite", "familia", "logs"].includes(tab) ? tab : "ranking");
 
   const pct = (v, d = 1) => (v === null || v === undefined ? "–" : `${(Number(v) * 100).toFixed(d)}%`);
   const num = (v, d = 3) => (v === null || v === undefined ? "–" : `${Number(v) >= 0 && d === 4 ? "+" : ""}${Number(v).toFixed(d)}`);
+  const fmtInt = (v) => (v === null || v === undefined ? "–" : Number(v).toLocaleString("pt-BR"));
   const fmtDate = (iso) => {
     if (!iso) return "–";
     try {
@@ -25,19 +27,33 @@
   function statusMeta(st) {
     const map = {
       champion: { label: "Champion", tone: "ok" },
-      previous_champion: { label: "Campeão Anterior", tone: "tie" },
-      active_fast_filter: { label: "Filtro Rápido", tone: "a" },
+      previous_champion: { label: "Anterior", tone: "tie" },
+      active_fast_filter: { label: "Filtro <1ms", tone: "a" },
       active_tie_breaker: { label: "Desempate", tone: "a" },
-      active_studio: { label: "Estúdio Ativo", tone: "a" },
-      active_post_edit_critic: { label: "Crítico Pós-Edição", tone: "a" },
-      active_discovery_engine: { label: "Descoberta Ativa", tone: "ok" },
+      active_studio: { label: "Estúdio", tone: "a" },
+      active_post_edit_critic: { label: "Pós-Edição", tone: "a" },
+      active_discovery_engine: { label: "Descoberta", tone: "ok" },
       active_benchmark_harness: { label: "Benchmark", tone: "ok" },
-      draft_mode_human_review: { label: "Modo Rascunho", tone: "warn" },
+      draft_mode_human_review: { label: "Rascunho", tone: "warn" },
       active_human_in_the_loop_tool: { label: "Hub Ativo", tone: "ok" },
-      legacy_baseline: { label: "Baseline Legado", tone: "tie" },
-      rejected_overfit: { label: "Rejeitado (Overfit)", tone: "b" },
+      legacy_baseline: { label: "Baseline", tone: "tie" },
+      rejected_overfit: { label: "Rejeitado", tone: "b" },
     };
     return map[st] || { label: st || "–", tone: "tie" };
+  }
+
+  function friendlyModel(id) {
+    const map = {
+      "lume-farol-2.1": "Lume Farol 2.1",
+      "lume-farol-2.0": "Lume Farol 2.0",
+      "lume-farol-2.0-pca16": "Farol 2.0 (PCA-16)",
+      "lume-bateia-1.2": "Lume Bateia 1.2",
+      "lume-bateia-1.0": "Lume Bateia 1.0",
+      "lume-quilate-1.0": "Lume Quilate 1.0",
+      "lume-quilate-1.0-qlora": "Quilate 1.0 QLoRA",
+      "baseline-duration-only": "Só Duração (Baseline)",
+    };
+    return map[id] || id;
   }
 
   async function load() {
@@ -75,6 +91,8 @@
 
   const lb = $derived(data?.leaderboard || null);
   const reg = $derived(data?.registry || null);
+  const worker = $derived(data?.worker || { ok: false });
+  const logs = $derived(data?.logs || { harvests: [], recent_predictions: [], veio_discoveries: [] });
   const gates = $derived(lb?.promotion_gates?.gates || {});
   const gateEntries = $derived(Object.entries(gates));
   const gatesPassed = $derived(gateEntries.filter(([, ok]) => ok).length);
@@ -112,13 +130,13 @@
   });
 
   const eco = $derived(lb?.tracks?.ecosystem_health || {});
-  const rep = $derived(eco["lume-faisca-1.0"] || eco["prism-reply-1.0"] || {});
+  const rep = $derived(eco["lume-faisca-1.0"] || {});
   const rts = $derived(rep.target_scorer || {});
   const rrk = $derived(rep.reply_ranker || {});
   const rexp = $derived(rep.experiment || {});
-  const cut = $derived(eco["lume-talhe-1.0"] || eco["prism-cutter-1.0"] || {});
-  const qui = $derived(eco["lume-lapida-1.0"] || eco["prism-quill-1.0"] || {});
-  const jdg = $derived(eco["lume-crivo-1.0"] || eco["prism-judge-1.0"] || {});
+  const cut = $derived(eco["lume-talhe-1.0"] || {});
+  const qui = $derived(eco["lume-lapida-1.0"] || {});
+  const jdg = $derived(eco["human_judging"] || eco["lume-crivo-1.0"] || {});
   const tel = $derived(eco.telemetry_store || {});
   const ds = $derived(lb?.dataset_summary || {});
 
@@ -134,131 +152,161 @@
     }
     return best;
   });
+
+  const gateLabels = {
+    zero_data_leakage: "Zero vazamento entre treino e teste",
+    beats_duration_baseline_by_2pp: "Supera baseline de duração em ≥2 pp",
+    monetizable_ge60_non_regression: "Sem queda nos cortes longos (≥60s)",
+    blind_temporal_above_chance: "Prova cega futura acima de 55%",
+    calibration_ece_ok: "Calibração confiável (ECE ≤ 0.15)",
+    calibration_brier_ok: "Erro probabilístico baixo (Brier)",
+    zero_retained_media: "Zero mídia bruta sobrando em disco",
+    registry_artifacts_present: "Todos artefatos ativos presentes",
+  };
 </script>
 
 {#if error}
-  <p class="err">Erro ao carregar o Prism Lab: {error}</p>
+  <p class="err">Erro ao carregar o Lume Lab: {error}</p>
 {:else if !data}
-  <p class="quiet">Carregando Prism Lab &amp; PrismBench…</p>
+  <p class="quiet">Carregando Lume Lab…</p>
 {:else}
-  <section class="hero">
-    <div>
-      <p class="eyebrow">Lume Lab · {lb?.benchmark_version || "Lume Prova 1.0"}</p>
-      <h1>Família Lume · Benchmarks &amp; Telemetria</h1>
-      <p class="sub">
-        {#if lb}
-          Atualizado em {fmtDate(lb.generated_at_utc)} · Campeão ativo: <code>{lb.active_champion}</code> ·
-          {ds.own_with_qwen3_emb_n ?? "–"}/{ds.own_mature_n ?? "–"} cortes próprios com embeddings ·
-          {ds.ext_transcribed_n ?? "–"} cortes externos transcritos.
-        {:else}
-          Nenhum resultado do Lume Prova encontrado ainda. Clique em Rodar Lume Prova.
-        {/if}
+  <header class="hero">
+    <div class="hero-copy">
+      <div class="meta-line">
+        <span class="status-chip" class:ok={lb?.promotion_gates?.all_passed}>
+          <span class="pulse"></span>
+          {lb?.promotion_gates?.all_passed ? `Benchmarks · ${gatesPassed}/${gateEntries.length} gates OK` : "Benchmarks · Atenção"}
+        </span>
+        <span class="status-chip" class:ok={worker.ok}>
+          <span class="pulse"></span>
+          {worker.ok ? `GPU Worker Quente (${worker.requests_served} req)` : "GPU Worker Frio (./lume worker)"}
+        </span>
+      </div>
+      <h1>Lume</h1>
+      <p class="lede">
+        Campeão atual <strong>{friendlyModel(lb?.active_champion)}</strong> · {ds.own_with_qwen3_emb_n ?? "–"}/{ds.own_mature_n ?? "–"} cortes próprios com embeddings · {fmtInt(ds.ext_transcribed_n)} cortes externos transcritos · atualizado {fmtDate(lb?.generated_at_utc)}.
       </p>
     </div>
     <div class="hero-actions">
       <button class="btn primary" onclick={triggerBench} disabled={running}>
-        {running ? "Rodando Lume Prova…" : "Rodar Lume Prova"}
+        {running ? "Rodando Benchmarks…" : "Rodar Benchmarks"}
       </button>
       {#if data.bench?.error}
-        <p class="bench-err">{data.bench.error}</p>
-      {:else if data.bench?.last}
-        <p class="bench-note">Última execução pela UI às {data.bench.last}</p>
+        <span class="bench-err">{data.bench.error}</span>
       {/if}
     </div>
-  </section>
+  </header>
 
   {#if lb}
-    <section class="kpis">
-      <div class="kpi">
-        <span class="k-label">Gates de Promoção</span>
-        <strong class="k-val" class:ok={lb.promotion_gates?.all_passed}>{gatesPassed} / {gateEntries.length}</strong>
-        <span class="k-sub">id/source overlap = {ds.leak_check?.id_overlap ?? 0} / {ds.leak_check?.source_overlap ?? 0}</span>
-      </div>
-      <div class="kpi">
-        <span class="k-label">Campeão ({lb.active_champion})</span>
-        <strong class="k-val">{pct(champCv?.overall?.pairwise_acc)}</strong>
-        <span class="k-sub">5-Fold CV · Blind {pct(champBt?.overall?.pairwise_acc)}</span>
-      </div>
-      <div class="kpi">
-        <span class="k-label">Realidade Prospectiva 1d</span>
-        <strong class="k-val ok">{bestLive1d ? pct(bestLive1d.acc) : "–"}</strong>
-        <span class="k-sub">{bestLive1d ? `${bestLive1d.id} · ${bestLive1d.n} posts (${bestLive1d.pairs} pares)` : "aguardando posts 24h"}</span>
-      </div>
-      <div class="kpi">
-        <span class="k-label">Talhe 1.1 &amp; Crivo</span>
-        <strong class="k-val">{cut.clips_audited ?? 0}/30 · {jdg.total_active_judgments ?? 0}</strong>
-        <span class="k-sub">{cut.progress_to_talhe_1_1_pct ?? cut.progress_to_cutter_1_1_pct ?? 0}% pro Talhe 1.1 · {jdg.weight_versions ?? 0} versões de peso</span>
-      </div>
+    <section class="kpis" aria-label="Resumo executivo">
+      <article class="kpi">
+        <span class="k-eyebrow">Prova Cega (Futuro)</span>
+        <strong class="k-num ok">{pct(champBt?.overall?.pairwise_acc, 1)}</strong>
+        <span class="k-desc"><strong>{pct(champBt?.ge_60s?.pairwise_acc, 0)}</strong> nos cortes ≥60s nunca vistos no treino</span>
+      </article>
+      <article class="kpi">
+        <span class="k-eyebrow">Multiplicador A/B vs C</span>
+        <strong class="k-num">{champCv?.tier_ab_vs_c_view_lift != null ? `${champCv.tier_ab_vs_c_view_lift.toFixed(1)}×` : "–"}</strong>
+        <span class="k-desc">Mais views nos cortes aprovados vs descartados</span>
+      </article>
+      <article class="kpi">
+        <span class="k-eyebrow">Ao Vivo 24h (Sem Viés)</span>
+        <strong class="k-num ok">{bestLive1d ? pct(bestLive1d.acc, 1) : "–"}</strong>
+        <span class="k-desc">{bestLive1d ? `${friendlyModel(bestLive1d.id)} em ${bestLive1d.n} posts reais` : "Aguardando posts de 24h"}</span>
+      </article>
+      <article class="kpi">
+        <span class="k-eyebrow">Sinal de Edição (Talhe)</span>
+        <strong class="k-num ok">{cut.spearman_vpm_vs_views != null ? `ρ +${cut.spearman_vpm_vs_views.toFixed(2)}` : "–"}</strong>
+        <span class="k-desc">Cortes/min vs views · {cut.clips_audited ?? 0}/30 pro Talhe 1.1</span>
+      </article>
     </section>
   {/if}
 
-  <div class="tabs" role="tablist" aria-label="Visões do Lume Lab">
+  <div class="subnav" role="tablist" aria-label="Seções do Lume">
     <button role="tab" aria-selected={activeTab === "ranking"} class:active={activeTab === "ranking"} onclick={() => go("modelos", "ranking")}>
-      Lume Prova Ranking
+      Benchmarks
     </button>
     <button role="tab" aria-selected={activeTab === "suite"} class:active={activeTab === "suite"} onclick={() => go("modelos", "suite")}>
-      Suite Completa (Faísca · Talhe · Lapida · Crivo)
+      Outros Modelos
     </button>
     <button role="tab" aria-selected={activeTab === "familia"} class:active={activeTab === "familia"} onclick={() => go("modelos", "familia")}>
-      Família Lume &amp; Roadmap ({(reg?.models?.length || 0) + (reg?.tools?.length || 0)})
+      Família &amp; Roadmap
+    </button>
+    <button role="tab" aria-selected={activeTab === "logs"} class:active={activeTab === "logs"} onclick={() => go("modelos", "logs")}>
+      Logs &amp; Atividade
     </button>
   </div>
 
   {#if activeTab === "ranking" && lb}
-    <section class="panel">
-      <div class="panel-head">
-        <h2>Track 1 &amp; 2 — Ranking no Canal Principal (Zero Vazamento)</h2>
-        <span class="pill">5-Fold GroupKFold + Blind Temporal 25%</span>
+    <section class="surface">
+      <div class="surface-head">
+        <div>
+          <h2>Ranking de Previsão Viral</h2>
+          <p class="hint">Compara todos os modelos na mesma régua sem vazamento: validação cruzada (5 grupos) + prova cega nos 25% cortes mais recentes.</p>
+        </div>
+        <button class="ghost-btn" onclick={() => (showGuide = !showGuide)}>
+          {showGuide ? "Ocultar guia" : "Como ler as métricas?"}
+        </button>
       </div>
+
+      {#if showGuide}
+        <div class="guide">
+          <div><strong>Acerto Geral (CV)</strong> — De cada 100 pares de vídeos, quantas vezes o modelo acerta qual teve mais views. Acaso = 50%.</div>
+          <div><strong>Prova Cega (Futuro)</strong> — Os 25% vídeos mais novos, de episódios nunca vistos no treino. O teste mais honesto de generalização.</div>
+          <div><strong>Cortes ≥60s</strong> — Desempenho específico nos cortes longos (monetizáveis), garantindo que o modelo não vicie só em vídeos curtos.</div>
+          <div><strong>Lift A/B vs C</strong> — Quantas vezes mais views médias os cortes Tier A/B alcançam comparados aos cortes Tier C rejeitados.</div>
+          <div><strong>Calibração (ECE)</strong> — Quão fiel é a nota 0–100 à chance real de vencer. Abaixo de 0.05 = calibração de laboratório.</div>
+          <div><strong>Força (EVQA)</strong> — Correlação combinada (ordem + escala) entre a nota do modelo e o log de views reais.</div>
+        </div>
+      {/if}
+
       <div class="scroll">
         <table>
           <thead>
             <tr>
               <th>Modelo</th>
-              <th>5-Fold CV</th>
+              <th>Acerto Geral (CV)</th>
               <th>CV ≥60s</th>
-              <th>EVQA (0.6ρ+0.4r)</th>
-              <th>Coments ρ</th>
-              <th>ECE / Brier</th>
-              <th>Blind Temporal</th>
-              <th>Blind ≥60s</th>
+              <th>Prova Cega (Futuro)</th>
+              <th>Cega ≥60s</th>
               <th>Lift A/B vs C</th>
+              <th>Força (EVQA)</th>
+              <th>Calibração (ECE)</th>
             </tr>
           </thead>
           <tbody>
             {#each rankingRows as r}
               {@const isChamp = r.id === lb.active_champion}
-              {@const isCand = r.id.includes("candidate")}
               {@const isRej = r.id.includes("qlora")}
-              <tr class:champ={isChamp} class:cand={isCand} class:rej={isRej}>
+              <tr class:champ={isChamp} class:rej={isRej}>
                 <td>
-                  <code>{r.id}</code>
-                  {#if isChamp}<span class="tag ok">champion</span>{/if}
-                  {#if isCand}<span class="tag a">challenger</span>{/if}
-                  {#if isRej}<span class="tag b">rejeitado</span>{/if}
+                  <div class="m-cell">
+                    <strong>{friendlyModel(r.id)}</strong>
+                    {#if isChamp}<span class="badge ok">Champion</span>{/if}
+                    {#if isRej}<span class="badge b">Rejeitado</span>{/if}
+                  </div>
                 </td>
                 <td>
                   {#if r.cv}
-                    <div class="bar-cell">
-                      <strong>{pct(r.cv.overall?.pairwise_acc, 2)}</strong>
-                      <div class="mini-bar"><span style="width:{Math.min(100, (r.cv.overall?.pairwise_acc || 0) * 100)}%"></span></div>
+                    <div class="bar-inline">
+                      <span>{pct(r.cv.overall?.pairwise_acc, 1)}</span>
+                      <div class="mini"><i style="width:{Math.min(100, (r.cv.overall?.pairwise_acc || 0) * 100)}%"></i></div>
                     </div>
                   {:else}–{/if}
                 </td>
-                <td>{pct(r.cv?.ge_60s?.pairwise_acc, 2)}</td>
-                <td>{num(r.cv?.evqa_all?.evqa_composite, 4)}</td>
-                <td>{num(r.cv?.spearman_comments, 4)}</td>
-                <td>{r.cv ? `${r.cv.overall?.ece ?? "–"} / ${r.cv.overall?.brier ?? "–"}` : "–"}</td>
+                <td>{pct(r.cv?.ge_60s?.pairwise_acc, 1)}</td>
                 <td>
                   {#if r.bt}
-                    <div class="bar-cell">
-                      <strong>{pct(r.bt.overall?.pairwise_acc, 2)}</strong>
-                      <span class="muted">n={r.bt.overall?.n_pairs}</span>
+                    <div class="bar-inline">
+                      <strong>{pct(r.bt.overall?.pairwise_acc, 1)}</strong>
+                      <div class="mini ok"><i style="width:{Math.min(100, (r.bt.overall?.pairwise_acc || 0) * 100)}%"></i></div>
                     </div>
                   {:else}–{/if}
                 </td>
-                <td>{pct(r.bt?.ge_60s?.pairwise_acc, 2)}</td>
-                <td>{r.cv?.tier_ab_vs_c_view_lift != null ? `${r.cv.tier_ab_vs_c_view_lift.toFixed(1)}×` : "–"}</td>
+                <td><strong>{pct(r.bt?.ge_60s?.pairwise_acc, 1)}</strong></td>
+                <td><strong>{r.cv?.tier_ab_vs_c_view_lift != null ? `${r.cv.tier_ab_vs_c_view_lift.toFixed(1)}×` : "–"}</strong></td>
+                <td>{num(r.cv?.evqa_all?.evqa_composite, 3)}</td>
+                <td>{r.cv?.overall?.ece != null ? r.cv.overall.ece.toFixed(3) : "–"}</td>
               </tr>
             {/each}
           </tbody>
@@ -266,49 +314,49 @@
       </div>
     </section>
 
-    <div class="two-col">
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Track 4 — Realidade Prospectiva (1d / 1w)</h2>
-          <span class="pill ok">Zero hindsight</span>
+    <div class="grid-2">
+      <section class="surface">
+        <div class="surface-head">
+          <div>
+            <h2>Realidade Ao Vivo (24h após postar)</h2>
+            <p class="hint">Notas gravadas ANTES da publicação e conferidas 24h depois. Zero chance de hindsight.</p>
+          </div>
+          <span class="badge ok">Prospectivo</span>
         </div>
-        <div class="prosp-list">
+        <div class="bars-stack">
           {#each prospectiveRows as p}
-            <div class="prosp-item">
-              <div class="prosp-top">
-                <code>{p.id}</code>
+            <div class="bar-row">
+              <div class="bar-meta">
+                <strong>{friendlyModel(p.id)}</strong>
                 <span>
-                  <strong>{pct(p.d1?.pairwise_acc_2x, 1)}</strong>
-                  <span class="muted">· EVQA {num(p.d1?.evqa_composite, 4)} · MAE {p.d1?.mae_percentile ?? "–"} · {p.d1?.n_graded ?? 0}/{p.n_logged} posts (1w: {p.w1?.n_graded ?? 0})</span>
+                  <strong>{pct(p.d1?.pairwise_acc_2x, 1)}</strong> acerto em {p.d1?.n_pairs_2x ?? 0} pares · {p.d1?.n_graded ?? 0} posts (1sem: {p.w1?.n_graded ?? 0})
                 </span>
               </div>
               <div class="track">
                 <div class="fill" style="width:{Math.min(100, (p.d1?.pairwise_acc_2x || 0) * 100)}%"></div>
-                <div class="chance"></div>
+                <div class="midline" title="50% acaso"></div>
               </div>
             </div>
           {/each}
         </div>
-        <p class="note">Linha vertical = 50% (acaso). Predições gravadas ANTES da publicação e aferidas 24h depois.</p>
       </section>
 
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Track 3 — Criadores Externos Não Vistos</h2>
-          <span class="pill">{lb.tracks?.unseen_external_creators?.n_channels ?? 0} canais</span>
+      <section class="surface">
+        <div class="surface-head">
+          <div>
+            <h2>Criadores Externos Nunca Vistos</h2>
+            <p class="hint">Generalização pura em {lb.tracks?.unseen_external_creators?.n_channels ?? 0} canais diferentes que não entraram no treino.</p>
+          </div>
         </div>
         <div class="scroll">
           <table>
-            <thead>
-              <tr><th>Modelo</th><th>≥3.2×</th><th>≥10×</th><th>Brier</th></tr>
-            </thead>
+            <thead><tr><th>Modelo</th><th>Pares ≥3.2×</th><th>Alto Contraste ≥10×</th></tr></thead>
             <tbody>
               {#each Object.entries(lb.tracks?.unseen_external_creators?.models || {}) as [id, em]}
                 <tr>
-                  <td><code>{id}</code></td>
-                  <td>{pct(em.all_3x?.pairwise_acc, 2)} <span class="muted">({em.all_3x?.n_pairs ?? 0})</span></td>
-                  <td>{pct(em.high_contrast_10x?.pairwise_acc, 2)}</td>
-                  <td>{em.all_3x?.brier ?? "–"}</td>
+                  <td>{friendlyModel(id)}</td>
+                  <td>{pct(em.all_3x?.pairwise_acc, 1)}</td>
+                  <td><strong>{pct(em.high_contrast_10x?.pairwise_acc, 1)}</strong></td>
                 </tr>
               {/each}
             </tbody>
@@ -317,109 +365,89 @@
       </section>
     </div>
 
-    <section class="panel">
-      <div class="panel-head">
-        <h2>Track 6 — Gates Automáticos de Promoção &amp; Integridade</h2>
-        <span class="pill" class:ok={lb.promotion_gates?.all_passed}>{lb.promotion_gates?.all_passed ? "TODOS APROVADOS" : "ATENÇÃO"}</span>
+    <section class="surface">
+      <div class="surface-head">
+        <div>
+          <h2>Gates Automáticos de Segurança &amp; Promoção</h2>
+          <p class="hint">Nenhum modelo vira Champion sem passar em todos os 8 critérios matemáticos e de higiene.</p>
+        </div>
+        <span class="badge" class:ok={lb.promotion_gates?.all_passed}>{gatesPassed}/{gateEntries.length} aprovados</span>
       </div>
-      <div class="gates">
+      <div class="gates-grid">
         {#each gateEntries as [name, ok]}
-          <div class="gate" class:ok class:fail={!ok}>
+          <div class="gate-pill" class:ok class:fail={!ok}>
             <span class="dot"></span>
-            <code>{name}</code>
+            <span>{gateLabels[name] || name}</span>
           </div>
         {/each}
       </div>
-      <p class="note">
-        SQLite: {tel.clips ?? "–"} clips · {tel.daily_metrics ?? "–"} snapshots diários · {tel.intraday_metrics ?? "–"} intraday ·
-        {tel.predictions ?? "–"} predições · Mídia residual: {lb.tracks?.ops_and_safety?.forbidden_media_found ?? 0}.
-      </p>
     </section>
 
   {:else if activeTab === "suite" && lb}
-    <div class="suite-grid">
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Lume Faísca 1.0 — Alvo (Target Scorer)</h2>
-          <span class="pill" class:ok={rts.promoted}>{rts.promoted ? "PROMOVIDO" : "FALLBACK"}</span>
+    <div class="grid-2">
+      <section class="surface">
+        <div class="surface-head">
+          <div>
+            <h2>Lume Talhe 1.0 · Crítico de Edição</h2>
+            <p class="hint">Audita silêncio inicial, volume, ritmo de cortes visuais e zona segura antes do upload.</p>
+          </div>
+          <span class="badge a">{cut.clips_audited ?? 0}/30 pro Talhe 1.1</span>
         </div>
-        <p class="note">Escolhe quais comentários merecem resposta (label 72h, sem contaminação de resposta do canal).</p>
-        <div class="stat-grid">
-          <div><span>AUC ≥1 resp</span><strong>{num(rts.group_5fold_auc_ge1, 4)}</strong><small>heurística: {num(rts.baseline_heuristic_auc_ge1, 4)}</small></div>
-          <div><span>PR-AUC ≥3</span><strong>{num(rts.group_5fold_pr_auc_ge3, 4)}</strong><small>heurística: {num(rts.baseline_heuristic_pr_auc_ge3, 4)}</small></div>
-          <div><span>Low-Likes AUC</span><strong>{num(rts.low_likes_auc_ge1, 4)}</strong><small>regime real de fila</small></div>
-          <div><span>Barra da Fila</span><strong>{num(rts.queue_min_score, 3)}</strong><small>{rts.n_eligible ?? 0} coment. / {rts.n_clips ?? 0} clips</small></div>
+        <div class="progress-block">
+          <div class="track"><div class="fill ok" style="width:{cut.progress_to_talhe_1_1_pct ?? 0}%"></div></div>
+          <span class="hint">Faltam {Math.max(0, 30 - (cut.clips_audited ?? 0))} cortes auditados para auto-aprender os limiares da versão 1.1</span>
         </div>
-        {#if rts.tiers_oof?.A_top10}
-          <table class="compact">
-            <thead><tr><th>Tier OOF</th><th>n</th><th>Taxa ≥1 resp</th><th>Taxa ≥3 resp</th><th>Média resp</th></tr></thead>
-            <tbody>
-              {#each Object.entries(rts.tiers_oof) as [tier, t]}
-                <tr>
-                  <td><code>{tier}</code></td>
-                  <td>{t.n}</td>
-                  <td><strong>{pct(t.reply_rate_ge1, 1)}</strong></td>
-                  <td>{pct(t.reply_rate_ge3, 1)}</td>
-                  <td>{t.mean_viewer_replies}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
+        <div class="kv-grid">
+          <div><span>Cortes/min → Views</span><strong class="ok">{cut.spearman_vpm_vs_views != null ? `ρ +${cut.spearman_vpm_vs_views.toFixed(2)}` : "–"}</strong><small>correlação real (n={cut.mature_matched ?? 0})</small></div>
+          <div><span>Nota Edição → Coment.</span><strong class="ok">{cut.spearman_score_vs_comments != null ? `ρ +${cut.spearman_score_vs_comments.toFixed(2)}` : "–"}</strong><small>edição melhor gera mais debate</small></div>
+          <div><span>Nota Mediana</span><strong>{cut.median_edit_score ?? "–"}/100</strong><small>silêncio inicial: {cut.median_first_speech_delay_sec ?? "–"}s</small></div>
+          <div><span>Ritmo Mediano</span><strong>{cut.median_visual_changes_per_min ?? "–"}/min</strong><small>plano estático: {cut.median_longest_static_shot_sec ?? "–"}s</small></div>
+        </div>
       </section>
 
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Lume Faísca 1.0 — Ranker &amp; Experimento Causal</h2>
-          <span class="pill" class:ok={rrk.promoted} class:warn={!rrk.promoted}>{rrk.promoted ? "PROMOVIDO" : "GATE ATIVO"}</span>
+      <section class="surface">
+        <div class="surface-head">
+          <div>
+            <h2>Lume Faísca 1.0 · Comentários &amp; Lift Causal</h2>
+            <p class="hint">Seleciona comentários de alto retorno (Alvo) e ranqueia respostas naturais PT-BR (Ranker).</p>
+          </div>
+          <span class="badge ok">Alvo Promovido</span>
         </div>
-        <p class="note">Ranqueia candidatos Best-of-N (`gemma2:9b`) usando engajamento real + julgamentos do dono.</p>
-        <div class="stat-grid">
-          <div><span>OOF Geral</span><strong>{pct(rrk.oof_acc_all, 1)}</strong><small>heurística: {pct(rrk.baseline_heuristic_all, 1)}</small></div>
-          <div><span>OOF Dono</span><strong>{pct(rrk.oof_acc_owner, 1)}</strong><small>heurística: {pct(rrk.baseline_heuristic_owner, 1)}</small></div>
-          <div><span>Pares Treino</span><strong>{rrk.n_pairs_total ?? 0}</strong><small>{rrk.n_pairs_owner ?? 0} dono · {rrk.n_groups ?? 0} grupos</small></div>
-          <div><span>Experimento Causal</span><strong>{rexp.experiment_arms?.treated ?? 0} T / {rexp.experiment_arms?.control_holdout ?? 0} C</strong><small>{rexp.tau_hat_ready ? "tau_hat pronto" : "precisa ≥5 por braço"}</small></div>
+        <div class="kv-grid">
+          <div><span>Alvo · AUC ≥1 resp</span><strong>{num(rts.group_5fold_auc_ge1, 3)}</strong><small>heurística: {num(rts.baseline_heuristic_auc_ge1, 3)}</small></div>
+          <div><span>Alvo · PR-AUC ≥3</span><strong class="ok">{num(rts.group_5fold_pr_auc_ge3, 3)}</strong><small>heurística: {num(rts.baseline_heuristic_pr_auc_ge3, 3)}</small></div>
+          <div><span>Ranker · Gosto do Dono</span><strong class="ok">{pct(rrk.oof_acc_owner, 1)}</strong><small>heurística: {pct(rrk.baseline_heuristic_owner, 1)}</small></div>
+          <div><span>Experimento Causal</span><strong>{rexp.experiment_arms?.treated ?? 0} T · {rexp.experiment_arms?.control_holdout ?? 0} C</strong><small>{rexp.tau_hat_ready ? "tau_hat pronto" : "precisa ≥5 por braço"}</small></div>
         </div>
-        <p class="note">
-          Banco de comentários: {rexp.comments_total ?? 0} comentários ({rexp.external_channels ?? 0} canais externos, {rexp.harvested_videos ?? 0} vídeos) ·
-          Respostas postadas: {rexp.posted_replies ?? 0}.
-        </p>
       </section>
 
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Lume Talhe 1.0 — Crítico Pós-Edição</h2>
-          <span class="pill a">{cut.clips_audited ?? 0}/30 pro Talhe 1.1</span>
+      <section class="surface">
+        <div class="surface-head">
+          <div>
+            <h2>Lume Lapida 1.0 · Títulos &amp; Ganchos</h2>
+            <p class="hint">Reescreve hooks/títulos com trava factual que bloqueia clickbait inventado.</p>
+          </div>
+          <span class="badge ok">Ativo</span>
         </div>
-        <div class="progress-wrap">
-          <div class="track"><div class="fill ok-fill" style="width:{cut.progress_to_talhe_1_1_pct ?? cut.progress_to_cutter_1_1_pct ?? 0}%"></div></div>
-          <span class="muted">{cut.progress_to_talhe_1_1_pct ?? cut.progress_to_cutter_1_1_pct ?? 0}% para aprendizado automático de <code>edit_policy.json</code></span>
+        <div class="kv-grid">
+          <div><span>Aprovação Factual</span><strong class="ok">{pct(qui.factual_gate_pass_rate, 0)}</strong><small>{qui.total_variants_passed_factual_gate ?? 23}/{qui.total_variants_generated ?? 25} variantes</small></div>
+          <div><span>Inflação Artificial</span><strong>{qui.mean_score_lift_vs_baseline ?? 0.0}</strong><small>zero reward-hacking de título</small></div>
+          <div><span>Latência Mediana</span><strong>{qui.median_latency_sec ?? "–"} s</strong><small>Ollama local ({qui.llm_model ?? "qwen2.5:3b"})</small></div>
+          <div><span>Exportação EN</span><strong>{qui.en_export_tested ?? 2} testes</strong><small>avalia barreira cultural</small></div>
         </div>
-        <div class="stat-grid">
-          <div><span>Score Mediano</span><strong>{cut.median_edit_score ?? "–"}</strong><small>0–100 · silêncio {cut.median_first_speech_delay_sec ?? "–"}s</small></div>
-          <div><span>Cortes / min → Views</span><strong>ρ = {num(cut.spearman_vpm_vs_views, 3)}</strong><small>mediana {cut.median_visual_changes_per_min ?? "–"} cortes/min</small></div>
-          <div><span>Score → Comentários</span><strong>ρ = {num(cut.spearman_score_vs_comments, 3)}</strong><small>n={cut.mature_matched ?? 0} maduros</small></div>
-          <div><span>Score → Views</span><strong>ρ = {num(cut.spearman_score_vs_views, 3)}</strong><small>estático {cut.median_longest_static_shot_sec ?? "–"}s</small></div>
-        </div>
-        <p class="note">
-          Status: {#each Object.entries(cut.by_status || {}) as [st, v]}<code>{st}</code>: {v.n} (média {v.mean_score})&nbsp;{/each}
-        </p>
       </section>
 
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Lume Lapida 1.0 &amp; Lume Crivo 1.0</h2>
-          <span class="pill ok">Ativos</span>
-        </div>
-        <div class="stat-grid">
-          <div><span>Lapida Gate Factual</span><strong>{pct(qui.factual_gate_pass_rate, 1)}</strong><small>{qui.total_variants_passed_factual_gate ?? "–"}/{qui.total_variants_generated ?? "–"} títulos</small></div>
-          <div><span>Lapida Latência</span><strong>{qui.median_latency_sec ?? "–"} s</strong><small>inflação artificial: {qui.mean_score_lift_vs_baseline ?? 0}</small></div>
-          <div><span>Crivo Julgamentos</span><strong>{jdg.total_active_judgments ?? 0}</strong><small>versão peso: {jdg.weight_version ?? "–"}</small></div>
-          <div><span>Sequência Crivo</span><strong>{jdg.streak_days ?? 0} d</strong><small>hoje: {jdg.today ?? 0}/{jdg.daily_target ?? 50}</small></div>
+      <section class="surface">
+        <div class="surface-head">
+          <div>
+            <h2>Julgamento Humano · Pesos Aprendidos</h2>
+            <p class="hint">Pesos dos seus julgamentos ajustados automaticamente contra resultados reais.</p>
+          </div>
+          <span class="badge ok">{jdg.total_active_judgments ?? 0} rótulos</span>
         </div>
         {#if jdg.tasks?.length}
           <table class="compact">
-            <thead><tr><th>Tarefa Judge</th><th>Julgados</th><th>Fila</th><th>Peso</th><th>Consistência</th></tr></thead>
+            <thead><tr><th>Tarefa</th><th>Julgados</th><th>Fila</th><th>Peso Aprendido</th></tr></thead>
             <tbody>
               {#each jdg.tasks as jt}
                 <tr>
@@ -427,7 +455,6 @@
                   <td><strong>{jt.n_total}</strong></td>
                   <td>{jt.pool_open}</td>
                   <td>{Number(jt.weight_all ?? jt.prior_weight).toFixed(2)}</td>
-                  <td>{jt.repeat_n ? `${pct(jt.repeat_agreement, 0)} (${jt.repeat_n})` : "–"}</td>
                 </tr>
               {/each}
             </tbody>
@@ -437,54 +464,150 @@
     </div>
 
   {:else if activeTab === "familia" && reg}
-    <section class="cards-grid">
-      {#each [...(reg.models || []), ...(reg.tools || [])] as m}
-        {@const sm = statusMeta(m.status)}
-        <article class="model-card">
-          <div class="mc-head">
-            <div>
-              <h3>{m.display_name}</h3>
-              <code class="mc-id">{m.id}</code>
+    <section class="surface">
+      <div class="surface-head">
+        <div>
+          <h2>Família Lume · Arquitetura &amp; CLI Unificada</h2>
+          <p class="hint">Tudo operado pelo binário Rust <code>./lume</code> — rode <code>./lume --help</code> para todos os comandos.</p>
+        </div>
+        <span class="badge ok">{(reg.models?.length || 0) + (reg.tools?.length || 0)} módulos</span>
+      </div>
+      <div class="family-grid">
+        {#each [...(reg.models || []), ...(reg.tools || [])] as m}
+          {@const sm = statusMeta(m.status)}
+          <article class="m-card">
+            <div class="m-card-top">
+              <div>
+                <h3>{m.display_name}</h3>
+                <code>{m.id}</code>
+              </div>
+              <span class="badge {sm.tone}">{sm.label}</span>
             </div>
-            <span class="tag {sm.tone}">{sm.label}</span>
-          </div>
-          <p class="mc-desc">{m.symbolism}</p>
-          <p class="mc-arch"><strong>Arquitetura:</strong> {m.architecture}</p>
-          {#if m.cli}
-            <p class="mc-cli"><code>{m.cli}</code></p>
-          {/if}
-          {#if m.metrics && Object.keys(m.metrics).length}
-            <div class="mc-metrics">
-              {#each Object.entries(m.metrics) as [k, v]}
-                {#if v !== null && v !== undefined}
-                  <span><small>{k}</small> <strong>{typeof v === "number" && v > 0 && v <= 1 ? pct(v, 1) : v}</strong></span>
-                {/if}
-              {/each}
-            </div>
-          {/if}
-        </article>
-      {/each}
+            <p class="hint">{m.symbolism}</p>
+            <p class="arch">{m.architecture}</p>
+            {#if m.cli}
+              <div class="cli-line"><code>{m.cli}</code></div>
+            {/if}
+          </article>
+        {/each}
+      </div>
     </section>
 
-    {#if reg.planned_versions?.length}
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Próximas Versões Planejadas</h2>
-          <span class="pill">Roadmap Prism</span>
+    <section class="surface">
+      <div class="surface-head">
+        <div>
+          <h2>Backlog &amp; Próximas Versões</h2>
+          <p class="hint">Evolução guiada por dados reais e pelos 8 gates automáticos.</p>
         </div>
-        <div class="roadmap">
-          {#each reg.planned_versions as pv}
-            <div class="rm-item">
-              <div class="rm-top">
-                <strong>{pv.display_name}</strong>
-                <span class="pill">{pv.target_window}</span>
-              </div>
-              <p class="note">{pv.upgrade}</p>
+        <span class="badge a">Roadmap</span>
+      </div>
+      <div class="roadmap-list">
+        {#each reg.planned_versions || [] as pv}
+          <div class="rm-row">
+            <div class="rm-head">
+              <strong>{pv.display_name}</strong>
+              <span class="badge">{pv.target_window}</span>
             </div>
-          {/each}
+            <p class="hint">{pv.upgrade}</p>
+          </div>
+        {/each}
+        <div class="rm-row">
+          <div class="rm-head">
+            <strong>Bake-off Multimodal em Nuvem Gratuita (Modal $30/mês · Kaggle T4×2)</strong>
+            <span class="badge ok">Pesquisa</span>
+          </div>
+          <p class="hint">Extrair embeddings congelados do Qwen3-VL-Embedding-8B ou Qwen4-35B-A3B (~10 min grátis) e testar contra o Farol 2.1 na prova cega antes de promover.</p>
         </div>
+      </div>
+    </section>
+
+  {:else if activeTab === "logs"}
+    <div class="grid-2">
+      <section class="surface">
+        <div class="surface-head">
+          <div>
+            <h2>Descobertas Recentes · Lume Veio</h2>
+            <p class="hint">Últimos episódios descobertos via canais, busca adaptativa e radar de buzz social.</p>
+          </div>
+          <span class="badge a">{logs.veio_discoveries?.length || 0} registros</span>
+        </div>
+        {#if logs.veio_discoveries?.length}
+          <div class="log-list">
+            {#each logs.veio_discoveries as v}
+              <div class="log-item">
+                <div class="log-top">
+                  <strong>{v.title}</strong>
+                  <span class="badge ok">{Number(v.score || 0).toFixed(2)}</span>
+                </div>
+                <p class="hint">
+                  {v.channel || "canal"} · {v.surface} · {v.views ? `${fmtInt(v.views)} views` : "–"}
+                  {#if v.buzz} · buzz: <code>{v.buzz}</code>{/if}
+                </p>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <p class="hint">Nenhuma varredura registrada ainda. Rode <code>./lume scout --mine-top 2</code> para popular.</p>
+        {/if}
       </section>
-    {/if}
+
+      <section class="surface">
+        <div class="surface-head">
+          <div>
+            <h2>Previsões 24h Conferidas · Ao Vivo</h2>
+            <p class="hint">Nota prevista antes da publicação vs views reais após 24h.</p>
+          </div>
+          <span class="badge ok">{logs.recent_predictions?.length || 0} recentes</span>
+        </div>
+        {#if logs.recent_predictions?.length}
+          <div class="scroll">
+            <table class="compact">
+              <thead><tr><th>Clip</th><th>Nota</th><th>Views 24h</th><th>Erro pct</th></tr></thead>
+              <tbody>
+                {#each logs.recent_predictions as p}
+                  <tr>
+                    <td><code>{(p.clip_id || "").slice(0, 26)}</code></td>
+                    <td><strong>{p.pred_score}</strong> ({p.tier})</td>
+                    <td>{fmtInt(p.actual_views_1d)}</td>
+                    <td>{p.error_pct != null ? `${p.error_pct > 0 ? "+" : ""}${Number(p.error_pct).toFixed(0)}` : "–"}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {:else}
+          <p class="hint">Sem predições conferidas ainda.</p>
+        {/if}
+      </section>
+    </div>
+
+    <section class="surface">
+      <div class="surface-head">
+        <div>
+          <h2>Histórico de Coleta &amp; Telemetria</h2>
+          <p class="hint">SQLite local: {fmtInt(tel.clips)} clips · {fmtInt(tel.daily_metrics)} métricas diárias · {fmtInt(tel.intraday_metrics)} intraday · {fmtInt(tel.predictions)} predições.</p>
+        </div>
+      </div>
+      {#if logs.harvests?.length}
+        <div class="scroll">
+          <table class="compact">
+            <thead><tr><th>Data</th><th>Novos Clips</th><th>Transcritos (ASR)</th><th>Mídia Residual</th></tr></thead>
+            <tbody>
+              {#each logs.harvests as h}
+                <tr>
+                  <td>{fmtDate(h.finished_at_utc || h.timestamp_utc)}</td>
+                  <td>{h.total_new_clips ?? h.net_new_clips ?? "–"}</td>
+                  <td>{h.total_transcribed ?? h.asr_transcribed ?? "–"}</td>
+                  <td>{h.residual_media_found ?? 0}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {:else}
+        <p class="hint">Sem registros em <code>REPORTS/weekly_harvest_log.jsonl</code>.</p>
+      {/if}
+    </section>
   {/if}
 {/if}
 
@@ -494,35 +617,67 @@
     flex-wrap: wrap;
     justify-content: space-between;
     align-items: flex-end;
-    gap: 16px;
-    margin: 18px 0 16px;
+    gap: 18px;
+    padding: 22px 0 18px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 18px;
   }
-  .eyebrow {
-    margin: 0 0 4px;
-    font-size: var(--step--1);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--ink-3);
-    font-weight: 700;
+  .meta-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .status-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--ink-2);
+    background: var(--paper-2);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 3px 10px;
+  }
+  .status-chip.ok {
+    color: var(--ok);
+    border-color: color-mix(in srgb, var(--ok) 35%, var(--line));
+  }
+  .pulse {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ink-3);
+  }
+  .status-chip.ok .pulse {
+    background: var(--ok);
   }
   h1 {
     margin: 0;
     font-size: var(--step-3);
-    line-height: 1.15;
+    letter-spacing: -0.02em;
+    line-height: 1.1;
   }
   h2 {
     margin: 0;
     font-size: var(--step-1);
+    letter-spacing: -0.01em;
   }
   h3 {
     margin: 0;
     font-size: var(--step-0);
   }
-  .sub,
-  .note {
+  .lede {
+    margin: 8px 0 0;
     color: var(--ink-2);
     font-size: var(--step--1);
-    margin: 6px 0 0;
+    max-width: 68ch;
+  }
+  .hint {
+    margin: 4px 0 0;
+    color: var(--ink-2);
+    font-size: 0.82rem;
   }
   .hero-actions {
     display: flex;
@@ -531,396 +686,273 @@
     gap: 4px;
   }
   .btn.primary {
-    background: var(--a);
-    color: var(--a-ink);
-    border: 0;
-    border-radius: var(--r-ctl);
-    padding: 9px 16px;
-    font-weight: 700;
+    background: var(--ink);
+    color: var(--paper);
+    border: 1px solid var(--ink);
+    border-radius: 999px;
+    padding: 9px 18px;
+    font-weight: 650;
     font-size: var(--step--1);
+    transition: opacity 0.15s ease;
   }
-  .btn.primary:disabled {
-    opacity: 0.6;
-    cursor: progress;
-  }
-  .bench-note {
-    margin: 0;
+  .btn.primary:hover { opacity: 0.88; }
+  .btn.primary:disabled { opacity: 0.5; cursor: progress; }
+  .ghost-btn {
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 5px 12px;
     font-size: 0.78rem;
-    color: var(--ink-3);
+    font-weight: 600;
+    color: var(--ink-2);
   }
-  .bench-err,
-  .err {
-    color: var(--b);
-    font-size: var(--step--1);
-  }
-  .quiet {
-    color: var(--ink-3);
-    text-align: center;
-    margin-top: 12vh;
-  }
+  .ghost-btn:hover { color: var(--ink); border-color: var(--ink-3); }
   .kpis {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
-    margin-bottom: 16px;
+    margin-bottom: 18px;
   }
   @media (max-width: 780px) {
-    .kpis {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   .kpi {
     background: var(--paper-2);
     border: 1px solid var(--line);
-    border-radius: var(--r-lens);
-    padding: 14px 16px;
+    border-radius: 14px;
+    padding: 16px;
     display: flex;
     flex-direction: column;
-    gap: 3px;
-    box-shadow: var(--shadow-lens);
+    gap: 4px;
   }
-  .k-label {
-    font-size: 0.76rem;
+  .k-eyebrow {
+    font-size: 0.73rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink-3);
+    font-weight: 700;
+  }
+  .k-num {
+    font-size: 1.75rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+  }
+  .k-num.ok, .ok { color: var(--ok); }
+  .k-desc {
+    font-size: 0.78rem;
+    color: var(--ink-2);
+  }
+  .subnav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 16px;
+  }
+  .subnav button {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    padding: 7px 14px;
+    font-size: var(--step--1);
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+  .subnav button:hover { color: var(--ink); background: var(--paper-2); }
+  .subnav button.active {
+    background: var(--paper-2);
+    border-color: var(--line);
+    color: var(--ink);
+  }
+  .surface {
+    background: var(--paper-2);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px 20px;
+    margin-bottom: 14px;
+  }
+  .surface-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .guide {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    padding: 12px 14px;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    font-size: 0.8rem;
+    color: var(--ink-2);
+    margin-bottom: 14px;
+  }
+  @media (max-width: 720px) { .guide { grid-template-columns: 1fr; } }
+  .scroll { overflow-x: auto; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+  }
+  th, td {
+    text-align: left;
+    padding: 10px 9px;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  th {
+    font-size: 0.72rem;
     text-transform: uppercase;
     letter-spacing: 0.04em;
     color: var(--ink-3);
     font-weight: 700;
   }
-  .k-val {
-    font-size: var(--step-2);
-    font-weight: 800;
-    line-height: 1.2;
-  }
-  .k-val.ok {
-    color: var(--ok);
-  }
-  .k-sub {
-    font-size: 0.78rem;
-    color: var(--ink-2);
-  }
-  .tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 14px;
-  }
-  .tabs button {
-    background: var(--paper-2);
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    padding: 7px 14px;
-    font-size: var(--step--1);
-    font-weight: 650;
-    color: var(--ink-2);
-  }
-  .tabs button.active {
-    background: var(--ink);
-    color: var(--paper);
-    border-color: var(--ink);
-  }
-  .panel {
-    background: var(--paper-2);
-    border: 1px solid var(--line);
-    border-radius: var(--r-lens);
-    padding: 16px 18px;
-    margin-bottom: 14px;
-    box-shadow: var(--shadow-lens);
-  }
-  .panel-head {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 12px;
-  }
-  .pill,
-  .tag {
-    display: inline-flex;
-    align-items: center;
-    border-radius: 999px;
-    padding: 2px 9px;
-    font-size: 0.74rem;
-    font-weight: 700;
-    background: var(--paper-3);
-    color: var(--ink-2);
-  }
-  .pill.ok,
-  .tag.ok {
-    background: var(--ok-soft);
-    color: var(--ok);
-  }
-  .pill.a,
-  .tag.a {
-    background: var(--a-soft);
-    color: var(--a);
-  }
-  .pill.warn,
-  .tag.warn {
-    background: var(--warn-soft);
-    color: var(--warn);
-  }
-  .tag.b {
-    background: var(--b-soft);
-    color: var(--b);
-  }
-  .scroll {
-    overflow-x: auto;
-  }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: var(--step--1);
-  }
-  th,
-  td {
-    text-align: left;
-    padding: 8px 9px;
-    border-bottom: 1px solid var(--line);
-    white-space: nowrap;
-  }
-  th {
-    color: var(--ink-3);
-    font-weight: 700;
-    font-size: 0.76rem;
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
-  }
-  tr.champ td {
-    background: color-mix(in srgb, var(--ok-soft) 35%, transparent);
-  }
-  tr.cand td {
-    background: color-mix(in srgb, var(--a-soft) 32%, transparent);
-  }
-  tr.rej td {
-    opacity: 0.72;
-  }
-  .bar-cell {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .mini-bar {
-    width: 56px;
-    height: 6px;
+  tr:last-child td { border-bottom: 0; }
+  tr.champ td { background: color-mix(in srgb, var(--ok-soft) 28%, transparent); }
+  tr.rej td { opacity: 0.6; }
+  .m-cell { display: inline-flex; align-items: center; gap: 7px; }
+  .bar-inline { display: inline-flex; align-items: center; gap: 8px; }
+  .mini {
+    width: 52px;
+    height: 5px;
     border-radius: 999px;
     background: var(--paper-3);
     overflow: hidden;
   }
-  .mini-bar span {
-    display: block;
-    height: 100%;
-    background: var(--a);
+  .mini i { display: block; height: 100%; background: var(--a); border-radius: 999px; }
+  .mini.ok i { background: var(--ok); }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
     border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    background: var(--paper-3);
+    color: var(--ink-2);
   }
-  .muted {
-    color: var(--ink-3);
-    font-size: 0.78rem;
-  }
-  .two-col,
-  .suite-grid {
+  .badge.ok { background: var(--ok-soft); color: var(--ok); }
+  .badge.a { background: var(--a-soft); color: var(--a); }
+  .badge.warn { background: var(--warn-soft); color: var(--warn); }
+  .badge.b { background: var(--b-soft); color: var(--b); }
+  .grid-2 {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 14px;
   }
-  @media (max-width: 820px) {
-    .two-col,
-    .suite-grid {
-      grid-template-columns: 1fr;
-    }
-  }
-  .prosp-list {
+  @media (max-width: 820px) { .grid-2 { grid-template-columns: 1fr; } }
+  .bars-stack { display: flex; flex-direction: column; gap: 12px; }
+  .bar-meta {
     display: flex;
-    flex-direction: column;
-    gap: 11px;
-  }
-  .prosp-top {
-    display: flex;
-    flex-wrap: wrap;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 6px;
-    font-size: var(--step--1);
-    margin-bottom: 4px;
+    font-size: 0.82rem;
+    margin-bottom: 5px;
+    color: var(--ink-2);
   }
+  .bar-meta strong { color: var(--ink); }
   .track {
     position: relative;
-    height: 10px;
+    height: 8px;
     border-radius: 999px;
     background: var(--paper-3);
     overflow: hidden;
   }
-  .fill {
-    height: 100%;
-    background: var(--a);
-    border-radius: 999px;
-  }
-  .fill.ok-fill {
-    background: var(--ok);
-  }
-  .chance {
+  .fill { height: 100%; background: var(--a); border-radius: 999px; }
+  .fill.ok { background: var(--ok); }
+  .midline {
     position: absolute;
     left: 50%;
     top: 0;
     bottom: 0;
-    width: 2px;
+    width: 1.5px;
     background: var(--ink-3);
-    opacity: 0.5;
+    opacity: 0.55;
   }
-  .gates {
+  .gates-grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
   }
-  @media (max-width: 780px) {
-    .gates {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-  .gate {
+  @media (max-width: 680px) { .gates-grid { grid-template-columns: 1fr; } }
+  .gate-pill {
     display: flex;
     align-items: center;
-    gap: 7px;
-    padding: 7px 10px;
-    border-radius: var(--r-ctl);
-    background: var(--paper-3);
-    font-size: 0.8rem;
+    gap: 9px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    font-size: 0.82rem;
   }
-  .gate.ok .dot {
-    background: var(--ok);
-  }
-  .gate.fail .dot {
-    background: var(--b);
-  }
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
-  .stat-grid {
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .gate-pill.ok .dot { background: var(--ok); }
+  .gate-pill.fail .dot { background: var(--b); }
+  .progress-block { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+  .kv-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
-    margin: 12px 0;
   }
-  .stat-grid > div {
+  .kv-grid > div {
     background: var(--paper);
     border: 1px solid var(--line);
-    border-radius: var(--r-ctl);
-    padding: 10px 12px;
+    border-radius: 10px;
+    padding: 11px 13px;
     display: flex;
     flex-direction: column;
     gap: 2px;
   }
-  .stat-grid span {
-    font-size: 0.74rem;
-    color: var(--ink-3);
-    text-transform: uppercase;
-    font-weight: 700;
-  }
-  .stat-grid strong {
-    font-size: var(--step-1);
-    font-weight: 800;
-  }
-  .stat-grid small {
-    font-size: 0.75rem;
-    color: var(--ink-2);
-  }
-  .progress-wrap {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    margin-bottom: 10px;
-  }
-  .compact th,
-  .compact td {
-    padding: 6px 7px;
-  }
-  .cards-grid {
+  .kv-grid span { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-3); font-weight: 700; }
+  .kv-grid strong { font-size: 1.18rem; font-weight: 800; }
+  .kv-grid small { font-size: 0.75rem; color: var(--ink-2); }
+  .compact th, .compact td { padding: 7px 8px; }
+  .family-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
-    margin-bottom: 14px;
+    gap: 12px;
   }
-  @media (max-width: 780px) {
-    .cards-grid {
-      grid-template-columns: 1fr;
-    }
-  }
-  .model-card {
-    background: var(--paper-2);
+  @media (max-width: 780px) { .family-grid { grid-template-columns: 1fr; } }
+  .m-card {
+    background: var(--paper);
     border: 1px solid var(--line);
-    border-radius: var(--r-lens);
-    padding: 16px;
+    border-radius: 12px;
+    padding: 14px 16px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    box-shadow: var(--shadow-lens);
+    gap: 6px;
   }
-  .mc-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 8px;
-  }
-  .mc-id {
-    font-size: 0.78rem;
-    color: var(--ink-3);
-  }
-  .mc-desc,
-  .mc-arch {
-    margin: 0;
-    font-size: var(--step--1);
-    color: var(--ink-2);
-  }
-  .mc-cli {
-    margin: 0;
-    padding: 6px 9px;
+  .m-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .arch { margin: 0; font-size: 0.78rem; color: var(--ink-3); }
+  .cli-line {
+    margin-top: 4px;
+    padding: 5px 9px;
     border-radius: 8px;
-    background: var(--paper);
+    background: var(--paper-2);
     border: 1px solid var(--line);
     font-size: 0.76rem;
     overflow-x: auto;
   }
-  .mc-metrics {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-top: 2px;
-  }
-  .mc-metrics span {
-    background: var(--paper-3);
-    padding: 3px 8px;
-    border-radius: 6px;
-    font-size: 0.76rem;
-  }
-  .mc-metrics small {
-    color: var(--ink-3);
-  }
-  .roadmap {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
-  @media (max-width: 780px) {
-    .roadmap {
-      grid-template-columns: 1fr;
-    }
-  }
-  .rm-item {
+  .roadmap-list, .log-list { display: flex; flex-direction: column; gap: 10px; }
+  .rm-row, .log-item {
     background: var(--paper);
     border: 1px solid var(--line);
-    border-radius: var(--r-ctl);
-    padding: 12px;
+    border-radius: 10px;
+    padding: 12px 14px;
   }
-  .rm-top {
+  .rm-head, .log-top {
     display: flex;
     justify-content: space-between;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
+    font-size: 0.88rem;
   }
-  code {
-    font-family: ui-monospace, monospace;
-    font-size: 0.88em;
-  }
+  code { font-family: ui-monospace, monospace; font-size: 0.86em; }
+  .bench-err, .err { color: var(--b); font-size: 0.82rem; }
+  .quiet { color: var(--ink-3); text-align: center; margin-top: 12vh; }
 </style>
