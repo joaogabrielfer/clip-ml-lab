@@ -12,7 +12,7 @@ All models share the **`Lume`** family (Brazilian *garimpo* / gemstone-craft sem
 
 | Model Name (Machine ID) | Symbolism / Role | Unified CLI / Artifact | Current Verified Status |
 | :--- | :--- | :--- | :--- |
-| **Lume Farol 2.1** (`lume-farol-2.1`) | **Flagship viral & comment-spark predictor** (`0–100`, Tier A/B/C) | `./lume score` (`models/lume_farol_2_1.json`) | **Active Champion** (`63.64%` CV, `68.21%` `>=60s`, EVQA `+0.3433`, `30.1×` lift, **`80.17%`** blind, **`86.00%`** blind `>=60s`) |
+| **Lume Farol 2.2** (`lume-farol-2.2`) | **Flagship dual-embedding (opening-5s hook + full clip) tri-branch viral predictor** (`0–100`, Tier A/B/C) | `./lume score` (`models/lume_farol_2_2.json`) | **Active Champion** (`67.93%` CV, `73.84%` `>=60s`, EVQA `+0.4016`, ECE `0.0188`, `33.2×` lift, **`82.76%`** blind, **`88.00%`** blind `>=60s`) |
 | **Lume Bateia 1.2** (`lume-bateia-1.2`) | Fast CPU prospector's pan that **sifts out Tier C gravel** in `<1 ms` | `./lume sieve` (`models/ranker_v2.json`) | **Active Fast Filter** (`57.39%` CV, `80.17%` blind, **`79.3%`** live `1d` prospective) |
 | **Lume Quilate 1.0** (`lume-quilate-1.0`) | Carat weigher — head-to-head **A-vs-B semantic tie-breaker** | `./lume duel` (`scripts/judge_v3.py`) | **Active Tie-Breaker** (`60.0%` blind `>=60s`; `lume-quilate-1.0-qlora` gated off) |
 | **Lume Lapida 1.0** (`lume-lapida-1.0`) | Gem facet-cutter — grounded **hook & title writer** & EN-export advisor | `./lume hook` (`scripts/hook_studio.py`) | **Active Studio** (`92%` factual-overlap gate pass rate) |

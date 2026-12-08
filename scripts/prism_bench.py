@@ -825,6 +825,7 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
     cv_map = lb["tracks"]["own_5fold_cv"]["models"]
     bt_map = lb["tracks"]["own_blind_temporal"]["models"]
     order = [
+        "lume-farol-2.2",
         "lume-farol-2.1",
         "lume-farol-2.0",
         "lume-farol-2.0-pca16",
@@ -1224,6 +1225,30 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
             str(r["clip_id"]): float(s) for r, s in zip(ext_val_emb, 0.60 * zp_ex + 0.40 * zs_ex)
         })
 
+        # 4c. Lume Farol 2.2 Champion (Dual-Embedding Opening-5s Hook PCA-6 + Tension + Tri-Branch Ensemble)
+        hook_emb_path = DATA_DIR / "qwen3_4b_hook_embeddings.npz"
+        if hook_emb_path.exists():
+            from train_lume_farol_2_2 import _fit_tri_branch, _predict_tri_branch
+
+            hnpz = np.load(hook_emb_path, allow_pickle=False)
+            hook_map = {str(c): v.astype(np.float32) for c, v in zip(hnpz["clip_ids"], hnpz["embeddings"])}
+            if all(str(r["clip_id"]) in hook_map for r in own_emb):
+                oof_22 = np.zeros(len(own_emb), dtype=np.float64)
+                for val_idx in folds_emb:
+                    vset = set(val_idx)
+                    tr = [own_emb[i] for i in range(len(own_emb)) if i not in vset]
+                    va = [own_emb[i] for i in val_idx]
+                    st_f = _fit_tri_branch(tr, ext_train_emb, emb_map, hook_map, ext_pairs_10x_emb)
+                    oof_22[val_idx] = _predict_tri_branch(st_f, va, emb_map, hook_map)
+                cv_models["lume-farol-2.2"] = evaluate_model_scores(own_emb, oof_22, seed=seed)
+
+                st_b = _fit_tri_branch(own_emb_train, ext_train_emb, emb_map, hook_map, ext_pairs_10x_emb)
+                blind_models["lume-farol-2.2"] = evaluate_model_scores(
+                    own_emb_test, _predict_tri_branch(st_b, own_emb_test, emb_map, hook_map), seed=seed
+                )
+                ext_s_22 = _predict_tri_branch(st_b, ext_val_emb, emb_map, hook_map)
+                ext_models["lume-farol-2.2"] = _eval_unseen_ext({str(r["clip_id"]): float(s) for r, s in zip(ext_val_emb, ext_s_22)})
+
     # 5. Historical reference entries from cached LLM evals (Lume Quilate 1.0 & rejected QLoRA)
     p3_eval_path = MODELS_DIR / "phase3_qlora_eval.json"
     if p3_eval_path.exists():
@@ -1246,7 +1271,11 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
     ecosystem = eval_ecosystem_health(own_mature=own_mature)
     ops = eval_ops_and_safety()
 
-    active_champion = "lume-farol-2.1" if "lume-farol-2.1" in cv_models else ("lume-farol-2.0" if "lume-farol-2.0" in cv_models else "lume-bateia-1.2")
+    active_champion = (
+        "lume-farol-2.2"
+        if "lume-farol-2.2" in cv_models
+        else ("lume-farol-2.1" if "lume-farol-2.1" in cv_models else "lume-bateia-1.2")
+    )
     gates = evaluate_promotion_gates(
         cv_models[active_champion],
         cv_models["baseline-duration-only"],

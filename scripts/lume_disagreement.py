@@ -21,12 +21,19 @@ import numpy as np
 from prism_bench import DATA_DIR, MODELS_DIR, _load_own_mature
 from score_candidates import load_model, score_record
 
-FAROL_PATH = MODELS_DIR / "lume_farol_2_1.json"
+FAROL_2_2_PATH = MODELS_DIR / "lume_farol_2_2.json"
+FAROL_PATH = FAROL_2_2_PATH if FAROL_2_2_PATH.exists() else (MODELS_DIR / "lume_farol_2_1.json")
 BATEIA_PATH = MODELS_DIR / "ranker_v2.json"
 EMB_CACHE = DATA_DIR / "qwen3_4b_embeddings.npz"
+HOOK_EMB_CACHE = DATA_DIR / "qwen3_4b_hook_embeddings.npz"
 
 
-def score_farol_cached(artifact: dict[str, Any], rec: dict[str, Any], vec: np.ndarray) -> float:
+def score_farol_cached(
+    artifact: dict[str, Any],
+    rec: dict[str, Any],
+    vec: np.ndarray,
+    hook_vec: np.ndarray | None = None,
+) -> float:
     parts: list[np.ndarray] = []
     sty_feats = artifact.get("stylometry_features") or []
     st = rec.get("stylometry") or {}
@@ -35,16 +42,39 @@ def score_farol_cached(artifact: dict[str, Any], rec: dict[str, Any], vec: np.nd
         parts.append(np.array([meds[i] if st.get(fn) is None else float(st[fn]) for i, fn in enumerate(sty_feats)], dtype=np.float64))
     pca_comps = np.array(artifact["pca_components"], dtype=np.float64)
     emb_mean = np.array(artifact["emb_mean"], dtype=np.float64)
+    vf = vec.astype(np.float64)
     if pca_comps.size > 0:
-        parts.append((vec.astype(np.float64) - emb_mean) @ pca_comps.T)
+        parts.append((vf - emb_mean) @ pca_comps.T)
     x = np.concatenate(parts)
     means = np.array(artifact["feat_means"], dtype=np.float64)
     stds = np.array(artifact["feat_stds"], dtype=np.float64)
     z = (x - means) / np.where(stds < 1e-8, 1.0, stds)
+
+    hook_b = artifact.get("hook_branch")
+    if hook_b:
+        hv = hook_vec.astype(np.float64) if hook_vec is not None else np.array(hook_b["hook_emb_mean"], dtype=np.float64)
+        tens = (1.0 - float(np.dot(vf, hv))) if hook_vec is not None else float(hook_b["tension_mean"])
+        t_z = (tens - float(hook_b["tension_mean"])) / max(float(hook_b["tension_std"]), 1e-6)
+        hp = (hv - np.array(hook_b["hook_emb_mean"], dtype=np.float64)) @ np.array(hook_b["hook_pca_components"], dtype=np.float64).T
+        hp_s = np.array(hook_b["hook_pca_stds"], dtype=np.float64)
+        hp_z = (hp - np.array(hook_b["hook_pca_means"], dtype=np.float64)) / np.where(hp_s < 1e-8, 1.0, hp_s)
+        z = np.concatenate([z, np.array([t_z], dtype=np.float64), hp_z])
+
     probe_raw = float(z @ np.array(artifact["weights"], dtype=np.float64))
 
     bateia = artifact.get("bateia_branch")
+    pure_q = artifact.get("pure_pca16_branch")
     if bateia:
+        pn, bn = artifact["probe_norm"], artifact["bateia_norm"]
+        bw = artifact.get("blend_weights") or {"probe": 0.60, "bateia": 0.40}
+        raw = float(bw.get("probe", 0.60)) * ((probe_raw - float(pn["mean"])) / max(float(pn["std"]), 1e-6))
+        if pure_q and bw.get("pure_pca16", 0.0) > 0.0:
+            qx = (vf - np.array(pure_q["emb_mean"], dtype=np.float64)) @ np.array(pure_q["pca_components"], dtype=np.float64).T
+            qs = np.array(pure_q["stds"], dtype=np.float64)
+            qz = (qx - np.array(pure_q["means"], dtype=np.float64)) / np.where(qs < 1e-8, 1.0, qs)
+            q_raw = float(qz @ np.array(pure_q["weights"], dtype=np.float64))
+            qn = artifact["pure_pca16_norm"]
+            raw += float(bw["pure_pca16"]) * ((q_raw - float(qn["mean"])) / max(float(qn["std"]), 1e-6))
         b_vals = []
         for i, fn in enumerate(bateia["feature_names"]):
             v = rec.get("duration_sec") if fn == "duration_sec" else st.get(fn)
@@ -52,11 +82,7 @@ def score_farol_cached(artifact: dict[str, Any], rec: dict[str, Any], vec: np.nd
         bx = np.array(b_vals, dtype=np.float64)
         bz = (bx - np.array(bateia["means"])) / np.where(np.array(bateia["stds"]) < 1e-8, 1.0, np.array(bateia["stds"]))
         b_raw = float(bz @ np.array(bateia["weights"], dtype=np.float64))
-        pn, bn = artifact["probe_norm"], artifact["bateia_norm"]
-        bw = artifact.get("blend_weights") or {"probe": 0.60, "bateia": 0.40}
-        raw = float(bw["probe"]) * ((probe_raw - float(pn["mean"])) / max(float(pn["std"]), 1e-6)) + float(bw["bateia"]) * (
-            (b_raw - float(bn["mean"])) / max(float(bn["std"]), 1e-6)
-        )
+        raw += float(bw.get("bateia", 0.40)) * ((b_raw - float(bn["mean"])) / max(float(bn["std"]), 1e-6))
     else:
         raw = probe_raw
 
@@ -72,13 +98,17 @@ def find_disagreement_pairs(top_k: int = 10) -> dict[str, Any]:
     bateia = load_model(BATEIA_PATH)
     npz = np.load(EMB_CACHE, allow_pickle=False)
     emb_map = {str(cid): vec for cid, vec in zip(npz["clip_ids"], npz["embeddings"])}
+    hook_map: dict[str, np.ndarray] = {}
+    if HOOK_EMB_CACHE.exists():
+        hnpz = np.load(HOOK_EMB_CACHE, allow_pickle=False)
+        hook_map = {str(cid): vec for cid, vec in zip(hnpz["clip_ids"], hnpz["embeddings"])}
 
     scored: list[dict[str, Any]] = []
     for r in _load_own_mature():
         cid = str(r.get("clip_id") or "")
         if cid not in emb_map:
             continue
-        sf = score_farol_cached(farol, r, emb_map[cid])
+        sf = score_farol_cached(farol, r, emb_map[cid], hook_map.get(cid))
         sb = float(score_record(r, bateia)["viral_score_0_100"])
         scored.append({
             "clip_id": cid,

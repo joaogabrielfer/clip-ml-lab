@@ -1,8 +1,8 @@
 {
   "benchmark_version": "Lume Bench 1.0",
-  "generated_at_utc": "2026-12-08T16:44:23.469450+00:00",
-  "elapsed_sec": 138.57,
-  "active_champion": "lume-farol-2.1",
+  "generated_at_utc": "2026-12-08T17:54:09.957111+00:00",
+  "elapsed_sec": 316.8,
+  "active_champion": "lume-farol-2.2",
   "dataset_summary": {
     "own_mature_n": 193,
     "own_with_qwen3_emb_n": 193,
@@ -457,6 +457,76 @@
               "hit_rate_ge_1k": 0.013
             }
           }
+        },
+        "lume-farol-2.2": {
+          "n_clips": 193,
+          "n_lt60": 109,
+          "n_ge60": 84,
+          "overall": {
+            "n_pairs": 2401,
+            "pairwise_acc": 0.6793,
+            "ci95": [
+              0.6585,
+              0.6989
+            ],
+            "brier": 0.2069,
+            "ece": 0.0188
+          },
+          "lt_60s": {
+            "n_pairs": 1319,
+            "pairwise_acc": 0.6308,
+            "ci95": [
+              0.6058,
+              0.6558
+            ],
+            "brier": 0.2267,
+            "ece": 0.0531,
+            "ndcg_10": 0.3485
+          },
+          "ge_60s": {
+            "n_pairs": 1082,
+            "pairwise_acc": 0.7384,
+            "ci95": [
+              0.7126,
+              0.7652
+            ],
+            "brier": 0.1828,
+            "ece": 0.0485,
+            "ndcg_10": 0.4498,
+            "srocc": 0.4529,
+            "plcc": 0.3788,
+            "evqa_composite": 0.4233
+          },
+          "evqa_all": {
+            "srocc": 0.4135,
+            "plcc": 0.3838,
+            "evqa_composite": 0.4016
+          },
+          "spearman_comments": 0.2851,
+          "tier_ab_vs_c_view_lift": 33.19,
+          "tiers": {
+            "A": {
+              "n_clips": 58,
+              "median_views": 192,
+              "mean_views": 10060,
+              "mean_comments": 33.0,
+              "hit_rate_ge_1k": 0.2241
+            },
+            "B": {
+              "n_clips": 58,
+              "median_views": 164,
+              "mean_views": 308,
+              "mean_comments": 3.3,
+              "hit_rate_ge_1k": 0.0345
+            },
+            "C": {
+              "n_clips": 77,
+              "median_views": 84,
+              "mean_views": 156,
+              "mean_comments": 1.4,
+              "hit_rate_ge_1k": 0.013
+            }
+          }
         }
       }
     },
@@ -886,6 +956,76 @@
             }
           }
         },
+        "lume-farol-2.2": {
+          "n_clips": 49,
+          "n_lt60": 22,
+          "n_ge60": 27,
+          "overall": {
+            "n_pairs": 116,
+            "pairwise_acc": 0.8276,
+            "ci95": [
+              0.75,
+              0.8966
+            ],
+            "brier": 0.149,
+            "ece": 0.1251
+          },
+          "lt_60s": {
+            "n_pairs": 16,
+            "pairwise_acc": 0.5,
+            "ci95": [
+              0.25,
+              0.75
+            ],
+            "brier": 0.308,
+            "ece": 0.212,
+            "ndcg_10": 0.6265
+          },
+          "ge_60s": {
+            "n_pairs": 100,
+            "pairwise_acc": 0.88,
+            "ci95": [
+              0.81,
+              0.94
+            ],
+            "brier": 0.1235,
+            "ece": 0.1587,
+            "ndcg_10": 0.7657,
+            "srocc": 0.5249,
+            "plcc": 0.4733,
+            "evqa_composite": 0.5043
+          },
+          "evqa_all": {
+            "srocc": 0.3519,
+            "plcc": 0.3086,
+            "evqa_composite": 0.3346
+          },
+          "spearman_comments": 0.2677,
+          "tier_ab_vs_c_view_lift": 5.3,
+          "tiers": {
+            "A": {
+              "n_clips": 15,
+              "median_views": 154,
+              "mean_views": 1004,
+              "mean_comments": 5.8,
+              "hit_rate_ge_1k": 0.0667
+            },
+            "B": {
+              "n_clips": 14,
+              "median_views": 154,
+              "mean_views": 155,
+              "mean_comments": 1.9,
+              "hit_rate_ge_1k": 0.0
+            },
+            "C": {
+              "n_clips": 20,
+              "median_views": 96,
+              "mean_views": 112,
+              "mean_comments": 1.1,
+              "hit_rate_ge_1k": 0.0
+            }
+          }
+        },
         "lume-quilate-1.0": {
           "overall": {
             "n_pairs": 88,
@@ -1013,6 +1153,28 @@
             "ece": 0.1134
           }
         },
+        "lume-farol-2.2": {
+          "all_3x": {
+            "n_pairs": 252,
+            "pairwise_acc": 0.5317,
+            "ci95": [
+              0.4762,
+              0.5992
+            ],
+            "brier": 0.2756,
+            "ece": 0.1254
+          },
+          "high_contrast_10x": {
+            "n_pairs": 126,
+            "pairwise_acc": 0.5,
+            "ci95": [
+              0.4127,
+              0.5873
+            ],
+            "brier": 0.2804,
+            "ece": 0.1563
+          }
+        },
         "lume-quilate-1.0": {
           "all_3x": {
             "n_pairs": 150,
@@ -1113,7 +1275,7 @@
         }
       },
       "lume-farol-2.1": {
-        "n_logged": 1,
+        "n_logged": 4,
         "d1": {
           "n_graded": 0
         },
@@ -1264,7 +1426,7 @@
           "external_channels": 29,
           "harvested_videos": 64,
           "drafts_by_status": {
-            "judge_pool": 18,
+            "judge_pool": 26,
             "rejected_by_user": 2,
             "retired": 40
           },
@@ -1312,31 +1474,24 @@
           }
         }
       },
-      "telemetry_store": {
-        "clips": 238,
-        "daily_metrics": 1079,
-        "intraday_metrics": 523,
-        "predictions": 65,
-        "edit_metrics": 28
-      },
       "human_judging": {
-        "total_active_judgments": 165,
-        "today": 0,
+        "total_active_judgments": 200,
+        "today": 35,
         "daily_target": 50,
-        "streak_days": 1,
-        "weight_version": "jw-20261205T201118-29f495",
-        "weight_versions": 3,
+        "streak_days": 2,
+        "weight_version": "jw-20261208T174526-ee5324",
+        "weight_versions": 17,
         "by_task": {
-          "reply_ab": 98,
-          "worth_reply": 57,
-          "clip_ab": 10
+          "reply_ab": 111,
+          "worth_reply": 78,
+          "clip_ab": 11
         },
         "tasks": [
           {
             "task_type": "reply_ab",
             "label": "Qual resposta é melhor?",
-            "n_total": 98,
-            "pool_open": 3,
+            "n_total": 111,
+            "pool_open": 12,
             "prior_weight": 1.0,
             "weight_all": 1.0,
             "outcome_n": 0.0,
@@ -1348,55 +1503,63 @@
             ],
             "repeat_n": 4,
             "repeat_agreement": 0.75,
-            "position_left_rate": 0.467,
-            "median_latency_ms": 8338
+            "position_left_rate": 0.455,
+            "median_latency_ms": 7863
           },
           {
             "task_type": "worth_reply",
             "label": "Vale responder?",
-            "n_total": 57,
-            "pool_open": 668,
+            "n_total": 78,
+            "pool_open": 647,
             "prior_weight": 0.7,
-            "weight_all": 0.7,
-            "outcome_n": 0.0,
-            "outcome_raw": null,
-            "outcome_posterior": 0.7252,
+            "weight_all": 0.4506,
+            "outcome_n": 55.0,
+            "outcome_raw": 0.6244,
+            "outcome_posterior": 0.6513,
             "outcome_ci": [
-              0.516,
-              0.8919
+              0.5407,
+              0.7542
             ],
             "repeat_n": 1,
             "repeat_agreement": 1.0,
             "position_left_rate": null,
-            "median_latency_ms": 4339
+            "median_latency_ms": 4117
           },
           {
             "task_type": "clip_ab",
             "label": "Qual corte vai mais longe?",
-            "n_total": 10,
-            "pool_open": 50,
+            "n_total": 11,
+            "pool_open": 49,
             "prior_weight": 0.3,
-            "weight_all": 0.3,
-            "outcome_n": 0.0,
-            "outcome_raw": null,
-            "outcome_posterior": 0.6025,
+            "weight_all": 0.1448,
+            "outcome_n": 11.0,
+            "outcome_raw": 0.4545,
+            "outcome_posterior": 0.55,
             "outcome_ci": [
-              0.3861,
-              0.7995
+              0.3758,
+              0.718
             ],
             "repeat_n": 0,
             "repeat_agreement": null,
-            "position_left_rate": 0.6,
-            "median_latency_ms": 10556
+            "position_left_rate": 0.545,
+            "median_latency_ms": 10329
           }
         ]
+      },
+      "telemetry_store": {
+        "clips": 240,
+        "daily_metrics": 1079,
+        "intraday_metrics": 523,
+        "predictions": 65,
+        "edit_metrics": 28
       }
     },
     "ops_and_safety": {
-      "registry_models_count": 10,
-      "registry_tools_count": 2,
+      "registry_models_count": 11,
+      "registry_tools_count": 0,
       "missing_active_artifacts": [],
       "artifact_sizes_kb": {
+        "lume-farol-2.2": 1792.8,
         "lume-farol-2.1": 698.1,
         "lume-farol-2.0": 652.5,
         "lume-bateia-1.2": 6.5,

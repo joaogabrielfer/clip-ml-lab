@@ -23,14 +23,27 @@ from prediction_tracker import log_prediction
 from storage_guard import PROJECT_ROOT
 from stylometry import duration_bucket, extract_stylometry
 
+DEFAULT_2_2 = PROJECT_ROOT / "models" / "lume_farol_2_2.json"
 DEFAULT_2_1 = PROJECT_ROOT / "models" / "lume_farol_2_1.json"
-PROBE_PATH = DEFAULT_2_1 if DEFAULT_2_1.exists() else (PROJECT_ROOT / "models" / "v2_0_probe.json")
+PROBE_PATH = DEFAULT_2_2 if DEFAULT_2_2.exists() else (DEFAULT_2_1 if DEFAULT_2_1.exists() else (PROJECT_ROOT / "models" / "v2_0_probe.json"))
 
 
 def _embed_prompt(rec: dict[str, Any]) -> str:
     return (
         "Analyze the viral hook, conversational tension, debate spark, and clarity of this short-form clip:\n"
         + _clip_card(rec, max_transcript_chars=520)
+    )
+
+
+def _hook_prompt(rec: dict[str, Any]) -> str:
+    txt = rec.get("text") or {}
+    title = (txt.get("title") or "").strip()
+    f5 = (txt.get("first_5s_text") or "").strip()
+    if not f5:
+        f5 = " ".join((txt.get("transcript") or "").strip().split()[:20])
+    return (
+        "Analyze the scroll-stopping hook, tension, and curiosity gap of the opening 5 seconds of this short-form clip:\n"
+        f"Title: {title}\nOpening 5s: {f5}"
     )
 
 
@@ -61,17 +74,20 @@ def load_v2_0_scorer(probe_path: Path = PROBE_PATH):
     return artifact, model.model, tokenizer
 
 
-def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[str, Any]) -> dict[str, Any]:
+def _encode_vec(backbone, tokenizer, text: str, max_length: int) -> np.ndarray:
     import torch
 
-    text = _embed_prompt(rec)
-    inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=256).to(backbone.device)
+    inputs = tokenizer(text, return_tensors="pt", truncation=True, max_length=max_length).to(backbone.device)
     with torch.no_grad():
         h = backbone(**inputs, use_cache=False).last_hidden_state[0].float()
         m = h.mean(dim=0)
         l = h[-1]
         vec = 0.5 * (m / (m.norm() + 1e-8) + l / (l.norm() + 1e-8))
-        vec = (vec / (vec.norm() + 1e-8)).cpu().numpy().astype(np.float64)
+        return (vec / (vec.norm() + 1e-8)).cpu().numpy().astype(np.float64)
+
+
+def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[str, Any]) -> dict[str, Any]:
+    vec = _encode_vec(backbone, tokenizer, _embed_prompt(rec), max_length=256)
 
     parts: list[np.ndarray] = []
     sty_feats = artifact.get("stylometry_features") or []
@@ -90,19 +106,50 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
     means = np.array(artifact["feat_means"], dtype=np.float64)
     stds = np.array(artifact["feat_stds"], dtype=np.float64)
     z = (x - means) / np.where(stds < 1e-8, 1.0, stds)
+
+    # Lume Farol 2.2: append Opening-5s Hook-Body Semantic Tension + Hook PCA-6
+    hook_b = artifact.get("hook_branch")
+    hook_tension = None
+    if hook_b:
+        hvec = _encode_vec(backbone, tokenizer, _hook_prompt(rec), max_length=128)
+        hook_tension = 1.0 - float(np.dot(vec, hvec))
+        t_z = (hook_tension - float(hook_b["tension_mean"])) / max(float(hook_b["tension_std"]), 1e-6)
+        h_mean = np.array(hook_b["hook_emb_mean"], dtype=np.float64)
+        h_comps = np.array(hook_b["hook_pca_components"], dtype=np.float64)
+        hp = (hvec - h_mean) @ h_comps.T
+        hp_m = np.array(hook_b["hook_pca_means"], dtype=np.float64)
+        hp_s = np.array(hook_b["hook_pca_stds"], dtype=np.float64)
+        hp_z = (hp - hp_m) / np.where(hp_s < 1e-8, 1.0, hp_s)
+        z = np.concatenate([z, np.array([t_z], dtype=np.float64), hp_z])
+
     w = np.array(artifact["weights"], dtype=np.float64)
     probe_raw = float(z @ w)
 
-    # Support Lume Farol 2.1 Hybrid (60% semantic probe + 40% Core-8 Bateia branch)
+    # Support Lume Farol 2.1 (2-branch) and 2.2 (3-branch: probe + pure_pca16 + bateia)
     bateia = artifact.get("bateia_branch")
+    pure_q = artifact.get("pure_pca16_branch")
     if bateia:
+        pn = artifact["probe_norm"]
+        blend = artifact.get("blend_weights") or {"probe": 0.60, "bateia": 0.40}
+        zp = (probe_raw - float(pn["mean"])) / max(float(pn["std"]), 1e-6)
+        raw_score = float(blend.get("probe", 0.60)) * zp
+
+        if pure_q and blend.get("pure_pca16", 0.0) > 0.0:
+            qm = np.array(pure_q["emb_mean"], dtype=np.float64)
+            qc = np.array(pure_q["pca_components"], dtype=np.float64)
+            qx = (vec - qm) @ qc.T
+            qz = (qx - np.array(pure_q["means"], dtype=np.float64)) / np.where(
+                np.array(pure_q["stds"], dtype=np.float64) < 1e-8, 1.0, np.array(pure_q["stds"], dtype=np.float64)
+            )
+            q_raw = float(qz @ np.array(pure_q["weights"], dtype=np.float64))
+            qn = artifact["pure_pca16_norm"]
+            zq = (q_raw - float(qn["mean"])) / max(float(qn["std"]), 1e-6)
+            raw_score += float(blend["pure_pca16"]) * zq
+
         st = rec.get("stylometry") or {}
         b_vals = []
         for i, fn in enumerate(bateia["feature_names"]):
-            if fn == "duration_sec":
-                v = rec.get("duration_sec")
-            else:
-                v = st.get(fn)
+            v = rec.get("duration_sec") if fn == "duration_sec" else st.get(fn)
             b_vals.append(bateia["medians"][i] if v is None else float(v))
         bx = np.array(b_vals, dtype=np.float64)
         bm = np.array(bateia["means"], dtype=np.float64)
@@ -110,13 +157,9 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
         bz = (bx - bm) / np.where(bs < 1e-8, 1.0, bs)
         bw = np.array(bateia["weights"], dtype=np.float64)
         bateia_raw = float(bz @ bw)
-
-        pn = artifact["probe_norm"]
         bn = artifact["bateia_norm"]
-        blend = artifact.get("blend_weights") or {"probe": 0.60, "bateia": 0.40}
-        zp = (probe_raw - float(pn["mean"])) / max(float(pn["std"]), 1e-6)
         zb = (bateia_raw - float(bn["mean"])) / max(float(bn["std"]), 1e-6)
-        raw_score = float(blend["probe"]) * zp + float(blend["bateia"]) * zb
+        raw_score += float(blend.get("bateia", 0.40)) * zb
     else:
         raw_score = probe_raw
 
@@ -125,7 +168,7 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
     oof_sorted = cal["oof_sorted_scores"]
     pct = 100.0 * bisect.bisect_right(oof_sorted, raw_score) / max(len(oof_sorted), 1)
     tier = "A" if raw_score >= cal["tier_a_min_raw"] else ("B" if raw_score >= cal["tier_b_min_raw"] else "C")
-    return {
+    out = {
         "clip_id": rec.get("clip_id", "candidate"),
         "title": (rec.get("text") or {}).get("title", ""),
         "duration_sec": float(rec.get("duration_sec") or 0.0),
@@ -136,6 +179,9 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
         "raw_score": round(raw_score, 5),
         "comment_spark_proxy": (rec.get("stylometry") or {}).get("comment_spark_proxy"),
     }
+    if hook_tension is not None:
+        out["hook_body_tension"] = round(hook_tension, 4)
+    return out
 
 
 def main() -> int:

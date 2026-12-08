@@ -17,7 +17,7 @@ Only ML models carry archetypes (`Lume <Archetype> <MAJOR>.<MINOR>`); everything
 
 | Model | Role | Verified Performance | CLI |
 | :--- | :--- | :--- | :--- |
-| **Lume Farol 2.1** | Flagship pre-edit viral & comment-spark predictor (Champion) | `63.64%` 5-Fold CV · `68.21%` `>=60s` · EVQA `+0.343` · `30.1×` lift · **`80.17%`** blind (`>=60s: 86.00%`) | `./lume score` |
+| **Lume Farol 2.2** | Flagship dual-embedding (opening-5s hook + full clip) tri-branch predictor (Champion) | **`67.93%`** 5-Fold CV · **`73.84%`** `>=60s` · EVQA **`+0.402`** · ECE **`0.019`** · **`33.2×`** lift · **`82.76%`** blind (`>=60s: 88.00%`) | `./lume score` |
 | **Lume Bateia 1.2** | Sub-millisecond CPU coarse filter (`<0.1 ms` native Rust) | `57.39%` CV · `80.17%` blind · **`79.3%`** live `1d` prospective | `./lume fast-score` · `./lume sieve` |
 | **Lume Quilate 1.0** | Symmetric head-to-head A/B semantic tie-breaker | `60.0%` blind `>=60s` · **`77.3%`** live `1d` prospective (`1.0-qlora` rejected) | `./lume duel` |
 | **Lume Lapida 1.0** | Grounded Best-of-N hook/title writer & EN-export advisor | `92.0%` factual-overlap gate pass · `0.0` title inflation | `./lume hook` |

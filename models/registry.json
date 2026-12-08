@@ -1,7 +1,7 @@
 {
   "schema_version": "3.1",
   "family": "Lume",
-  "updated_at_utc": "2026-12-08T17:25:00+00:00",
+  "updated_at_utc": "2026-12-08T17:48:00+00:00",
   "naming_convention": "Lume <Archetype> <MAJOR>.<MINOR> (machine id: lume-<archetype>-<MAJOR>.<MINOR>, no 'v' prefix). Only ML models carry archetypes; infrastructure tools use plain functional names under the ./lume Rust harness.",
   "harness": {
     "name": "Lume",
@@ -11,16 +11,39 @@
   },
   "models": [
     {
+      "display_name": "Lume Farol 2.2",
+      "id": "lume-farol-2.2",
+      "archetype": "Farol",
+      "version": "2.2",
+      "symbolism": "Lighthouse — flagship dual-embedding (opening-5s hook + full clip) tri-branch viral & comment-spark predictor",
+      "architecture": "Tri-Branch Ensemble: 40% Qwen3-4B (Full PCA-16 + Opening-5s Hook PCA-6 + Hook-Body Tension + Stylometry-11 + >=10x Transfer) + 30% Own Pure Semantic PCA-16 + 30% Core-8 Bateia",
+      "artifact": "models/lume_farol_2_2.json",
+      "eval_artifact": "models/prismbench_leaderboard.json",
+      "cli": "./lume score",
+      "status": "champion",
+      "metrics": {
+        "group_5fold_cv": 0.6793,
+        "group_5fold_cv_ge60": 0.7384,
+        "evqa_composite": 0.4016,
+        "spearman_comments_oof": 0.2851,
+        "ece": 0.0188,
+        "brier": 0.2069,
+        "blind_temporal_holdout": 0.8276,
+        "blind_temporal_ge60": 0.88,
+        "tier_ab_vs_c_view_lift": 33.2
+      }
+    },
+    {
       "display_name": "Lume Farol 2.1",
       "id": "lume-farol-2.1",
       "archetype": "Farol",
       "version": "2.1",
-      "symbolism": "Lighthouse — flagship viral & comment-spark predictor shining light ahead before editing",
+      "symbolism": "Previous Champion hybrid viral & comment-spark predictor (single-vector PCA-16 + Core-8 Bateia)",
       "architecture": "Hybrid Frozen Qwen3-4B-Instruct-2507 (PCA-16) + Stylometry-11 + >=10x Transfer (60%) + Core-8 Bateia Branch (40%)",
       "artifact": "models/lume_farol_2_1.json",
       "eval_artifact": "models/prismbench_leaderboard.json",
-      "cli": "./lume score",
-      "status": "champion",
+      "cli": ".venv/bin/python scripts/score_v2_0.py --probe models/lume_farol_2_1.json",
+      "status": "previous_champion",
       "metrics": {
         "group_5fold_cv": 0.6364,
         "group_5fold_cv_ge60": 0.6821,
@@ -209,10 +232,10 @@
       "upgrade": "Auto-learned edit_policy.json thresholds from >=30 mature clips in SQLite (building on live rho=+0.634 cuts/min signal)"
     },
     {
-      "display_name": "Lume Farol 2.2",
-      "id": "lume-farol-2.2",
+      "display_name": "Lume Farol 2.3",
+      "id": "lume-farol-2.3",
       "target_window": "~Dec 18-28",
-      "upgrade": "Multimodal-lite fusion adding zero-retention acoustic delivery + visual framing/motion probes + free Modal/Kaggle bake-off with Qwen3-VL-Embedding-8B / Qwen4-35B-A3B"
+      "upgrade": "Multimodal-lite fusion adding zero-retention acoustic delivery + visual framing/motion probes + free Modal/Kaggle teacher bake-off with Qwen3-VL-Embedding-8B / Qwen4-35B-A3B"
     },
     {
       "display_name": "Lume Faisca 1.1",

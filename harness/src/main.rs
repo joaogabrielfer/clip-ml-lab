@@ -431,7 +431,7 @@ DISCOVERY & SCORING PIPELINE:
   scan       [args...]   Lume Bateia Scan  — <0.2s sliding-window scanner on long transcripts
   fast-score [args...]   Lume Bateia Rust  — <0.1ms native Rust scorer (zero Python startup!)
   sieve      [args...]   Lume Bateia 1.2   — Full CPU coarse filter (Markdown proposals, SRT, A/B)
-  score      [args...]   Lume Farol 2.1    — Champion GPU predictor (auto-uses warm worker if up!)
+  score      [args...]   Lume Farol 2.2    — Champion GPU predictor (auto-uses warm worker if up!)
   worker     [--port]    Warm GPU daemon   — Keeps Qwen3-4B loaded in VRAM (~200ms/clip scoring)
   duel       [args...]   Lume Quilate 1.0  — Head-to-head A/B semantic tie-breaker (GPU)
   hook       [args...]   Lume Lapida 1.0   — Grounded hook/title rewriter & EN-export advisor

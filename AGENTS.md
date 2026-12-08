@@ -25,7 +25,7 @@ Only ML models carry archetypes (**`Lume <Archetype> <MAJOR>.<MINOR>`**, machine
 
 | Model (`id`) | Role | CLI / Artifact | Status |
 | :--- | :--- | :--- | :--- |
-| **Lume Farol 2.1** (`lume-farol-2.1`) | Flagship pre-edit viral & comment-spark predictor (`0–100`, Tier A/B/C) | `./lume score` (`models/lume_farol_2_1.json`) | **Champion** (`63.64%` CV, `68.21%` `>=60s`, EVQA `+0.3433`, `30.1×` lift, `80.17%` blind, `86.00%` blind `>=60s`) |
+| **Lume Farol 2.2** (`lume-farol-2.2`) | Flagship dual-embedding (opening-5s hook + full clip) tri-branch viral & comment-spark predictor (`0–100`, Tier A/B/C) | `./lume score` (`models/lume_farol_2_2.json`) | **Champion** (`67.93%` CV, `73.84%` `>=60s`, EVQA `+0.4016`, ECE `0.0188`, `33.2×` lift, `82.76%` blind, `88.00%` blind `>=60s`) |
 | **Lume Bateia 1.2** (`lume-bateia-1.2`) | Ultra-fast CPU coarse filter (`<0.1 ms` native Rust via `./lume fast-score`) | `./lume fast-score` / `./lume sieve` (`models/ranker_v2.json`) | **Active Filter** (`57.39%` CV, `80.17%` blind, `79.3%` live `1d` prospective) |
 | **Lume Quilate 1.0** (`lume-quilate-1.0`) | Head-to-head A/B semantic tie-breaker (zero-shot symmetric logit) | `./lume duel` (`scripts/judge_v3.py`) | **Active Tie-Breaker** (`60.0%` blind `>=60s`; `lume-quilate-1.0-qlora` rejected & gated off) |
 | **Lume Lapida 1.0** (`lume-lapida-1.0`) | Grounded Best-of-N hook/title writer, triage & EN-export advisor | `./lume hook` (`scripts/hook_studio.py`, Ollama `qwen2.5:3b`) | **Active Studio** (`92%` factual-overlap gate pass rate) |

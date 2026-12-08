@@ -346,12 +346,40 @@ def sieve_scores(recs: list[dict[str, Any]]) -> dict[str, float]:
     return out
 
 
-def oracle_scores(clip_db: Path) -> dict[str, float]:
+def farol_scores(recs: list[dict[str, Any]], clip_db: Path) -> dict[str, float]:
+    """Computes Lume Farol 2.1 scores from cached embeddings (instant CPU) + logged predictions fallback."""
+    out: dict[str, float] = {}
     conn = connect_db(clip_db)
-    rows = conn.execute("SELECT clip_id, predicted_score_0_100 FROM predictions WHERE model_version LIKE '%2.0%' "
-                        "OR model_version LIKE 'prism-oracle%'").fetchall()
-    conn.close()
-    return {r[0]: float(r[1]) for r in rows if r[1] is not None}
+    try:
+        rows = conn.execute(
+            "SELECT clip_id, predicted_score_0_100 FROM predictions "
+            "WHERE model_version LIKE 'lume-farol%' OR model_version LIKE '%2.0%' OR model_version LIKE '%2.1%'"
+        ).fetchall()
+        for r in rows:
+            if r[1] is not None:
+                out[r[0]] = float(r[1])
+    finally:
+        conn.close()
+
+    try:
+        import numpy as np
+        from lume_disagreement import EMB_CACHE, FAROL_PATH, HOOK_EMB_CACHE, score_farol_cached
+
+        if FAROL_PATH.exists() and EMB_CACHE.exists():
+            art = json.loads(FAROL_PATH.read_text(encoding="utf-8"))
+            npz = np.load(EMB_CACHE, allow_pickle=False)
+            emb_map = {str(c): v for c, v in zip(npz["clip_ids"], npz["embeddings"])}
+            hook_map = {}
+            if HOOK_EMB_CACHE.exists():
+                hnpz = np.load(HOOK_EMB_CACHE, allow_pickle=False)
+                hook_map = {str(c): v for c, v in zip(hnpz["clip_ids"], hnpz["embeddings"])}
+            for r in recs:
+                cid = str(r.get("clip_id") or "")
+                if cid in emb_map:
+                    out[cid] = float(score_farol_cached(art, r, emb_map[cid], hook_map.get(cid)))
+    except Exception:
+        pass
+    return out
 
 
 def candidate_clip_pairs(recs: list[dict[str, Any]], group_fn: Callable[[dict[str, Any]], str | None], min_gap: float,
@@ -379,7 +407,7 @@ def build_clip_pairs(n: int, summary_method: str = "extractive", llm: str = "qwe
     own = [r for r in load_jsonl(OWN_JSONL) if (r.get("latest_metrics") or {}).get("is_mature")]
     pub = [r for r in load_jsonl(PUBLIC_JSONL) if (r.get("text") or {}).get("language", "pt") == "pt"]
     sieve = sieve_scores(own + pub)
-    oracle = oracle_scores(clip_db)
+    farol = farol_scores(own + pub, clip_db)
     llm_call = None
     if summary_method == "llm":
         import reply_studio as rs
@@ -393,11 +421,20 @@ def build_clip_pairs(n: int, summary_method: str = "extractive", llm: str = "qwe
     summaries: dict[str, tuple[str, str]] = {}
     for source, pairs, quota in plan:
         made = 0
-        # most model-uncertain first (Sieve percentile gap small), then disagreement with Oracle
-        def unc_of(p: tuple[dict[str, Any], dict[str, Any], float]) -> float:
-            sa, sb = sieve.get(p[0]["clip_id"]), sieve.get(p[1]["clip_id"])
-            return 1 - abs(2 * sigmoid(((sa or 50) - (sb or 50)) / 15) - 1)
-        pairs.sort(key=lambda p: -(unc_of(p) + rng.random() * 0.3))
+        # Active PMDC sampling: prioritize inter-model disagreement (Farol 2.1 vs Bateia 1.2) + uncertainty
+        def priority_of(p: tuple[dict[str, Any], dict[str, Any], float]) -> float:
+            ca, cb = p[0]["clip_id"], p[1]["clip_id"]
+            sa, sb = sieve.get(ca), sieve.get(cb)
+            p_b = sigmoid(((sa or 50) - (sb or 50)) / 15) if (sa is not None and sb is not None) else 0.5
+            unc = 1.0 - abs(2.0 * p_b - 1.0)
+            fa, fb = farol.get(ca), farol.get(cb)
+            dis = 0.0
+            if fa is not None and fb is not None:
+                p_f = sigmoid((fa - fb) / 15)
+                dis = abs(p_b - p_f) * 2.0
+            return 0.65 * dis + 0.35 * unc + rng.random() * 0.20
+
+        pairs.sort(key=lambda p: -priority_of(p))
         for x, y, _gap in pairs:
             if made >= quota:
                 break
@@ -414,12 +451,12 @@ def build_clip_pairs(n: int, summary_method: str = "extractive", llm: str = "qwe
                                  "summary_method": meth, "duration_sec": _dur(rec), "duration_bucket": _bucket(rec)}
             sa, sb = sieve.get(a["clip_id"]), sieve.get(b["clip_id"])
             p_sieve = sigmoid(((sa or 50) - (sb or 50)) / 15) if sa is not None and sb is not None else 0.5
-            models = {"prism-sieve-1.2": round(p_sieve, 4)}
+            models = {"lume-bateia-1.2": round(p_sieve, 4)}
             dis = 0.0
-            oa, ob = oracle.get(a["clip_id"]), oracle.get(b["clip_id"])
+            oa, ob = farol.get(a["clip_id"]), farol.get(b["clip_id"])
             if oa is not None and ob is not None:
                 p_or = sigmoid((oa - ob) / 15)
-                models["prism-oracle-2.0"] = round(p_or, 4)
+                models["lume-farol-2.1"] = round(p_or, 4)
                 dis = abs(p_sieve - p_or) * 2
             va, vb = _views(a), _views(b)
             with conn:
