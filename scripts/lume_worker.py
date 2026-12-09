@@ -30,12 +30,17 @@ class WorkerState:
     def __init__(self, probe_path: Path) -> None:
         self.probe_path = probe_path
         self.started_at = time.time()
+        self.last_activity = self.started_at
         self.lock = threading.Lock()
         self.requests_served = 0
         self.artifact, self.backbone, self.tokenizer = load_v2_0_scorer(probe_path)
-        self.model_version = str(self.artifact.get("model_version") or "lume-farol-2.1")
+        self.model_version = str(self.artifact.get("model_version") or "lume-farol-2.3")
+
+    def touch(self) -> None:
+        self.last_activity = time.time()
 
     def score(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.touch()
         t0 = time.perf_counter()
         title = str(payload.get("title") or "")
         tr = str(payload.get("transcript") or "").strip()
@@ -106,6 +111,10 @@ def make_handler(state: WorkerState) -> type[BaseHTTPRequestHandler]:
             self._json({"error": "not found"}, 404)
 
         def do_POST(self) -> None:  # noqa: N802
+            if self.path == "/shutdown":
+                self._json({"ok": True, "stopping": True})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
             if self.path != "/score":
                 return self._json({"error": "not found"}, 404)
             try:
@@ -121,15 +130,32 @@ def make_handler(state: WorkerState) -> type[BaseHTTPRequestHandler]:
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="Lume GPU Worker — warm localhost scorer for Lume Farol 2.1.")
+    p = argparse.ArgumentParser(description="Lume GPU Worker — warm localhost scorer for Lume Farol 2.3.")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     p.add_argument("--probe", type=Path, default=PROBE_PATH)
+    p.add_argument("--idle-timeout", type=int, default=1200, help="Auto-shutdown after N idle seconds to free VRAM (0=disable)")
     args = p.parse_args()
 
     print(f"[lume-worker] Loading {args.probe.name} into GPU VRAM...", flush=True)
     state = WorkerState(args.probe)
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state))
-    print(f"[lume-worker] Ready: {state.model_version} listening on http://127.0.0.1:{args.port} (~200ms/clip)", flush=True)
+
+    if args.idle_timeout > 0:
+        def _watchdog() -> None:
+            while True:
+                time.sleep(15)
+                if time.time() - state.last_activity >= args.idle_timeout:
+                    print(f"[lume-worker] Idle for {args.idle_timeout}s — shutting down to free VRAM.", flush=True)
+                    srv.shutdown()
+                    break
+
+        threading.Thread(target=_watchdog, daemon=True).start()
+
+    print(
+        f"[lume-worker] Ready: {state.model_version} listening on http://127.0.0.1:{args.port} "
+        f"(~200ms/clip, idle_timeout={args.idle_timeout}s)",
+        flush=True,
+    )
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

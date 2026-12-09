@@ -30,22 +30,30 @@ All models share the **`Lume`** family (Brazilian *garimpo* / gemstone-craft sem
 
 For a multi-agent workflow (one high-reasoning **Editor-in-Chief** agent coordinating two lightweight **Scout** subagents) producing **6–9 clips/day**:
 
-### Step 0 — Source Discovery & Daily Episode Mix (Use `Lume Veio`, Not Manual Search!)
-Do **not** waste LLM tokens or search turns running ad-hoc `yt-dlp` sweeps. Run **`./lume scout --mine-top 3`** (`Lume Veio`) first — in ~35s and **0 LLM tokens**, it sweeps main channels, deep catalog, date-sorted interview search, and live public Google News/Bluesky buzz radar, filters out `USED-WINDOWS.txt`, downranks third-party attack/react channels, and mines deduplicated `<60s` & `>=60s` peak windows using `Lume Bateia 1.3`:
+### Step 0 — Session GPU Worker Lifecycle & Source Discovery (`Lume Veio`)
+**Start of daily production session:** Fire up `./lume worker` **once** in the background (it holds `Qwen3-4B` + `Lume Farol 2.3` warm in VRAM so `scout`, `hook`, and `score` all run in `~200 ms/clip` instead of ~45s cold boot, and auto-exits after 20 min idle as a VRAM safety net):
 
 ```bash
+# 1. Start warm worker once at session start (idempotent: skips if already healthy)
+curl -sf http://127.0.0.1:8766/health >/dev/null || (nohup ./lume worker >/tmp/clip-ml-tmp/lume_worker.log 2>&1 &
+  for _ in $(seq 1 45); do curl -sf http://127.0.0.1:8766/health >/dev/null && break; sleep 2; done)
+
+# 2. Run Lume Veio discovery + peak mining (0 LLM tokens, ~35s; attaches Farol 2.3 silver labels while worker is up)
 ./lume scout --mine-top 3 --out data/staging/daily_scout.json
-```
 
-**Closed-loop training data for `Lume Veio 2.0`:** `Lume Veio` automatically snapshots decision-time features (`features_json` + warm `Lume Farol 2.3` peak scores if `./lume worker` is running) into `veio_discoveries`. After reviewing `daily_scout.json`, log which episodes were picked or skipped (takes `50 ms`) and backfill matured clip yields during daily grading:
-
-```bash
+# 3. Log picked/skipped episodes for Lume Veio 2.0 training (50 ms)
 ./lume scout --feedback --video-id <yt_id> --decision selected
 ./lume scout --feedback --video-id <yt_id> --decision rejected --reason attack_channel
 ./lume scout --grade-outcomes
 ```
 
-Then pass `data/staging/daily_scout.json` to your lightweight Scout / Editor-in-Chief agent (1 short turn instead of 10+ search turns) to pick **2–3 diverse sources**, snap clean sentence boundaries, and write grounded PT-BR cover titles across three lanes:
+**End of scoring/titling session (ALWAYS run before GPU rendering or Ollama `gemma2:9b` replies):** Shut down the worker cleanly to free `~2.7 GB` of GPU VRAM:
+
+```bash
+curl -sf -X POST http://127.0.0.1:8766/shutdown >/dev/null || true
+```
+
+Do **not** waste LLM tokens or search turns running ad-hoc `yt-dlp` sweeps. Pass `data/staging/daily_scout.json` to your lightweight Scout / Editor-in-Chief agent (1 short turn instead of 10+ search turns) to pick **2–3 diverse sources**, snap clean sentence boundaries, and write grounded PT-BR cover titles across three lanes:
 
 1. **Timely News, Lives & Social Buzz (~40%):** Recent uploads, livestreams, and trending buzz topics surfaced by `Lume Veio` (highest comment-spark velocity).
 2. **Personal, Informal & Deep Catalog (~35%):** Q&As, casual livestreams, older high-energy talks, humorous or pop-culture remarks (historically the strongest viral outliers).

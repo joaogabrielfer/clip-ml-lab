@@ -70,9 +70,11 @@ Only ML models carry archetypes (**`Lume <Archetype> <MAJOR>.<MINOR>`**, machine
 
 ## 6. Daily & Scheduled Operations Checklist
 
-* **Discover videos & peak moments:** `./lume scout --mine-top 3` (`Lume Veio 1.0`).
-* **Before publishing each clip:** `./lume score --clip-id <id> --title "..." --transcript-file clip.txt --duration <sec> --log-prediction` (keep `./lume worker` running for `~200 ms` latency).
-* **After rendering `.mp4` & before upload/deletion:** `./lume cut clip.mp4 --clip-id <id> --log-db` (`Lume Talhe 1.0`).
+* **Start of production session (spin up warm GPU worker once):** Launch `./lume worker &` (auto-exits after 20 min idle if forgotten) and wait for `http://127.0.0.1:8766/health` so `scout`, `hook`, and `score` all run at `~200 ms/clip`.
+* **Discover videos & peak moments:** `./lume scout --mine-top 3 --out data/staging/daily_scout.json` (`Lume Veio 1.0`, logs `Farol 2.3` silver labels when worker is up) + log picked/skipped episodes via `./lume scout --feedback --video-id <id> --decision selected|rejected`.
+* **Before publishing each clip:** `./lume score --clip-id <id> --title "..." --transcript-file clip.txt --duration <sec> --log-prediction` (uses `Lume Farol 2.3` automatically — do not pass `--probe`).
+* **End of scoring/titling session (free GPU VRAM):** Call `curl -sf -X POST http://127.0.0.1:8766/shutdown` before GPU video rendering or Ollama `gemma2:9b` replies.
+* **After rendering `.mp4` & before upload cleanup:** `./lume cut clip.mp4 --clip-id <id> --log-db` (`Lume Talhe 1.0` + opening-5s acoustic prosody); if `CLIP_ML_MEDIA_ARCHIVE_DIR` is set in `.env`, copy the posted `.mp4` there (never inside this repo).
 * **Right after publishing:** `python3 scripts/telemetry_db.py --link-post --clip-id <id> --remote-id <id> --source-lane <timely_news|personal_catalog|debate_podcast|social_buzz>`.
 * **3×/day intraday (idempotent per slot):** `./lume intraday`.
 * **Daily comment loop (3–5 replies):** Import Studio export → `./lume reply --queue --generate` → log posted replies via `comments_db.py --log-reply` (never reply on `control_holdout`).
