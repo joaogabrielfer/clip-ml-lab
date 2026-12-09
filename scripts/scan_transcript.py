@@ -53,6 +53,7 @@ def load_transcript_cues(path: Path) -> list[tuple[float, float, str]]:
         cues: list[tuple[float, float, str]] = []
         i, n = 0, len(lines)
         prev = ""
+        prev_lines: list[str] = []
         while i < n:
             m = TIME_RE.search(lines[i])
             if m:
@@ -65,7 +66,9 @@ def load_transcript_cues(path: Path) -> list[tuple[float, float, str]]:
                     if c and not c.startswith(("WEBVTT", "NOTE ")):
                         buf.append(c)
                     i += 1
-                txt = " ".join(buf).strip()
+                # Line-level deduplication for YouTube rolling 2-line VTT cues
+                fresh = [ln for ln in buf if ln not in prev_lines]
+                txt = " ".join(fresh).strip()
                 if txt and txt != prev:
                     if prev and txt.startswith(prev):
                         delta = txt[len(prev):].strip()
@@ -74,6 +77,8 @@ def load_transcript_cues(path: Path) -> list[tuple[float, float, str]]:
                     else:
                         cues.append((st, en, txt))
                     prev = txt
+                if buf:
+                    prev_lines = buf[-3:]
             else:
                 i += 1
         return cues

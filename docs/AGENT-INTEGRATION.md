@@ -30,14 +30,20 @@ All models share the **`Lume`** family (Brazilian *garimpo* / gemstone-craft sem
 
 For a multi-agent workflow (one high-reasoning **Editor-in-Chief** agent coordinating two lightweight **Scout** subagents) producing **6–9 clips/day**:
 
-### Step 0 — Source Discovery & Daily Episode Mix (Beyond Podcasts)
-Do **not** source exclusively from podcasts. Have **Scout #1 (Radar Scout)** run a fast sweep (`yt-dlp --flat-playlist --skip-download`, checking `USED-WINDOWS.txt`) across three content lanes and present a compact 6–8 video **Source Menu** to the Editor-in-Chief:
+### Step 0 — Source Discovery & Daily Episode Mix (Use `Lume Veio`, Not Manual Search!)
+Do **not** waste LLM tokens or search turns running ad-hoc `yt-dlp` sweeps. Run **`./lume scout --mine-top 3`** (`Lume Veio`) first — in ~35s and **0 LLM tokens**, it sweeps main channels, deep catalog, date-sorted interview search, and live public Google News/Bluesky buzz radar, filters out `USED-WINDOWS.txt`, downranks third-party attack/react channels, and mines deduplicated `<60s` & `>=60s` peak windows using `Lume Bateia 1.3`:
 
-1. **Timely News, Lives & Reactions (~40%):** Recent uploads, livestreams, and commentary on trending political/economic/cultural controversies (highest comment-spark velocity).
+```bash
+./lume scout --mine-top 3 --out data/staging/daily_scout.json
+```
+
+Then pass `data/staging/daily_scout.json` to your lightweight Scout / Editor-in-Chief agent (1 short turn instead of 10+ search turns) to pick **2–3 diverse sources**, snap clean sentence boundaries, and write grounded PT-BR cover titles across three lanes:
+
+1. **Timely News, Lives & Social Buzz (~40%):** Recent uploads, livestreams, and trending buzz topics surfaced by `Lume Veio` (highest comment-spark velocity).
 2. **Personal, Informal & Deep Catalog (~35%):** Q&As, casual livestreams, older high-energy talks, humorous or pop-culture remarks (historically the strongest viral outliers).
 3. **Debates & External Podcast Appearances (~25%):** Guest interviews, panels, and debate exchanges (high conversational energy + visual variety).
 
-The **Editor-in-Chief** picks **2–3 diverse sources** for the day so daily uploads vary visually and topically rather than repeating one studio background.
+Finally, score every finalist with **`./lume score --clip-id <id> ... --log-prediction`** (`Lume Farol 2.3`, `~200 ms` via `./lume worker`, emitting `viral_score_0_100` + calibrated `p_breakout_3k`) before rendering.
 
 ### Step 1 — Specialized Parallel Clip Extraction
 After `scan_transcript.py` pre-scores the chosen sources (`<0.2s` CPU, 0 LLM tokens), specialize the two lightweight scouts:

@@ -334,13 +334,29 @@ def score_episode_candidate(
     lane_bonus = float((bandit.get(lane) or {}).get("ucb_bonus") or 0.0)
 
     buzz_matches = [kw for kw in (buzz_keywords or []) if kw and kw in title_l]
-    buzz_bonus = min(1.20, 0.45 * len(buzz_matches))
+    # Apply recency decay to buzz bonus so fresh 2026 clips beat multi-year-old keyword matches
+    buzz_decay = 1.0 if age_days <= 45.0 else (0.55 if age_days <= 180.0 else 0.15)
+    buzz_bonus = min(1.20, 0.45 * len(buzz_matches)) * buzz_decay
 
     ch_name = str(entry.get("channel") or entry.get("uploader") or "").strip()
     is_new_channel = bool(known_channels and ch_name and ch_name.lower() not in known_channels)
     novelty_bonus = 0.20 if is_new_channel and discovery_surface != "recent" else 0.0
 
-    total = round(0.50 * vel_score + 0.30 * spark + dur_bonus + fresh_bonus + lane_bonus + buzz_bonus + novelty_bonus, 4)
+    # Downrank third-party commentary/attack/react videos where the target speaker is only talked about
+    third_party_penalty = 0.0
+    is_primary_ch = bool(known_channels and ch_name and ch_name.lower() in known_channels)
+    attack_markers = (
+        "destroys", "destrói", "destroi", "humilha", "refuta", "refutado", "detona",
+        "exposto", "desmascar", "react", "reagindo", "defending", "defendendo", "loses his patience",
+    )
+    interview_markers = ("podcast", "entrevista", "debate", "ft.", "feat.", "zona de fogo", "20 minutos", "flow", "irmãos", "broxada", "inteligência")
+    if not is_primary_ch and any(m in title_l for m in attack_markers) and not any(m in title_l for m in interview_markers):
+        third_party_penalty = -2.20
+
+    total = round(
+        0.50 * vel_score + 0.30 * spark + dur_bonus + fresh_bonus + lane_bonus + buzz_bonus + novelty_bonus + third_party_penalty,
+        4,
+    )
     return {
         "video_id": str(entry.get("id") or ""),
         "url": entry.get("webpage_url") or entry.get("url") or (f"https://www.youtube.com/watch?v={entry.get('id')}" if entry.get("id") else ""),
@@ -472,7 +488,7 @@ def run_discovery(
         adaptive_targets.append((f"ytsearchdate{max(8, search_limit // 2)}:{qs} entrevista podcast debate", "search_recent"))
     for kw in buzz_kws[:2]:
         if primary_query:
-            adaptive_targets.append((f"ytsearch8:{primary_query} {kw}", "buzz_search"))
+            adaptive_targets.append((f"ytsearchdate8:{primary_query} {kw}", "buzz_search"))
 
     for target, surface in adaptive_targets:
         for ent in fetch_flat_playlist(target, start=1, end=search_limit):
@@ -487,9 +503,15 @@ def run_discovery(
     ranked = sorted(seen.values(), key=lambda r: -r["veio_score"])[:top_episodes]
 
     if mine_top > 0:
-        for ep in ranked[:mine_top]:
+        mined_ok = 0
+        for ep in ranked[: max(mine_top * 3, mine_top)]:
+            if mined_ok >= mine_top:
+                break
             if ep.get("url"):
-                ep["mined_peaks"] = fetch_ephemeral_captions_and_mine(ep["url"], top_k=3)
+                peaks = fetch_ephemeral_captions_and_mine(ep["url"], top_k=3)
+                ep["mined_peaks"] = peaks
+                if peaks.get("captions_available"):
+                    mined_ok += 1
 
     if log_db:
         log_discoveries_to_db(ranked, db_path=db_path)
