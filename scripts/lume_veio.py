@@ -221,10 +221,25 @@ def ensure_veio_table(conn: sqlite3.Connection) -> None:
             veio_score REAL,
             views INTEGER,
             buzz_matched TEXT,
+            features_json TEXT,
+            editor_decision TEXT,
+            reject_reason TEXT,
+            n_clips_published INTEGER DEFAULT 0,
+            best_clip_views_1w INTEGER,
             PRIMARY KEY (discovered_at_utc, video_id)
         )
         """
     )
+    existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(veio_discoveries)").fetchall()}
+    for col, col_def in (
+        ("features_json", "TEXT"),
+        ("editor_decision", "TEXT"),
+        ("reject_reason", "TEXT"),
+        ("n_clips_published", "INTEGER DEFAULT 0"),
+        ("best_clip_views_1w", "INTEGER"),
+    ):
+        if col not in existing_cols:
+            conn.execute(f"ALTER TABLE veio_discoveries ADD COLUMN {col} {col_def}")
 
 
 def log_discoveries_to_db(episodes: list[dict[str, Any]], db_path: Path = DB_PATH) -> None:
@@ -235,11 +250,29 @@ def log_discoveries_to_db(episodes: list[dict[str, Any]], db_path: Path = DB_PAT
     try:
         ensure_veio_table(conn)
         for ep in episodes[:20]:
+            mp = ep.get("mined_peaks") or {}
+            all_wins = list(mp.get("windows_lt60") or []) + list(mp.get("windows_ge60") or [])
+            best_bateia = max((float(w.get("viral_score_0_100") or 0.0) for w in all_wins), default=None)
+            farol_vals = [float(w["farol_2_3_score"]) for w in all_wins if w.get("farol_2_3_score") is not None]
+            p3k_vals = [float(w["p_breakout_3k"]) for w in all_wins if w.get("p_breakout_3k") is not None]
+            features = {
+                "age_days": ep.get("age_days"),
+                "views_per_day": ep.get("views_per_day"),
+                "duration_sec": ep.get("duration_sec"),
+                "title_spark": ep.get("title_spark"),
+                "is_new_channel": bool(ep.get("is_new_channel")),
+                "buzz_match_count": len(ep.get("buzz_matches") or []),
+                "lane_ucb_bonus": ep.get("lane_ucb_bonus"),
+                "captions_available": mp.get("captions_available") if isinstance(mp, dict) else None,
+                "best_peak_bateia": round(best_bateia, 1) if best_bateia is not None else None,
+                "best_peak_farol": round(max(farol_vals), 1) if farol_vals else None,
+                "best_p_breakout_3k": round(max(p3k_vals), 4) if p3k_vals else None,
+            }
             conn.execute(
                 """
                 INSERT OR IGNORE INTO veio_discoveries
-                (discovered_at_utc, video_id, channel, title, source_lane, discovery_surface, veio_score, views, buzz_matched)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (discovered_at_utc, video_id, channel, title, source_lane, discovery_surface, veio_score, views, buzz_matched, features_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     now_iso,
@@ -251,11 +284,92 @@ def log_discoveries_to_db(episodes: list[dict[str, Any]], db_path: Path = DB_PAT
                     float(ep.get("veio_score") or 0.0),
                     ep.get("views"),
                     ",".join(ep.get("buzz_matches") or []),
+                    json.dumps(features, ensure_ascii=False),
                 ),
             )
         conn.commit()
     except sqlite3.Error:
         pass
+    finally:
+        conn.close()
+
+
+def record_discovery_feedback(
+    video_id: str,
+    decision: str,
+    reason: str | None = None,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Logs editor/scout accept or reject feedback for training Lume Veio 2.0."""
+    dec = decision.strip().lower()
+    if dec not in ("selected", "rejected"):
+        raise ValueError("decision must be 'selected' or 'rejected'")
+    conn = sqlite3.connect(str(db_path))
+    try:
+        ensure_veio_table(conn)
+        cur = conn.execute(
+            """
+            UPDATE veio_discoveries
+            SET editor_decision = ?, reject_reason = COALESCE(?, reject_reason)
+            WHERE video_id = ?
+            """,
+            (dec, reason, video_id.strip()),
+        )
+        conn.commit()
+        return {"ok": True, "video_id": video_id.strip(), "editor_decision": dec, "reject_reason": reason, "rows_updated": cur.rowcount}
+    finally:
+        conn.close()
+
+
+def grade_veio_outcomes(db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Backfills real downstream clip counts and max views into veio_discoveries for Lume Veio 2.0 training."""
+    if not db_path.exists():
+        return {"ok": False, "error": "db_missing"}
+    conn = sqlite3.connect(str(db_path))
+    try:
+        ensure_veio_table(conn)
+        rows = conn.execute(
+            """
+            SELECT c.source_group, COUNT(DISTINCT c.clip_id), MAX(dm.views)
+            FROM clips c
+            LEFT JOIN daily_metrics dm ON dm.clip_id = c.clip_id
+            WHERE c.source_group IS NOT NULL AND c.source_group != ''
+            GROUP BY c.source_group
+            """
+        ).fetchall()
+        by_vid: dict[str, tuple[int, int | None]] = {}
+        for sg, n_clips, max_v in rows:
+            s = str(sg).strip()
+            m = YT_ID_RE.search(s)
+            vid = m.group(1) if m else s
+            prev_n, prev_v = by_vid.get(vid, (0, None))
+            best_v = max(v for v in (prev_v, max_v) if v is not None) if (prev_v is not None or max_v is not None) else None
+            by_vid[vid] = (prev_n + int(n_clips or 0), best_v)
+
+        updated = 0
+        for vid, (n_clips, best_v) in by_vid.items():
+            cur = conn.execute(
+                """
+                UPDATE veio_discoveries
+                SET n_clips_published = ?,
+                    best_clip_views_1w = ?,
+                    editor_decision = COALESCE(editor_decision, 'selected')
+                WHERE video_id = ?
+                """,
+                (n_clips, best_v, vid),
+            )
+            updated += cur.rowcount
+        conn.commit()
+        totals = conn.execute(
+            "SELECT COUNT(*), SUM(CASE WHEN editor_decision IS NOT NULL THEN 1 ELSE 0 END), SUM(CASE WHEN best_clip_views_1w IS NOT NULL THEN 1 ELSE 0 END) FROM veio_discoveries"
+        ).fetchone()
+        return {
+            "ok": True,
+            "rows_updated": updated,
+            "total_discoveries": int(totals[0] or 0),
+            "with_editor_decision": int(totals[1] or 0),
+            "with_real_views_yield": int(totals[2] or 0),
+        }
     finally:
         conn.close()
 
@@ -424,6 +538,38 @@ def fetch_ephemeral_captions_and_mine(video_url: str, top_k: int = 3, timeout_se
         model = load_model(BATEIA_MODEL_PATH)
         lt60 = scan_episode(sub_files[0], model, window_sec=40.0, step_sec=15.0, top_k=top_k, skip_intro_sec=20.0)
         ge60 = scan_episode(sub_files[0], model, window_sec=70.0, step_sec=20.0, top_k=top_k, skip_intro_sec=20.0)
+        # Opportunistically attach Lume Farol 2.3 silver labels if warm GPU worker is running (~200ms/peak)
+        worker_up = True
+        for win in lt60 + ge60:
+            if not worker_up:
+                break
+            tr = str(win.get("excerpt_preview") or win.get("opening_5s") or "").strip()
+            if not tr:
+                continue
+            try:
+                payload = json.dumps({
+                    "clip_id": str(win.get("clip_id") or "veio_peak"),
+                    "title": str(win.get("title") or ""),
+                    "transcript": tr,
+                    "duration_sec": float(win.get("duration_sec") or 60.0),
+                    "lang": "pt",
+                    "log_prediction": False,
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    "http://127.0.0.1:8766/score",
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    if resp.status == 200:
+                        fs = json.loads(resp.read().decode("utf-8"))
+                        win["farol_2_3_score"] = fs.get("viral_score_0_100")
+                        win["farol_2_3_tier"] = fs.get("tier")
+                        if fs.get("p_breakout_3k") is not None:
+                            win["p_breakout_3k"] = fs.get("p_breakout_3k")
+            except Exception:
+                worker_up = False
         return {
             "captions_available": True,
             "windows_lt60": lt60,
@@ -541,7 +687,21 @@ def main() -> int:
     p.add_argument("--no-buzz", action="store_true", help="Disable public Google News / Bluesky buzz radar")
     p.add_argument("--no-log-db", action="store_true", help="Skip logging discoveries to SQLite")
     p.add_argument("--out", type=Path, default=None, help="Optional JSON output file (gitignored data/staging/...)")
+    p.add_argument("--feedback", action="store_true", help="Log editor selected/rejected feedback for Lume Veio 2.0 training")
+    p.add_argument("--video-id", type=str, default="", help="YouTube video_id for --feedback")
+    p.add_argument("--decision", type=str, default="", help="selected or rejected (with --feedback)")
+    p.add_argument("--reason", type=str, default=None, help="Optional reject reason (not_speaker, attack_channel, stale, low_energy)")
+    p.add_argument("--grade-outcomes", action="store_true", help="Backfill real downstream clip yields into veio_discoveries")
     args = p.parse_args()
+
+    if args.feedback:
+        if not args.video_id or not args.decision:
+            p.error("--feedback requires --video-id <id> and --decision selected|rejected")
+        print(json.dumps(record_discovery_feedback(args.video_id, args.decision, args.reason), indent=2, ensure_ascii=False))
+        return 0
+    if args.grade_outcomes:
+        print(json.dumps(grade_veio_outcomes(), indent=2, ensure_ascii=False))
+        return 0
 
     channels = [c.strip() for c in args.channels.split(",") if c.strip()]
     queries = [q.strip() for q in args.query.split(",") if q.strip()]

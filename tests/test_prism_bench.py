@@ -142,3 +142,32 @@ def test_breakout_platt_calibrator_monotonic_and_high_auc() -> None:
     assert cal["slope"] > 0.0
     assert cal["oof_roc_auc"] >= 0.95
     assert cal["n_positives"] == 3
+
+
+def test_veio_feedback_and_outcome_grading(tmp_path: Path) -> None:
+    import sqlite3
+    from lume_veio import ensure_veio_table, grade_veio_outcomes, log_discoveries_to_db, record_discovery_feedback
+
+    db = tmp_path / "test_tel.db"
+    conn = sqlite3.connect(str(db))
+    conn.execute("CREATE TABLE clips (clip_id TEXT PRIMARY KEY, source_group TEXT)")
+    conn.execute("CREATE TABLE daily_metrics (clip_id TEXT, views INTEGER)")
+    conn.execute("INSERT INTO clips VALUES ('c1', 'abc12345678')")
+    conn.execute("INSERT INTO daily_metrics VALUES ('c1', 4200)")
+    ensure_veio_table(conn)
+    conn.commit()
+    conn.close()
+
+    log_discoveries_to_db(
+        [
+            {"video_id": "abc12345678", "channel": "ChA", "title": "Good", "source_lane": "debate_podcast", "discovery_surface": "search", "veio_score": 7.1, "views": 50000},
+            {"video_id": "xyz98765432", "channel": "ChB", "title": "Bad", "source_lane": "social_buzz", "discovery_surface": "buzz_search", "veio_score": 4.2, "views": 1000},
+        ],
+        db_path=db,
+    )
+    fb = record_discovery_feedback("xyz98765432", "rejected", "attack_channel", db_path=db)
+    assert fb["rows_updated"] == 1
+    gr = grade_veio_outcomes(db_path=db)
+    assert gr["ok"] is True
+    assert gr["with_editor_decision"] == 2
+    assert gr["with_real_views_yield"] == 1

@@ -37,6 +37,14 @@ Do **not** waste LLM tokens or search turns running ad-hoc `yt-dlp` sweeps. Run 
 ./lume scout --mine-top 3 --out data/staging/daily_scout.json
 ```
 
+**Closed-loop training data for `Lume Veio 2.0`:** `Lume Veio` automatically snapshots decision-time features (`features_json` + warm `Lume Farol 2.3` peak scores if `./lume worker` is running) into `veio_discoveries`. After reviewing `daily_scout.json`, log which episodes were picked or skipped (takes `50 ms`) and backfill matured clip yields during daily grading:
+
+```bash
+./lume scout --feedback --video-id <yt_id> --decision selected
+./lume scout --feedback --video-id <yt_id> --decision rejected --reason attack_channel
+./lume scout --grade-outcomes
+```
+
 Then pass `data/staging/daily_scout.json` to your lightweight Scout / Editor-in-Chief agent (1 short turn instead of 10+ search turns) to pick **2–3 diverse sources**, snap clean sentence boundaries, and write grounded PT-BR cover titles across three lanes:
 
 1. **Timely News, Lives & Social Buzz (~40%):** Recent uploads, livestreams, and trending buzz topics surfaced by `Lume Veio` (highest comment-spark velocity).

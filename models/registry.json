@@ -274,6 +274,12 @@
       "id": "lume-faisca-1.1",
       "target_window": "after >=50 graded replies",
       "upgrade": "Cloud-distilled Target Scorer + Best-of-N Reply Quality Ranker calibrated on real 72h thread outcomes + owner gold edits"
+    },
+    {
+      "display_name": "Lume Veio 2.0",
+      "id": "lume-veio-2.0",
+      "target_window": "after >=150 labeled discoveries",
+      "upgrade": "Learned episode-ranking & speaker-relevance model trained on decision-time veio_discoveries.features_json + editor selected/rejected feedback + warm Farol 2.3 silver peak labels + real downstream 1w clip yields"
     }
   ]
 }
