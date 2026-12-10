@@ -1,11 +1,21 @@
 #!/usr/bin/env sh
-# Lume Unified Rust Harness — auto-builds release binary when harness/src changes, then execs natively.
+# Lume Unified Rust Harness — auto-builds release binary when harness sources change, then execs natively.
 set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 BIN="$ROOT/harness/target/release/lume"
-SRC="$ROOT/harness/src/main.rs"
 TOML="$ROOT/harness/Cargo.toml"
-if [ ! -x "$BIN" ] || [ "$SRC" -nt "$BIN" ] || [ "$TOML" -nt "$BIN" ]; then
+NEEDS_BUILD=0
+if [ ! -x "$BIN" ] || [ "$TOML" -nt "$BIN" ]; then
+  NEEDS_BUILD=1
+else
+  for f in "$ROOT"/harness/src/*.rs; do
+    if [ "$f" -nt "$BIN" ]; then
+      NEEDS_BUILD=1
+      break
+    fi
+  done
+fi
+if [ "$NEEDS_BUILD" -eq 1 ]; then
   cargo build --release --manifest-path "$TOML" --quiet
 fi
 exec "$BIN" "$@"

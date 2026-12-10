@@ -6,9 +6,20 @@ Read this document first before running commands. All local paths (`CLIP_ML_ARCH
 
 ---
 
-## 1. The `Lume` Model Family & Unified Rust Harness (`./lume`, `models/registry.json`)
+## 1. The `Lume` Rust Orchestrator (`./lume`, `./lume mcp`) & Model Family (`models/registry.json`)
 
-All models share the **`Lume`** family (Brazilian *garimpo* / gemstone-craft semantics: **`Lume <Archetype> <MAJOR>.<MINOR>`**, machine ID `lume-<archetype>-<MAJOR>.<MINOR>`, legacy `prism-*` aliases supported automatically). Agents should prefer the unified Rust CLI **`./lume`** (`./lume --help`) for every operation.
+**Prefer the Unified Orchestrator (`./lume mcp` or `./lume plan | package | inspect | publish | engage | vault`).** The type-safe Rust harness v2.0 is the center of the workflow: it owns The Vault (append-only `lume_events` + `lume_clip_state` + `lume_runs` in SQLite), hot-reloadable policy (`models/lume_policy.json`), automatic GPU VRAM lifecycle, mandatory SQLite telemetry, and external `.mp4` archiving (`CLIP_ML_MEDIA_ARCHIVE_DIR`). Agents talk only to the orchestrator instead of chaining individual model scripts:
+
+| Unified Tool (MCP / CLI) | What the Rust Harness Orchestrates Automatically |
+| :--- | :--- |
+| `lume_plan_day` / `./lume plan` | Ensures warm GPU worker → runs `Lume Veio` (`50+` videos + buzz) + `Bateia`/`Farol` peak mining → starts Vault session (`run-YYYY-MM-DD`). |
+| `lume_package_clip` / `./lume package` | Scores with `Lume Farol 2.3` (`0–100`, `P>=3k`) + native Rust `Bateia 1.3` (`47 µs`) + optional `Lapida 1.1` titles → **mandatorily** logs predictions to SQLite + Vault → blocks Tier C cuts before render. |
+| `lume_inspect_render` / `./lume inspect` | Auto-releases GPU worker VRAM if `--vision` → runs `Lume Talhe` + opening-5s prosody → **mandatorily** logs `edit_metrics` → auto-archives `PASS`/`WARN` `.mp4` to `$CLIP_ML_MEDIA_ARCHIVE_DIR` outside repo. |
+| `lume_record_publish` / `./lume publish` | Links `remote_id` in SQLite → inherits Vault metadata (`title`, `duration_sec`, `video_id`, `source_lane`) → logs `Veio --feedback selected` automatically. |
+| `lume_engage_queue` / `./lume engage` | Auto-releases GPU worker VRAM → runs `Lume Faísca` reply queue honoring `control_holdout`. |
+| `lume_vault_trace` / `./lume vault` | `<1 ms` native Rust inspection of hot policy, recent runs, and full per-clip event traces. |
+
+All models share the **`Lume`** family (Brazilian *garimpo* / gemstone-craft semantics: **`Lume <Archetype> <MAJOR>.<MINOR>`**, machine ID `lume-<archetype>-<MAJOR>.<MINOR>`).
 
 | Model Name (Machine ID) | Symbolism / Role | Unified CLI / Artifact | Current Verified Status |
 | :--- | :--- | :--- | :--- |

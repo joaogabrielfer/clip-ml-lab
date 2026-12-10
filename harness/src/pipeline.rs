@@ -1,0 +1,585 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::error::{LumeError, Result};
+use crate::models::{BateiaScore, FarolRequest, FarolScore, ModelHub};
+use crate::policy::{LocalEnv, LumePolicy};
+use crate::vault::{ClipStage, ClipTrace, RunSummary, Vault, today_run_id};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanInput {
+    pub run_id: Option<String>,
+    pub mine_top: Option<usize>,
+    #[serde(default = "default_true")]
+    pub warm_worker: bool,
+    #[serde(default)]
+    pub no_buzz: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackageInput {
+    pub clip_id: String,
+    pub title: String,
+    pub transcript: String,
+    pub duration_sec: f64,
+    #[serde(default = "default_lang")]
+    pub lang: String,
+    pub run_id: Option<String>,
+    pub video_id: Option<String>,
+    pub source_lane: Option<String>,
+    #[serde(default)]
+    pub rewrite_titles: bool,
+    #[serde(default = "default_true")]
+    pub warm_worker: bool,
+    #[serde(default)]
+    pub release_vram: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InspectInput {
+    pub clip_id: String,
+    pub mp4_path: String,
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub vision: bool,
+    #[serde(default = "default_true")]
+    pub archive_on_pass: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishInput {
+    pub clip_id: String,
+    pub remote_id: String,
+    pub remote_url: Option<String>,
+    pub source_lane: Option<String>,
+    pub video_id: Option<String>,
+    pub title: Option<String>,
+    pub duration_sec: Option<f64>,
+    pub run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EngageInput {
+    #[serde(default)]
+    pub generate: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackageOutput {
+    pub run_id: String,
+    pub clip_id: String,
+    pub approved_for_render: bool,
+    pub decision: String,
+    pub policy_warnings: Vec<String>,
+    pub farol: FarolScore,
+    pub bateia: BateiaScore,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lapida_titles: Option<Value>,
+    pub telemetry_logged: bool,
+    pub vram_released: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InspectOutput {
+    pub run_id: Option<String>,
+    pub clip_id: String,
+    pub edit_status: String,
+    pub edit_score_0_100: Option<f64>,
+    pub archived_mp4_path: Option<String>,
+    pub vram_released_before_inspect: bool,
+    pub report: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishOutput {
+    pub clip_id: String,
+    pub remote_id: String,
+    pub source_lane: Option<String>,
+    pub video_id: Option<String>,
+    pub veio_feedback_logged: bool,
+    pub telemetry: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultOverview {
+    pub policy: LumePolicy,
+    pub worker_alive: bool,
+    pub recent_runs: Vec<RunSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip_trace: Option<ClipTrace>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_lang() -> String {
+    "pt".to_string()
+}
+
+/// The central Lume Orchestrator: owns Vault state, hot policy, VRAM leases & all model tools.
+pub struct Orchestrator {
+    pub root: PathBuf,
+    pub policy: LumePolicy,
+    pub env: LocalEnv,
+    pub hub: ModelHub,
+}
+
+impl Orchestrator {
+    pub fn new(root: &Path) -> Self {
+        let policy = LumePolicy::load(root);
+        let env = LocalEnv::load(root);
+        let hub = ModelHub::new(root, policy.clone());
+        Self {
+            root: root.to_path_buf(),
+            policy,
+            env,
+            hub,
+        }
+    }
+
+    pub fn open_vault(&self) -> Result<Vault> {
+        Vault::open_default(&self.root)
+    }
+
+    /// 1. `plan_day`: Warm GPU worker -> Lume Veio discovery + Bateia/Farol peak mining -> Vault session.
+    pub fn plan_day(&self, input: PlanInput) -> Result<Value> {
+        let run_id = input.run_id.unwrap_or_else(today_run_id);
+        let mine_top = input.mine_top.unwrap_or(self.policy.default_mine_top);
+        let vault = self.open_vault()?;
+        vault.ensure_run(&run_id, &self.policy.policy_version, None)?;
+
+        let worker_status = if input.warm_worker {
+            match self
+                .hub
+                .worker()
+                .ensure_running(&self.root, self.policy.worker_idle_timeout_sec)
+            {
+                Ok(h) => json!({"warm": true, "model_version": h.model_version}),
+                Err(e) => json!({"warm": false, "fallback_note": e.to_string()}),
+            }
+        } else {
+            json!({"warm": self.hub.worker().health().is_some()})
+        };
+
+        let staging_dir = self.root.join("data").join("staging");
+        let _ = fs::create_dir_all(&staging_dir);
+        let out_file = staging_dir.join(format!("{run_id}_scout.json"));
+        let mut args = vec![
+            "--mine-top".to_string(),
+            mine_top.to_string(),
+            "--out".to_string(),
+            out_file.to_string_lossy().to_string(),
+        ];
+        if input.no_buzz {
+            args.push("--no-buzz".to_string());
+        }
+        let scout = self.hub.run_json_script(false, "lume_veio.py", &args)?;
+
+        let summary = json!({
+            "n_candidates_found": scout.get("n_candidates_found"),
+            "n_used_filtered": scout.get("n_used_filtered"),
+            "out_file": out_file.to_string_lossy(),
+        });
+        vault.ensure_run(&run_id, &self.policy.policy_version, Some(&summary))?;
+        vault.append_event(
+            Some(&run_id),
+            None,
+            None,
+            ClipStage::Discovered,
+            "lume-orchestrator",
+            &summary,
+        )?;
+
+        Ok(json!({
+            "run_id": run_id,
+            "policy_version": self.policy.policy_version,
+            "worker": worker_status,
+            "scout_file": out_file.to_string_lossy(),
+            "scout": scout,
+        }))
+    }
+
+    /// 2. `package_clip`: Farol 2.3 + native Rust Bateia 1.3 + optional Lapida 1.1 + MANDATORY SQLite log + Tier C gate.
+    pub fn package_clip(&self, input: PackageInput) -> Result<PackageOutput> {
+        if input.clip_id.trim().is_empty() {
+            return Err(LumeError::Validation("clip_id cannot be empty".into()));
+        }
+        if input.transcript.trim().is_empty() {
+            return Err(LumeError::Validation("transcript cannot be empty".into()));
+        }
+        let run_id = input.run_id.unwrap_or_else(today_run_id);
+        let vault = self.open_vault()?;
+        vault.ensure_run(&run_id, &self.policy.policy_version, None)?;
+
+        // Native Rust Bateia (<0.1 ms)
+        let bateia = self
+            .hub
+            .bateia_score(&input.title, &input.transcript, input.duration_sec)?;
+
+        // Champion Lume Farol 2.3 (warm GPU worker or cold fallback)
+        let farol_req = FarolRequest {
+            clip_id: input.clip_id.clone(),
+            title: input.title.clone(),
+            transcript: input.transcript.clone(),
+            duration_sec: input.duration_sec,
+            lang: input.lang.clone(),
+            log_prediction: false, // Rust Vault writes predictions atomically below
+        };
+        let farol = self.hub.farol_score(&farol_req, input.warm_worker)?;
+
+        // Optional Lapida 1.1 title rewrite (auto-reranks via warm Farol worker)
+        let lapida_titles = if input.rewrite_titles {
+            let args = vec![
+                "--mode".into(),
+                "rewrite".into(),
+                "--title".into(),
+                input.title.clone(),
+                "--transcript".into(),
+                input.transcript.clone(),
+                "--duration".into(),
+                format!("{:.1}", input.duration_sec),
+                "--lang".into(),
+                input.lang.clone(),
+            ];
+            self.hub.run_json_script(false, "hook_studio.py", &args).ok()
+        } else {
+            None
+        };
+
+        // Mandatory SQLite prediction logging (impossible to skip!)
+        vault.record_prediction(
+            &input.clip_id,
+            &farol.model_version,
+            farol.viral_score_0_100,
+            &farol.tier,
+            farol.comment_spark_proxy,
+        )?;
+        vault.record_prediction(
+            &input.clip_id,
+            &bateia.model_version,
+            bateia.viral_score_0_100,
+            &bateia.tier,
+            farol.comment_spark_proxy,
+        )?;
+
+        let (run_total, run_ge60) = vault.count_run_packaged_clips(&run_id)?;
+        let mut policy_warnings = Vec::new();
+        if run_total >= self.policy.daily_clip_ceiling {
+            policy_warnings.push(format!(
+                "daily_clip_ceiling reached ({run_total}/{})",
+                self.policy.daily_clip_ceiling
+            ));
+        }
+        let next_total = run_total + 1;
+        let next_ge60 = run_ge60 + usize::from(input.duration_sec >= 60.0);
+        if next_total >= 4 && (next_ge60 as f64 / next_total as f64) < self.policy.min_ge60_share {
+            policy_warnings.push(format!(
+                "monetizable >=60s share below target ({next_ge60}/{next_total} < {:.0}%)",
+                self.policy.min_ge60_share * 100.0
+            ));
+        }
+
+        let is_tier_c = farol.tier == "C";
+        let approved = !(is_tier_c && self.policy.block_tier_c_before_render);
+        let (stage, decision) = if !approved {
+            (ClipStage::BlockedTierC, "BLOCK_TIER_C_RECUT_HOOK".to_string())
+        } else if farol.tier == "A" {
+            (ClipStage::Packaged, "APPROVE_TIER_A".to_string())
+        } else if farol.tier == "B" {
+            (ClipStage::Packaged, "APPROVE_TIER_B".to_string())
+        } else {
+            (ClipStage::Packaged, "APPROVE_TIER_C_OVERRIDE".to_string())
+        };
+
+        vault.upsert_clip_state(
+            &input.clip_id,
+            Some(&run_id),
+            input.video_id.as_deref(),
+            input.source_lane.as_deref(),
+            Some(&input.title),
+            Some(input.duration_sec),
+            stage,
+            Some(&farol.model_version),
+            Some(farol.viral_score_0_100),
+            Some(&farol.tier),
+            farol.p_breakout_3k,
+            Some(bateia.viral_score_0_100),
+            None,
+            None,
+            None,
+            None,
+        )?;
+        vault.append_event(
+            Some(&run_id),
+            Some(&input.clip_id),
+            input.video_id.as_deref(),
+            stage,
+            "lume-orchestrator",
+            &json!({
+                "decision": decision,
+                "farol_version": farol.model_version,
+                "farol_score": farol.viral_score_0_100,
+                "farol_tier": farol.tier,
+                "p_breakout_3k": farol.p_breakout_3k,
+                "bateia_score": bateia.viral_score_0_100,
+                "warnings": policy_warnings,
+            }),
+        )?;
+
+        let vram_released = if input.release_vram {
+            self.hub.worker().shutdown()
+        } else {
+            false
+        };
+
+        Ok(PackageOutput {
+            run_id,
+            clip_id: input.clip_id,
+            approved_for_render: approved,
+            decision,
+            policy_warnings,
+            farol,
+            bateia,
+            lapida_titles,
+            telemetry_logged: true,
+            vram_released,
+        })
+    }
+
+    /// 3. `inspect_render`: Free VRAM if vision -> Talhe QA + prosody_json + mandatory DB log + auto-archive on PASS.
+    pub fn inspect_render(&self, input: InspectInput) -> Result<InspectOutput> {
+        let mp4 = PathBuf::from(&input.mp4_path);
+        if !mp4.exists() {
+            return Err(LumeError::NotFound(format!("Render not found: {}", mp4.display())));
+        }
+        // Automatically free Qwen3-4B worker VRAM before vision VL or post-edit rendering stages
+        let vram_released = if input.vision {
+            self.hub.worker().shutdown()
+        } else {
+            false
+        };
+
+        let mut args = vec![
+            mp4.to_string_lossy().to_string(),
+            "--clip-id".to_string(),
+            input.clip_id.clone(),
+            "--log-db".to_string(),
+        ];
+        if input.vision {
+            args.push("--vision".to_string());
+        }
+        let report = self.hub.run_json_script(input.vision, "analyze_edit.py", &args)?;
+        let edit_status = report
+            .get("edit_status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("UNKNOWN")
+            .to_uppercase();
+        let edit_score = report.get("edit_score_0_100").and_then(|v| v.as_f64());
+
+        // Auto-archive passed .mp4 outside this repo into CLIP_ML_MEDIA_ARCHIVE_DIR (for Lume Farol 3.0+)
+        let mut archived_path: Option<String> = None;
+        if input.archive_on_pass
+            && self.policy.auto_archive_on_pass
+            && (edit_status == "PASS" || edit_status == "WARN")
+            && let Some(archive_dir) = self.env.media_archive_dir()
+        {
+            // Safety invariant: never archive media inside the repository itself
+            let canon_root = fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+            fs::create_dir_all(&archive_dir)?;
+            let canon_arch = fs::canonicalize(&archive_dir).unwrap_or_else(|_| archive_dir.clone());
+            if !canon_arch.starts_with(&canon_root) {
+                let dest = archive_dir.join(format!("{}.mp4", input.clip_id));
+                if fs::canonicalize(&mp4).ok().as_deref() != Some(dest.as_path()) {
+                    fs::copy(&mp4, &dest)?;
+                }
+                archived_path = Some(dest.to_string_lossy().to_string());
+            }
+        }
+
+        let vault = self.open_vault()?;
+        let prior = vault.get_clip_state(&input.clip_id)?;
+        let run_id = input
+            .run_id
+            .or_else(|| prior.as_ref().and_then(|p| p.run_id.clone()));
+        let stage = match edit_status.as_str() {
+            "PASS" => ClipStage::InspectedPass,
+            "WARN" => ClipStage::InspectedWarn,
+            _ => ClipStage::InspectedFail,
+        };
+        vault.upsert_clip_state(
+            &input.clip_id,
+            run_id.as_deref(),
+            None,
+            None,
+            None,
+            None,
+            stage,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&edit_status),
+            edit_score,
+            archived_path.as_deref(),
+            None,
+        )?;
+        vault.append_event(
+            run_id.as_deref(),
+            Some(&input.clip_id),
+            prior.as_ref().and_then(|p| p.video_id.as_deref()),
+            stage,
+            "lume-talhe",
+            &json!({
+                "edit_status": edit_status,
+                "edit_score_0_100": edit_score,
+                "archived_mp4_path": archived_path,
+                "vision": input.vision,
+            }),
+        )?;
+
+        Ok(InspectOutput {
+            run_id,
+            clip_id: input.clip_id,
+            edit_status,
+            edit_score_0_100: edit_score,
+            archived_mp4_path: archived_path,
+            vram_released_before_inspect: vram_released,
+            report,
+        })
+    }
+
+    /// 4. `record_publish`: Links remote_id + inherits Vault metadata + logs Veio selected feedback.
+    pub fn record_publish(&self, input: PublishInput) -> Result<PublishOutput> {
+        let vault = self.open_vault()?;
+        let prior = vault.get_clip_state(&input.clip_id)?;
+        let run_id = input
+            .run_id
+            .or_else(|| prior.as_ref().and_then(|p| p.run_id.clone()));
+        let source_lane = input
+            .source_lane
+            .or_else(|| prior.as_ref().and_then(|p| p.source_lane.clone()));
+        let video_id = input
+            .video_id
+            .or_else(|| prior.as_ref().and_then(|p| p.video_id.clone()));
+        let title = input
+            .title
+            .or_else(|| prior.as_ref().and_then(|p| p.title.clone()));
+        let duration = input
+            .duration_sec
+            .or_else(|| prior.as_ref().and_then(|p| p.duration_sec));
+
+        let mut args = vec![
+            "--link-post".to_string(),
+            "--clip-id".to_string(),
+            input.clip_id.clone(),
+            "--remote-id".to_string(),
+            input.remote_id.clone(),
+        ];
+        if let Some(ref url) = input.remote_url {
+            args.extend(["--remote-url".into(), url.clone()]);
+        }
+        if let Some(ref lane) = source_lane {
+            args.extend(["--source-lane".into(), lane.clone()]);
+        }
+        if let Some(ref vid) = video_id {
+            args.extend(["--source-group".into(), vid.clone()]);
+        }
+        if let Some(ref t) = title {
+            args.extend(["--title".into(), t.clone()]);
+        }
+        if let Some(d) = duration {
+            args.extend(["--duration".into(), format!("{d:.1}")]);
+        }
+
+        let telemetry = self.hub.run_json_script(false, "telemetry_db.py", &args)?;
+
+        let mut veio_fb = false;
+        if let Some(ref vid) = video_id {
+            let fb_args = vec![
+                "--feedback".into(),
+                "--video-id".into(),
+                vid.clone(),
+                "--decision".into(),
+                "selected".into(),
+            ];
+            if self.hub.run_json_script(false, "lume_veio.py", &fb_args).is_ok() {
+                veio_fb = true;
+            }
+        }
+
+        vault.upsert_clip_state(
+            &input.clip_id,
+            run_id.as_deref(),
+            video_id.as_deref(),
+            source_lane.as_deref(),
+            title.as_deref(),
+            duration,
+            ClipStage::Published,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&input.remote_id),
+        )?;
+        vault.append_event(
+            run_id.as_deref(),
+            Some(&input.clip_id),
+            video_id.as_deref(),
+            ClipStage::Published,
+            "lume-orchestrator",
+            &json!({
+                "remote_id": input.remote_id,
+                "source_lane": source_lane,
+                "veio_feedback_logged": veio_fb,
+            }),
+        )?;
+
+        Ok(PublishOutput {
+            clip_id: input.clip_id,
+            remote_id: input.remote_id,
+            source_lane,
+            video_id,
+            veio_feedback_logged: veio_fb,
+            telemetry,
+        })
+    }
+
+    /// 5. `engage_queue`: Releases GPU worker VRAM cleanly -> runs Lume Faísca reply queue.
+    pub fn engage_queue(&self, input: EngageInput) -> Result<Value> {
+        let vram_released = self.hub.worker().shutdown();
+        let mut args = vec!["--queue".to_string()];
+        if input.generate {
+            args.push("--generate".to_string());
+        }
+        let queue = self.hub.run_json_script(false, "reply_studio.py", &args)?;
+        Ok(json!({
+            "vram_released_before_ollama": vram_released,
+            "faisca": queue,
+        }))
+    }
+
+    /// 6. `vault_overview`: Fast (<1 ms) native Rust Vault & policy inspection.
+    pub fn vault_overview(&self, clip_id: Option<&str>, limit: usize) -> Result<VaultOverview> {
+        let vault = self.open_vault()?;
+        let recent_runs = vault.recent_runs(limit)?;
+        let clip_trace = match clip_id {
+            Some(cid) => Some(vault.trace_clip(cid)?),
+            None => None,
+        };
+        Ok(VaultOverview {
+            policy: self.policy.clone(),
+            worker_alive: self.hub.worker().health().is_some(),
+            recent_runs,
+            clip_trace,
+        })
+    }
+}

@@ -591,7 +591,8 @@ def learn_edit_policy(db_path: Path = DB_PATH, policy_path: Path = POLICY_PATH, 
         """
         SELECT e.*, MAX(d.views) AS max_views, MAX(d.comments) AS max_comments, MAX(d.age_hours) AS max_age
         FROM edit_metrics e
-        JOIN daily_metrics d ON d.clip_id = e.clip_id
+        JOIN clips c ON (c.clip_id = e.clip_id OR c.folder = e.clip_id)
+        JOIN daily_metrics d ON d.clip_id = c.clip_id
         WHERE d.views IS NOT NULL AND COALESCE(d.age_hours, 24) >= 24
         GROUP BY e.clip_id
         """
@@ -634,7 +635,7 @@ def learn_edit_policy(db_path: Path = DB_PATH, policy_path: Path = POLICY_PATH, 
             policy["rules"][f"max_longest_static_shot_sec_{label}"] = round(max(4.0, min(18.0, med_static * 1.25)), 1)
             policy["rules"][f"min_visual_changes_per_min_{label}"] = round(max(2.0, min(15.0, med_vpm * 0.75)), 1)
 
-    policy["policy_version"] = f"prism-cutter-1.1-n{len(rows)}"
+    policy["policy_version"] = f"lume-talhe-1.1-n{len(rows)}"
     policy["empirical_correlations"] = corrs
     policy_path.parent.mkdir(parents=True, exist_ok=True)
     policy_path.write_text(json.dumps(policy, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

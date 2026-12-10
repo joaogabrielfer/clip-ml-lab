@@ -4,19 +4,25 @@ Read this file first before modifying code, running models, or integrating with 
 
 ---
 
-## 1. Unified CLI Harness (`./lume`)
+## 1. Unified Rust Orchestrator & MCP Harness (`./lume`)
 
-Operate everything through the single native Rust CLI **`./lume`** (`harness/Cargo.toml`). Never rely on legacy shell wrappers or Makefiles.
+The type-safe Rust harness **`./lume`** (`harness/Cargo.toml`, v2.0) is the single front door for production agents and humans. It owns **The Vault** (append-only `lume_events` + materialized `lume_clip_state` & `lume_runs` in SQLite), hot-reloadable policy (`models/lume_policy.json`), automatic GPU VRAM worker lifecycle, mandatory telemetry logging, and a native `stdio` JSON-RPC 2.0 MCP server (`./lume mcp`). Models are tools the harness reaches.
 
-* `./lume web [--lan]` — Launch the local web dashboard (Benchmarks, Models, Logs, Roadmap, Julgar, Números, Bancada).
-* `./lume judge [--lan]` — Jump straight into human-in-the-loop judging.
-* `./lume status` / `./lume models` / `./lume doctor` — Instant status, registry listing, and repo/storage audit.
-* `./lume worker` — Start persistent localhost GPU daemon (`127.0.0.1:8766`) so `./lume score` runs in `~200 ms/clip`.
-* `./lume check` — Run full CI suite (`audit_repo.py` + `pytest -q` + `cargo test`). Run before every commit.
-* `./lume bench` — Run the 6-track contamination-locked benchmark & verify all 8 promotion gates.
-* `./lume cloud` / `./lume cloud-eval` — Extract frozen `8B`/`35B` cloud teacher embeddings on Modal's `$30/mo` free tier (`scripts/modal_teacher.py`) and run zero-leakage bake-off + local student distillation (`scripts/eval_cloud_teacher.py`).
-* `./lume self-improve` — Run the full gate-protected continuous improvement cycle + PMDC disagreement sampling.
-* `./lume clean` — Purge caches and verify zero residual media files.
+* **Unified Orchestrator (Preferred for External Agents — CLI or `./lume mcp`):**
+  * `./lume mcp` — Native Rust `stdio` MCP server exposing 6 typed tools (`lume_plan_day`, `lume_package_clip`, `lume_inspect_render`, `lume_record_publish`, `lume_engage_queue`, `lume_vault_trace`).
+  * `./lume plan [--mine-top 3]` — Starts/checks warm GPU worker → runs `Lume Veio` + `Bateia`/`Farol` peak mining → logs Vault session.
+  * `./lume package --clip-id <id> --title "..." --transcript-file clip.txt --duration <sec> [--rewrite-titles] [--release-vram]` — Runs `Farol 2.3` + native Rust `Bateia 1.3` + optional `Lapida 1.1`, **mandatorily** writes predictions to SQLite + Vault, enforces Tier C gate.
+  * `./lume inspect <clip.mp4> --clip-id <id> [--vision]` — Runs `Talhe` (+ opening-5s prosody), **mandatorily** logs `edit_metrics`, auto-archives `PASS`/`WARN` `.mp4` to `$CLIP_ML_MEDIA_ARCHIVE_DIR` outside this repo.
+  * `./lume publish --clip-id <id> --remote-id <id>` — Links platform ID, inherits Vault metadata, logs `Veio` selected feedback.
+  * `./lume engage [--generate]` — Releases GPU worker VRAM automatically → runs `Lume Faísca` reply queue (`control_holdout` safe).
+  * `./lume vault [--clip-id <id>]` — `<1 ms` native Rust SQLite inspection of hot policy, recent runs, and per-clip event traces.
+* **Lab Hub, Benchmarking & CI:**
+  * `./lume web [--lan]` / `./lume judge [--lan]` — Local web dashboard & human-in-the-loop judging.
+  * `./lume status` / `./lume models` / `./lume doctor` — Instant harness/policy/Champion status, registry listing, and repo/storage audit.
+  * `./lume check` — Full CI suite (`audit_repo.py` + `pytest -q` + `cargo test`). Run before every commit.
+  * `./lume bench` — 6-track zero-leakage benchmark & 8 promotion gates.
+  * `./lume cloud` / `./lume cloud-eval` — Frozen `8B`/`35B` Modal cloud teacher extraction & zero-leakage local student distillation.
+  * `./lume self-improve` / `./lume clean` — Gate-protected continuous improvement cycle & cache/media purge.
 
 ---
 
@@ -70,14 +76,7 @@ Only ML models carry archetypes (**`Lume <Archetype> <MAJOR>.<MINOR>`**, machine
 
 ## 6. Daily & Scheduled Operations Checklist
 
-* **Start of production session (spin up warm GPU worker once):** Launch `./lume worker &` (auto-exits after 20 min idle if forgotten) and wait for `http://127.0.0.1:8766/health` so `scout`, `hook`, and `score` all run at `~200 ms/clip`.
-* **Discover videos & peak moments:** `./lume scout --mine-top 3 --out data/staging/daily_scout.json` (`Lume Veio 1.0`, logs `Farol 2.3` silver labels when worker is up) + log picked/skipped episodes via `./lume scout --feedback --video-id <id> --decision selected|rejected`.
-* **Before publishing each clip:** `./lume score --clip-id <id> --title "..." --transcript-file clip.txt --duration <sec> --log-prediction` (uses `Lume Farol 2.3` automatically — do not pass `--probe`).
-* **End of scoring/titling session (free GPU VRAM):** Call `curl -sf -X POST http://127.0.0.1:8766/shutdown` before GPU video rendering or Ollama `gemma2:9b` replies.
-* **After rendering `.mp4` & before upload cleanup:** `./lume cut clip.mp4 --clip-id <id> --log-db` (`Lume Talhe 1.0` + opening-5s acoustic prosody); if `CLIP_ML_MEDIA_ARCHIVE_DIR` is set in `.env`, copy the posted `.mp4` there (never inside this repo).
-* **Right after publishing:** `python3 scripts/telemetry_db.py --link-post --clip-id <id> --remote-id <id> --source-lane <timely_news|personal_catalog|debate_podcast|social_buzz>`.
-* **3×/day intraday (idempotent per slot):** `./lume intraday`.
-* **Daily comment loop (3–5 replies):** Import Studio export → `./lume reply --queue --generate` → log posted replies via `comments_db.py --log-reply` (never reply on `control_holdout`).
-* **Daily snapshot & `1d`/`1w` grading:** `./lume daily`.
+* **Recommended (Unified Orchestrator / MCP — Zero Dropped Steps):** Talk only to `./lume mcp` (or `./lume plan` → `./lume package` → `./lume inspect` → `./lume publish` → `./lume engage`). The Rust harness manages GPU VRAM, mandatory SQLite predictions/prosody logging, Vault traces, Tier C blocking, and external `/storage` `.mp4` archiving automatically.
+* **Intraday & Daily Telemetry:** `./lume intraday` (3×/day, idempotent per slot) and `./lume daily` (24h snapshot + `1d`/`1w` grading).
 * **Human judging & lab review:** `./lume web --lan` (or `./lume judge --lan`).
 * **Twice-weekly maintenance & gated self-improvement:** `./lume harvest` + `./lume self-improve` + `./lume doctor`.
