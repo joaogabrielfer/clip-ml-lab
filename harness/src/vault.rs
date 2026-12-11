@@ -42,6 +42,7 @@ impl ClipStage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunSummary {
     pub run_id: String,
+    pub channel_id: String,
     pub started_at_utc: String,
     pub policy_version: String,
     pub status: String,
@@ -52,6 +53,7 @@ pub struct RunSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipStateRecord {
     pub clip_id: String,
+    pub channel_id: String,
     pub run_id: Option<String>,
     pub video_id: Option<String>,
     pub source_lane: Option<String>,
@@ -74,6 +76,7 @@ pub struct ClipStateRecord {
 pub struct VaultEvent {
     pub event_id: i64,
     pub ts_utc: String,
+    pub channel_id: String,
     pub run_id: Option<String>,
     pub clip_id: Option<String>,
     pub video_id: Option<String>,
@@ -124,6 +127,24 @@ pub fn today_run_id() -> String {
     format!("run-{}", &iso[..10])
 }
 
+pub fn normalize_channel_id(channel_id: Option<&str>) -> String {
+    let raw = channel_id.unwrap_or("").trim().to_ascii_lowercase();
+    if raw.is_empty() || raw == "default" || raw == "main" {
+        "primary".to_string()
+    } else {
+        raw
+    }
+}
+
+pub fn today_run_id_for(channel_id: &str) -> String {
+    let base = today_run_id();
+    if channel_id == "primary" {
+        base
+    } else {
+        format!("{base}-{channel_id}")
+    }
+}
+
 impl Vault {
     pub fn open_default(root: &Path) -> Result<Self> {
         let db_path = root.join("data").join("clip_telemetry.db");
@@ -146,6 +167,7 @@ impl Vault {
             r#"
             CREATE TABLE IF NOT EXISTS lume_runs (
                 run_id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL DEFAULT 'primary',
                 started_at_utc TEXT NOT NULL,
                 updated_at_utc TEXT NOT NULL,
                 policy_version TEXT NOT NULL,
@@ -156,6 +178,7 @@ impl Vault {
             CREATE TABLE IF NOT EXISTS lume_events (
                 event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts_utc TEXT NOT NULL,
+                channel_id TEXT NOT NULL DEFAULT 'primary',
                 run_id TEXT,
                 clip_id TEXT,
                 video_id TEXT,
@@ -168,6 +191,7 @@ impl Vault {
 
             CREATE TABLE IF NOT EXISTS lume_clip_state (
                 clip_id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL DEFAULT 'primary',
                 run_id TEXT,
                 video_id TEXT,
                 source_lane TEXT,
@@ -206,28 +230,56 @@ impl Vault {
             );
             "#,
         )?;
+        for tbl in ["lume_runs", "lume_events", "lume_clip_state"] {
+            let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({tbl})"))?;
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(|r| r.ok())
+                .collect();
+            if !cols.iter().any(|c| c == "channel_id") {
+                self.conn.execute(
+                    &format!("ALTER TABLE {tbl} ADD COLUMN channel_id TEXT NOT NULL DEFAULT 'primary'"),
+                    [],
+                )?;
+            }
+        }
+        self.conn.execute_batch(
+            r#"
+            CREATE INDEX IF NOT EXISTS idx_lume_runs_channel ON lume_runs(channel_id, updated_at_utc);
+            CREATE INDEX IF NOT EXISTS idx_lume_clip_state_channel ON lume_clip_state(channel_id, updated_at_utc);
+            CREATE INDEX IF NOT EXISTS idx_lume_events_channel ON lume_events(channel_id, event_id);
+            "#,
+        )?;
         Ok(())
     }
 
-    pub fn ensure_run(&self, run_id: &str, policy_version: &str, summary: Option<&Value>) -> Result<String> {
+    pub fn ensure_run(
+        &self,
+        run_id: &str,
+        channel_id: &str,
+        policy_version: &str,
+        summary: Option<&Value>,
+    ) -> Result<String> {
         let now = now_utc_iso();
         let sum_str = summary.map(|v| v.to_string());
         self.conn.execute(
             r#"
-            INSERT INTO lume_runs (run_id, started_at_utc, updated_at_utc, policy_version, status, summary_json)
-            VALUES (?1, ?2, ?2, ?3, 'active', ?4)
+            INSERT INTO lume_runs (run_id, channel_id, started_at_utc, updated_at_utc, policy_version, status, summary_json)
+            VALUES (?1, ?2, ?3, ?3, ?4, 'active', ?5)
             ON CONFLICT(run_id) DO UPDATE SET
+                channel_id = COALESCE(NULLIF(excluded.channel_id, ''), lume_runs.channel_id),
                 updated_at_utc = excluded.updated_at_utc,
                 policy_version = excluded.policy_version,
                 summary_json = COALESCE(excluded.summary_json, lume_runs.summary_json)
             "#,
-            params![run_id, now, policy_version, sum_str],
+            params![run_id, channel_id, now, policy_version, sum_str],
         )?;
         Ok(run_id.to_string())
     }
 
     pub fn append_event(
         &self,
+        channel_id: &str,
         run_id: Option<&str>,
         clip_id: Option<&str>,
         video_id: Option<&str>,
@@ -238,10 +290,19 @@ impl Vault {
         let now = now_utc_iso();
         self.conn.execute(
             r#"
-            INSERT INTO lume_events (ts_utc, run_id, clip_id, video_id, stage, actor, payload_json)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            INSERT INTO lume_events (ts_utc, channel_id, run_id, clip_id, video_id, stage, actor, payload_json)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             "#,
-            params![now, run_id, clip_id, video_id, stage.as_str(), actor, payload.to_string()],
+            params![
+                now,
+                channel_id,
+                run_id,
+                clip_id,
+                video_id,
+                stage.as_str(),
+                actor,
+                payload.to_string()
+            ],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -250,6 +311,7 @@ impl Vault {
     pub fn upsert_clip_state(
         &self,
         clip_id: &str,
+        channel_id: &str,
         run_id: Option<&str>,
         video_id: Option<&str>,
         source_lane: Option<&str>,
@@ -270,11 +332,12 @@ impl Vault {
         self.conn.execute(
             r#"
             INSERT INTO lume_clip_state (
-                clip_id, run_id, video_id, source_lane, title, duration_sec, stage,
+                clip_id, channel_id, run_id, video_id, source_lane, title, duration_sec, stage,
                 farol_version, farol_score, farol_tier, p_breakout_3k, bateia_score,
                 edit_status, edit_score, archived_mp4_path, remote_id, updated_at_utc
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
             ON CONFLICT(clip_id) DO UPDATE SET
+                channel_id = COALESCE(NULLIF(excluded.channel_id, ''), lume_clip_state.channel_id),
                 run_id = COALESCE(excluded.run_id, lume_clip_state.run_id),
                 video_id = COALESCE(excluded.video_id, lume_clip_state.video_id),
                 source_lane = COALESCE(excluded.source_lane, lume_clip_state.source_lane),
@@ -294,6 +357,7 @@ impl Vault {
             "#,
             params![
                 clip_id,
+                channel_id,
                 run_id,
                 video_id,
                 source_lane,
@@ -345,7 +409,7 @@ impl Vault {
             .conn
             .query_row(
                 r#"
-                SELECT clip_id, run_id, video_id, source_lane, title, duration_sec, stage,
+                SELECT clip_id, channel_id, run_id, video_id, source_lane, title, duration_sec, stage,
                        farol_version, farol_score, farol_tier, p_breakout_3k, bateia_score,
                        edit_status, edit_score, archived_mp4_path, remote_id, updated_at_utc
                 FROM lume_clip_state WHERE clip_id = ?1
@@ -354,22 +418,23 @@ impl Vault {
                 |row| {
                     Ok(ClipStateRecord {
                         clip_id: row.get(0)?,
-                        run_id: row.get(1)?,
-                        video_id: row.get(2)?,
-                        source_lane: row.get(3)?,
-                        title: row.get(4)?,
-                        duration_sec: row.get(5)?,
-                        stage: row.get(6)?,
-                        farol_version: row.get(7)?,
-                        farol_score: row.get(8)?,
-                        farol_tier: row.get(9)?,
-                        p_breakout_3k: row.get(10)?,
-                        bateia_score: row.get(11)?,
-                        edit_status: row.get(12)?,
-                        edit_score: row.get(13)?,
-                        archived_mp4_path: row.get(14)?,
-                        remote_id: row.get(15)?,
-                        updated_at_utc: row.get(16)?,
+                        channel_id: row.get(1)?,
+                        run_id: row.get(2)?,
+                        video_id: row.get(3)?,
+                        source_lane: row.get(4)?,
+                        title: row.get(5)?,
+                        duration_sec: row.get(6)?,
+                        stage: row.get(7)?,
+                        farol_version: row.get(8)?,
+                        farol_score: row.get(9)?,
+                        farol_tier: row.get(10)?,
+                        p_breakout_3k: row.get(11)?,
+                        bateia_score: row.get(12)?,
+                        edit_status: row.get(13)?,
+                        edit_score: row.get(14)?,
+                        archived_mp4_path: row.get(15)?,
+                        remote_id: row.get(16)?,
+                        updated_at_utc: row.get(17)?,
                     })
                 },
             )
@@ -380,21 +445,22 @@ impl Vault {
     pub fn trace_clip(&self, clip_id: &str) -> Result<ClipTrace> {
         let state = self.get_clip_state(clip_id)?;
         let mut stmt = self.conn.prepare(
-            "SELECT event_id, ts_utc, run_id, clip_id, video_id, stage, actor, payload_json
+            "SELECT event_id, ts_utc, channel_id, run_id, clip_id, video_id, stage, actor, payload_json
              FROM lume_events WHERE clip_id = ?1 ORDER BY event_id ASC",
         )?;
         let events = stmt
             .query_map(params![clip_id], |row| {
-                let raw: String = row.get(7)?;
+                let raw: String = row.get(8)?;
                 let payload = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
                 Ok(VaultEvent {
                     event_id: row.get(0)?,
                     ts_utc: row.get(1)?,
-                    run_id: row.get(2)?,
-                    clip_id: row.get(3)?,
-                    video_id: row.get(4)?,
-                    stage: row.get(5)?,
-                    actor: row.get(6)?,
+                    channel_id: row.get(2)?,
+                    run_id: row.get(3)?,
+                    clip_id: row.get(4)?,
+                    video_id: row.get(5)?,
+                    stage: row.get(6)?,
+                    actor: row.get(7)?,
                     payload,
                 })
             })?
@@ -406,38 +472,65 @@ impl Vault {
         })
     }
 
-    pub fn recent_runs(&self, limit: usize) -> Result<Vec<RunSummary>> {
-        let mut stmt = self.conn.prepare(
-            r#"
-            SELECT r.run_id, r.started_at_utc, r.policy_version, r.status,
-                   (SELECT COUNT(*) FROM lume_clip_state c WHERE c.run_id = r.run_id) AS n_clips,
-                   (SELECT COUNT(*) FROM lume_events e WHERE e.run_id = r.run_id) AS n_events
-            FROM lume_runs r
-            ORDER BY r.updated_at_utc DESC
-            LIMIT ?1
-            "#,
-        )?;
-        let rows = stmt
-            .query_map(params![limit as i64], |row| {
+    pub fn recent_runs(&self, limit: usize, channel_id: Option<&str>) -> Result<Vec<RunSummary>> {
+        let rows = if let Some(ch) = channel_id.filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("all")) {
+            let norm = normalize_channel_id(Some(ch));
+            let mut stmt = self.conn.prepare(
+                r#"
+                SELECT r.run_id, r.channel_id, r.started_at_utc, r.policy_version, r.status,
+                       (SELECT COUNT(*) FROM lume_clip_state c WHERE c.run_id = r.run_id) AS n_clips,
+                       (SELECT COUNT(*) FROM lume_events e WHERE e.run_id = r.run_id) AS n_events
+                FROM lume_runs r
+                WHERE r.channel_id = ?1
+                ORDER BY r.updated_at_utc DESC
+                LIMIT ?2
+                "#,
+            )?;
+            stmt.query_map(params![norm, limit as i64], |row| {
                 Ok(RunSummary {
                     run_id: row.get(0)?,
-                    started_at_utc: row.get(1)?,
-                    policy_version: row.get(2)?,
-                    status: row.get(3)?,
-                    n_clips: row.get(4)?,
-                    n_events: row.get(5)?,
+                    channel_id: row.get(1)?,
+                    started_at_utc: row.get(2)?,
+                    policy_version: row.get(3)?,
+                    status: row.get(4)?,
+                    n_clips: row.get(5)?,
+                    n_events: row.get(6)?,
                 })
             })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            let mut stmt = self.conn.prepare(
+                r#"
+                SELECT r.run_id, r.channel_id, r.started_at_utc, r.policy_version, r.status,
+                       (SELECT COUNT(*) FROM lume_clip_state c WHERE c.run_id = r.run_id) AS n_clips,
+                       (SELECT COUNT(*) FROM lume_events e WHERE e.run_id = r.run_id) AS n_events
+                FROM lume_runs r
+                ORDER BY r.updated_at_utc DESC
+                LIMIT ?1
+                "#,
+            )?;
+            stmt.query_map(params![limit as i64], |row| {
+                Ok(RunSummary {
+                    run_id: row.get(0)?,
+                    channel_id: row.get(1)?,
+                    started_at_utc: row.get(2)?,
+                    policy_version: row.get(3)?,
+                    status: row.get(4)?,
+                    n_clips: row.get(5)?,
+                    n_events: row.get(6)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
         Ok(rows)
     }
 
-    pub fn count_run_packaged_clips(&self, run_id: &str) -> Result<(usize, usize)> {
+    pub fn count_run_packaged_clips(&self, run_id: &str, channel_id: &str) -> Result<(usize, usize)> {
         let mut stmt = self.conn.prepare(
-            "SELECT duration_sec FROM lume_clip_state WHERE run_id = ?1 AND stage != 'blocked_tier_c'",
+            "SELECT duration_sec FROM lume_clip_state WHERE run_id = ?1 AND channel_id = ?2 AND stage != 'blocked_tier_c'",
         )?;
         let durs = stmt
-            .query_map(params![run_id], |row| row.get::<_, Option<f64>>(0))?
+            .query_map(params![run_id, channel_id], |row| row.get::<_, Option<f64>>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let total = durs.len();
         let ge60 = durs.into_iter().filter(|d| d.unwrap_or(0.0) >= 60.0).count();

@@ -329,6 +329,49 @@ def _collect_lab_logs(db_path: Path) -> dict[str, Any]:
     return logs
 
 
+def _collect_channels_summary(db_path: Path) -> list[dict[str, Any]]:
+    from channels_config import load_channels_registry
+
+    reg = load_channels_registry()
+    counts: dict[str, dict[str, int]] = {}
+    if db_path.exists():
+        conn = sqlite3.connect(str(db_path), timeout=10)
+        try:
+            clip_cols = {r[1] for r in conn.execute("PRAGMA table_info(clips)").fetchall()}
+            if "channel_id" in clip_cols:
+                for cid, n in conn.execute("SELECT channel_id, COUNT(*) FROM clips GROUP BY channel_id").fetchall():
+                    counts.setdefault(str(cid), {})["clips"] = int(n)
+            else:
+                n = conn.execute("SELECT COUNT(*) FROM clips").fetchone()[0]
+                counts.setdefault("primary", {})["clips"] = int(n)
+            sa_cols = {r[1] for r in conn.execute("PRAGMA table_info(studio_analytics)").fetchall()}
+            if "channel_id" in sa_cols:
+                for cid, n in conn.execute(
+                    "SELECT channel_id, COUNT(DISTINCT clip_id) FROM studio_analytics GROUP BY channel_id"
+                ).fetchall():
+                    counts.setdefault(str(cid), {})["studio_retention_clips"] = int(n)
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+    out: list[dict[str, Any]] = []
+    for cid, cfg in reg.items():
+        st = counts.get(cid, {})
+        out.append({
+            "channel_id": cid,
+            "display_name": cfg.get("display_name") or cid,
+            "role": cfg.get("role") or "expansion",
+            "platform": cfg.get("platform") or "tiktok",
+            "active": bool(cfg.get("active", True)),
+            "daily_ceiling": cfg.get("daily_ceiling", 6),
+            "min_ge60_share": cfg.get("min_ge60_share", 0.4),
+            "n_sources": len(cfg.get("source_channels") or []),
+            "clips": st.get("clips", 0),
+            "studio_retention_clips": st.get("studio_retention_clips", 0),
+        })
+    return out
+
+
 def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "PrismJudge/1.0"
@@ -447,7 +490,10 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                         "bench": dict(state.bench_status),
                         "worker": _check_warm_worker(),
                         "logs": _collect_lab_logs(state.db),
+                        "channels": _collect_channels_summary(state.db),
                     })
+                if u.path == "/api/channels":
+                    return self._json({"channels": _collect_channels_summary(state.db)})
                 if u.path == "/api/sieve-model":
                     return self._json(json.loads(SIEVE_PATH.read_text(encoding="utf-8")))
                 if u.path == "/api/lan":

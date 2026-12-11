@@ -18,7 +18,8 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "run_id": { "type": "string", "description": "Optional session ID (default: run-YYYY-MM-DD)" },
+                    "channel_id": { "type": "string", "description": "Target channel_id (default: primary; e.g. multi_voice_hub, everyday_econ_lab)" },
+                    "run_id": { "type": "string", "description": "Optional session ID (default: run-YYYY-MM-DD[-channel_id])" },
                     "mine_top": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Number of top episodes to mine captions for (default: 3)" },
                     "warm_worker": { "type": "boolean", "description": "Ensure warm GPU worker is loaded before mining (default: true)" },
                     "no_buzz": { "type": "boolean", "description": "Disable public social buzz radar (default: false)" }
@@ -33,6 +34,7 @@ pub fn tool_definitions() -> Value {
                 "required": ["clip_id", "title", "transcript", "duration_sec"],
                 "properties": {
                     "clip_id": { "type": "string", "description": "Canonical clip/folder ID (e.g. post-215-slug)" },
+                    "channel_id": { "type": "string", "description": "Target channel_id (default: primary)" },
                     "title": { "type": "string", "description": "Proposed PT-BR cover title" },
                     "transcript": { "type": "string", "description": "Spoken clip transcript" },
                     "duration_sec": { "type": "number", "description": "Clip duration in seconds" },
@@ -54,6 +56,7 @@ pub fn tool_definitions() -> Value {
                 "required": ["clip_id", "mp4_path"],
                 "properties": {
                     "clip_id": { "type": "string" },
+                    "channel_id": { "type": "string", "description": "Target channel_id (inherits Vault state if omitted; default: primary)" },
                     "mp4_path": { "type": "string", "description": "Absolute path to rendered .mp4 file" },
                     "run_id": { "type": "string" },
                     "vision": { "type": "boolean", "description": "Also run Qwen3.5-4B visual hook critique (auto-releases worker VRAM first)" },
@@ -69,6 +72,7 @@ pub fn tool_definitions() -> Value {
                 "required": ["clip_id", "remote_id"],
                 "properties": {
                     "clip_id": { "type": "string" },
+                    "channel_id": { "type": "string", "description": "Target channel_id (inherits Vault state if omitted; default: primary)" },
                     "remote_id": { "type": "string", "description": "Published TikTok/platform video ID" },
                     "remote_url": { "type": "string" },
                     "source_lane": { "type": "string", "enum": ["timely_news", "personal_catalog", "debate_podcast", "social_buzz"] },
@@ -85,6 +89,7 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "channel_id": { "type": "string", "description": "Target channel_id (default: primary)" },
                     "generate": { "type": "boolean", "description": "Generate natural PT-BR draft replies via local Ollama gemma2:9b (default: false)" }
                 }
             }
@@ -95,6 +100,7 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "channel_id": { "type": "string", "description": "Optional channel_id filter for recent runs (omit or 'all' for all channels)" },
                     "clip_id": { "type": "string", "description": "Optional clip_id to trace full lifecycle events" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Recent runs to list (default: 10)" }
                 }
@@ -190,8 +196,9 @@ fn dispatch_tool(orch: &Orchestrator, name: &str, args: Value) -> crate::error::
         }
         "lume_vault_trace" => {
             let clip_id = args.get("clip_id").and_then(|v| v.as_str());
+            let channel_id = args.get("channel_id").and_then(|v| v.as_str());
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
-            Ok(serde_json::to_value(orch.vault_overview(clip_id, limit)?)?)
+            Ok(serde_json::to_value(orch.vault_overview(clip_id, limit, channel_id)?)?)
         }
         other => Err(crate::error::LumeError::NotFound(format!("Unknown MCP tool: {other}"))),
     }

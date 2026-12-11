@@ -284,6 +284,14 @@ def connect(db_path: Path = COMMENTS_DB_PATH) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 30000")
     conn.executescript(SCHEMA_SQL)
+    migrated = False
+    for tbl in ("our_replies", "comment_experiments"):
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+        if "channel_id" not in cols:
+            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN channel_id TEXT NOT NULL DEFAULT 'primary'")
+            migrated = True
+    if migrated:
+        conn.commit()
     return conn
 
 

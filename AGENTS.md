@@ -18,7 +18,7 @@ The type-safe Rust harness **`./lume`** (`harness/Cargo.toml`, v2.0) is the sing
   * `./lume vault [--clip-id <id>]` — `<1 ms` native Rust SQLite inspection of hot policy, recent runs, and per-clip event traces.
 * **Lab Hub, Benchmarking & CI:**
   * `./lume web [--lan]` / `./lume judge [--lan]` — Local web dashboard & human-in-the-loop judging.
-  * `./lume status` / `./lume models` / `./lume doctor` — Instant harness/policy/Champion status, registry listing, and repo/storage audit.
+  * `./lume status` / `./lume models` / `./lume channels` / `./lume doctor` — Instant harness/policy/Champion status, registry listing, multi-channel profiles (`--channel <id>` supported across `plan | package | inspect | publish | engage | vault | intraday | studio-ingest | curves | scout`), and repo/storage audit.
   * `./lume check` — Full CI suite (`audit_repo.py` + `pytest -q` + `cargo test`). Run before every commit.
   * `./lume bench` — 6-track zero-leakage benchmark & 8 promotion gates.
   * `./lume cloud` / `./lume cloud-eval` — Frozen `8B`/`35B` Modal cloud teacher extraction & zero-leakage local student distillation.

@@ -997,10 +997,16 @@ def build_queue(
     min_score: float | None = None,
     include_low_value: bool = False,
     scorer_path: Path | None = None,
+    channel_id: str | None = None,
 ) -> dict[str, Any]:
-    """Data-driven daily queue: Prism Reply Target Scorer priority + minimum score (queue may be empty)."""
+    """Data-driven daily queue: Lume Faísca Target Scorer priority + minimum score (queue may be empty)."""
+    from channels_config import normalize_channel_id
     from comments_db import DATA_DIR as _CDATA_DIR, import_own_comments
     from reply_target import ARTIFACT_PATH, extract_features, is_low_value, load_artifact, score_features
+
+    cid_filter: str | None = None
+    if channel_id and channel_id.strip().lower() != "all":
+        cid_filter = normalize_channel_id(channel_id)
 
     # Auto-ingest any fresh own-comment exports dropped in data/staging/ (idempotent)
     if db_path == COMMENTS_DB_PATH:
@@ -1016,7 +1022,17 @@ def build_queue(
     clip_conn = connect_clip_db(clip_db_path)
     clips: dict[str, dict[str, Any]] = {}
     if clip_conn is not None:
-        clips = {r["clip_id"]: dict(r) for r in clip_conn.execute("SELECT clip_id, remote_id, title, published_at FROM clips")}
+        clip_cols = {r[1] for r in clip_conn.execute("PRAGMA table_info(clips)").fetchall()}
+        if cid_filter and "channel_id" in clip_cols:
+            clips = {
+                r["clip_id"]: dict(r)
+                for r in clip_conn.execute(
+                    "SELECT clip_id, channel_id, remote_id, title, published_at FROM clips WHERE channel_id = ?",
+                    (cid_filter,),
+                )
+            }
+        else:
+            clips = {r["clip_id"]: dict(r) for r in clip_conn.execute("SELECT clip_id, remote_id, title, published_at FROM clips")}
     status0 = cap_status(conn, "__none__", None, now, daily_cap, per_video_cap)
     remaining = max(0, daily_cap - status0["replies_today"])
     limit = remaining if limit is None else min(limit, remaining)
@@ -1038,6 +1054,8 @@ def build_queue(
     skipped_low_value: dict[str, int] = {}
     below_threshold: list[dict[str, Any]] = []
     for r in rows:
+        if cid_filter and r["clip_id"] not in clips:
+            continue
         clip = clips.get(r["clip_id"], {})
         pub = parse_ts(clip.get("published_at"))
         age_h = (now - pub).total_seconds() / 3600 if pub else None
@@ -1156,6 +1174,7 @@ def main() -> int:
                    help="Override the Target Scorer minimum P(>=1 reply) for --queue (default: artifact value).")
     p.add_argument("--include-low-value", action="store_true",
                    help="Do not skip slogans/praise, noise and <25-char comments in --queue.")
+    p.add_argument("--channel", type=str, default=None, help="Filter --queue to one channel_id (default: all/primary).")
     p.add_argument("--db", type=Path, default=COMMENTS_DB_PATH)
     p.add_argument("--clip-db", type=Path, default=CLIP_DB_PATH)
     args = p.parse_args()
@@ -1192,7 +1211,10 @@ def main() -> int:
             from public_metrics import fetch_video_metrics as fetcher  # type: ignore[assignment]
         q = build_queue(args.db, args.clip_db, args.limit, args.daily_cap, args.per_video_cap,
                         args.max_clip_age_hours, do_assign=not args.no_assign, snapshot_fetcher=fetcher,
-                        min_score=args.min_score, include_low_value=args.include_low_value)
+                        min_score=args.min_score, include_low_value=args.include_low_value,
+                        channel_id=args.channel)
+        if args.channel:
+            q["channel_id"] = args.channel
         if args.generate:
             for item in q["queue"]:
                 ctx = load_clip_context(item["clip_id"])

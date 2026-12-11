@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0",
+  "default_channel": "primary",
+  "channels": {
+    "primary": {
+      "display_name": "Primary Flagship Channel",
+      "role": "flagship_anchor",
+      "platform": "tiktok",
+      "profile_url": "https://www.tiktok.com/@primary_handle",
+      "source_channels": [
+        "https://www.youtube.com/@source_channel_a/videos"
+      ],
+      "speaker_query": "main speaker topic",
+      "archive_dir": "",
+      "used_windows_file": "",
+      "media_archive_subdir": "",
+      "daily_ceiling": 9,
+      "min_ge60_share": 0.4,
+      "active": true
+    },
+    "multi_voice_hub": {
+      "display_name": "Multi-Voice Commentary Hub (Option 1)",
+      "role": "core_expansion",
+      "platform": "tiktok",
+      "profile_url": "https://www.tiktok.com/@channel_2_handle",
+      "source_channels": [
+        "https://www.youtube.com/@creator_a/videos",
+        "https://www.youtube.com/@creator_b/videos"
+      ],
+      "speaker_query": "debates geopolitica historia brasil",
+      "archive_dir": "",
+      "used_windows_file": "",
+      "media_archive_subdir": "multi_voice_hub",
+      "daily_ceiling": 6,
+      "min_ge60_share": 0.5,
+      "active": false
+    },
+    "everyday_econ_lab": {
+      "display_name": "Work, Economy & Everyday Life Lab (Option 3)",
+      "role": "experimental_data_collector",
+      "platform": "tiktok",
+      "profile_url": "https://www.tiktok.com/@channel_3_handle",
+      "source_channels": [
+        "https://www.youtube.com/@econ_creator_a/videos",
+        "https://www.youtube.com/@econ_creator_b/videos"
+      ],
+      "speaker_query": "economia trabalho salario custo de vida brasil",
+      "archive_dir": "",
+      "used_windows_file": "",
+      "media_archive_subdir": "everyday_econ_lab",
+      "daily_ceiling": 4,
+      "min_ge60_share": 0.45,
+      "active": false
+    }
+  }
+}

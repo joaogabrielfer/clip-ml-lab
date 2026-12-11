@@ -186,6 +186,7 @@ fn cmd_fast_score(root: &Path, args: &[String]) -> i32 {
 }
 
 fn cmd_plan(root: &Path, args: &[String]) -> i32 {
+    let mut channel_id = None;
     let mut run_id = None;
     let mut mine_top = None;
     let mut warm_worker = true;
@@ -193,6 +194,10 @@ fn cmd_plan(root: &Path, args: &[String]) -> i32 {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--channel" if i + 1 < args.len() => {
+                channel_id = Some(args[i + 1].clone());
+                i += 2;
+            }
             "--run-id" if i + 1 < args.len() => {
                 run_id = Some(args[i + 1].clone());
                 i += 2;
@@ -214,6 +219,7 @@ fn cmd_plan(root: &Path, args: &[String]) -> i32 {
     }
     let orch = Orchestrator::new(root);
     print_json_result(orch.plan_day(PlanInput {
+        channel_id,
         run_id,
         mine_top,
         warm_worker,
@@ -223,6 +229,7 @@ fn cmd_plan(root: &Path, args: &[String]) -> i32 {
 
 fn cmd_package(root: &Path, args: &[String]) -> i32 {
     let mut clip_id = String::new();
+    let mut channel_id = None;
     let mut title = String::new();
     let mut transcript = String::new();
     let mut duration_sec: f64 = 60.0;
@@ -238,6 +245,7 @@ fn cmd_package(root: &Path, args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "--clip-id" if i + 1 < args.len() => { clip_id = args[i + 1].clone(); i += 2; }
+            "--channel" if i + 1 < args.len() => { channel_id = Some(args[i + 1].clone()); i += 2; }
             "--title" if i + 1 < args.len() => { title = args[i + 1].clone(); i += 2; }
             "--transcript" if i + 1 < args.len() => { transcript = args[i + 1].clone(); i += 2; }
             "--transcript-file" if i + 1 < args.len() => {
@@ -265,6 +273,7 @@ fn cmd_package(root: &Path, args: &[String]) -> i32 {
     let orch = Orchestrator::new(root);
     print_json_result(orch.package_clip(PackageInput {
         clip_id,
+        channel_id,
         title,
         transcript,
         duration_sec,
@@ -280,6 +289,7 @@ fn cmd_package(root: &Path, args: &[String]) -> i32 {
 
 fn cmd_inspect(root: &Path, args: &[String]) -> i32 {
     let mut clip_id = String::new();
+    let mut channel_id = None;
     let mut mp4_path = String::new();
     let mut run_id = None;
     let mut vision = false;
@@ -289,6 +299,7 @@ fn cmd_inspect(root: &Path, args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "--clip-id" if i + 1 < args.len() => { clip_id = args[i + 1].clone(); i += 2; }
+            "--channel" if i + 1 < args.len() => { channel_id = Some(args[i + 1].clone()); i += 2; }
             "--run-id" if i + 1 < args.len() => { run_id = Some(args[i + 1].clone()); i += 2; }
             "--vision" => { vision = true; i += 1; }
             "--no-archive" => { archive_on_pass = false; i += 1; }
@@ -300,12 +311,13 @@ fn cmd_inspect(root: &Path, args: &[String]) -> i32 {
         }
     }
     if clip_id.is_empty() || mp4_path.is_empty() {
-        eprintln!("Usage: ./lume inspect <clip.mp4> --clip-id <id> [--vision] [--no-archive]");
+        eprintln!("Usage: ./lume inspect <clip.mp4> --clip-id <id> [--channel <id>] [--vision] [--no-archive]");
         return 2;
     }
     let orch = Orchestrator::new(root);
     print_json_result(orch.inspect_render(InspectInput {
         clip_id,
+        channel_id,
         mp4_path,
         run_id,
         vision,
@@ -315,6 +327,7 @@ fn cmd_inspect(root: &Path, args: &[String]) -> i32 {
 
 fn cmd_publish(root: &Path, args: &[String]) -> i32 {
     let mut clip_id = String::new();
+    let mut channel_id = None;
     let mut remote_id = String::new();
     let mut remote_url = None;
     let mut source_lane = None;
@@ -327,6 +340,7 @@ fn cmd_publish(root: &Path, args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "--clip-id" if i + 1 < args.len() => { clip_id = args[i + 1].clone(); i += 2; }
+            "--channel" if i + 1 < args.len() => { channel_id = Some(args[i + 1].clone()); i += 2; }
             "--remote-id" if i + 1 < args.len() => { remote_id = args[i + 1].clone(); i += 2; }
             "--remote-url" if i + 1 < args.len() => { remote_url = Some(args[i + 1].clone()); i += 2; }
             "--source-lane" if i + 1 < args.len() => { source_lane = Some(args[i + 1].clone()); i += 2; }
@@ -338,12 +352,13 @@ fn cmd_publish(root: &Path, args: &[String]) -> i32 {
         }
     }
     if clip_id.is_empty() || remote_id.is_empty() {
-        eprintln!("Usage: ./lume publish --clip-id <id> --remote-id <id> [--source-lane <lane>] [--video-id <yt>]");
+        eprintln!("Usage: ./lume publish --clip-id <id> --remote-id <id> [--channel <id>] [--source-lane <lane>] [--video-id <yt>]");
         return 2;
     }
     let orch = Orchestrator::new(root);
     print_json_result(orch.record_publish(PublishInput {
         clip_id,
+        channel_id,
         remote_id,
         remote_url,
         source_lane,
@@ -355,24 +370,35 @@ fn cmd_publish(root: &Path, args: &[String]) -> i32 {
 }
 
 fn cmd_engage(root: &Path, args: &[String]) -> i32 {
-    let generate = args.iter().any(|a| a == "--generate");
+    let mut channel_id = None;
+    let mut generate = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--channel" if i + 1 < args.len() => { channel_id = Some(args[i + 1].clone()); i += 2; }
+            "--generate" => { generate = true; i += 1; }
+            _ => i += 1,
+        }
+    }
     let orch = Orchestrator::new(root);
-    print_json_result(orch.engage_queue(EngageInput { generate }))
+    print_json_result(orch.engage_queue(EngageInput { channel_id, generate }))
 }
 
 fn cmd_vault(root: &Path, args: &[String]) -> i32 {
     let mut clip_id: Option<String> = None;
+    let mut channel_id: Option<String> = None;
     let mut limit: usize = 10;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--clip-id" if i + 1 < args.len() => { clip_id = Some(args[i + 1].clone()); i += 2; }
+            "--channel" if i + 1 < args.len() => { channel_id = Some(args[i + 1].clone()); i += 2; }
             "--limit" if i + 1 < args.len() => { limit = args[i + 1].parse().unwrap_or(10); i += 2; }
             _ => i += 1,
         }
     }
     let orch = Orchestrator::new(root);
-    print_json_result(orch.vault_overview(clip_id.as_deref(), limit))
+    print_json_result(orch.vault_overview(clip_id.as_deref(), limit, channel_id.as_deref()))
 }
 
 fn cmd_doctor(root: &Path) -> i32 {
@@ -467,6 +493,7 @@ HUB & OVERVIEW:
   judge [--lan]          Jump straight into the human-in-the-loop judging view
   status                 Instant overview of Harness Policy, Champion, Gates & GPU Worker
   models                 List all Lume models & planned roadmap from models/registry.json
+  channels [--channel]   List or inspect configured multi-channel profiles (data/channels.json)
 
 DIRECT MODEL TOOLS:
   scout      [args...]   Lume Veio 1.0     — Adaptive channels + search + social buzz + caption mining
@@ -515,6 +542,7 @@ fn dispatch(root: &Path, args: &[String]) -> i32 {
         // Hub & Hygiene
         "status" => cmd_status(root),
         "models" => cmd_models(root),
+        "channels" => run_py(root, false, "channels_config.py", rest),
         "doctor" => cmd_doctor(root),
         "check" => cmd_check(root),
         "audit" => run_py(root, false, "audit_repo.py", rest),
@@ -555,8 +583,16 @@ fn dispatch(root: &Path, args: &[String]) -> i32 {
             full.extend_from_slice(rest);
             run_py(root, false, "judge_app.py", &full)
         }
-        "daily" => run_py(root, false, "telemetry_db.py", &["--daily-snapshot".into()]),
-        "intraday" => run_py(root, false, "telemetry_db.py", &["--intraday-snapshot".into()]),
+        "daily" => {
+            let mut full = vec!["--daily-snapshot".into()];
+            full.extend_from_slice(rest);
+            run_py(root, false, "telemetry_db.py", &full)
+        }
+        "intraday" => {
+            let mut full = vec!["--intraday-snapshot".into()];
+            full.extend_from_slice(rest);
+            run_py(root, false, "telemetry_db.py", &full)
+        }
         "studio-ingest" => {
             let mut full = Vec::new();
             if let Some(first) = rest.first() {
@@ -567,7 +603,11 @@ fn dispatch(root: &Path, args: &[String]) -> i32 {
             full.extend_from_slice(rest);
             run_py(root, false, "telemetry_db.py", &full)
         }
-        "curves" => run_py(root, false, "telemetry_db.py", &["--view-curves".into()]),
+        "curves" => {
+            let mut full = vec!["--view-curves".into()];
+            full.extend_from_slice(rest);
+            run_py(root, false, "telemetry_db.py", &full)
+        }
         "grade" => run_py(root, false, "prediction_tracker.py", &["--grade".into()]),
         "harvest" => run_py(root, false, "weekly_harvest.py", rest),
         "self-improve" => cmd_self_improve(root),
@@ -624,10 +664,12 @@ mod tests {
         let tmp = env::temp_dir().join(format!("lume_vault_test_{}.db", std::process::id()));
         let _ = fs::remove_file(&tmp);
         let v = Vault::open(&tmp).expect("open temp vault");
-        v.ensure_run("run-test-1", "lume-policy-2.0", Some(&json!({"k": 1}))).unwrap();
+        v.ensure_run("run-test-1", "primary", "lume-policy-2.0", Some(&json!({"k": 1}))).unwrap();
+        v.ensure_run("run-test-2", "multi_voice_hub", "lume-policy-2.0", None).unwrap();
         v.record_prediction("clip_1", "lume-farol-3.0", 82.4, "A", Some(2.5)).unwrap();
         v.upsert_clip_state(
             "clip_1",
+            "primary",
             Some("run-test-1"),
             Some("yt123456789"),
             Some("debate_podcast"),
@@ -646,6 +688,7 @@ mod tests {
         )
         .unwrap();
         v.append_event(
+            "primary",
             Some("run-test-1"),
             Some("clip_1"),
             Some("yt123456789"),
@@ -658,8 +701,12 @@ mod tests {
         let trace = v.trace_clip("clip_1").unwrap();
         assert_eq!(trace.events.len(), 1);
         assert_eq!(trace.state.as_ref().unwrap().stage, "packaged");
+        assert_eq!(trace.state.as_ref().unwrap().channel_id, "primary");
         assert_eq!(trace.state.as_ref().unwrap().farol_tier.as_deref(), Some("A"));
-        assert_eq!(v.count_run_packaged_clips("run-test-1").unwrap(), (1, 1));
+        assert_eq!(v.recent_runs(5, None).unwrap().len(), 2);
+        assert_eq!(v.recent_runs(5, Some("multi_voice_hub")).unwrap().len(), 1);
+        assert_eq!(v.count_run_packaged_clips("run-test-1", "primary").unwrap(), (1, 1));
+        assert_eq!(v.count_run_packaged_clips("run-test-1", "multi_voice_hub").unwrap(), (0, 0));
         let _ = fs::remove_file(&tmp);
     }
 

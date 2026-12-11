@@ -99,6 +99,7 @@
   const reg = $derived(data?.registry || null);
   const worker = $derived(data?.worker || { ok: false });
   const logs = $derived(data?.logs || { harvests: [], recent_predictions: [], veio_discoveries: [] });
+  const channels = $derived(data?.channels || []);
   const gates = $derived(lb?.promotion_gates?.gates || {});
   const gateEntries = $derived(Object.entries(gates));
   const gatesPassed = $derived(gateEntries.filter(([, ok]) => ok).length);
@@ -500,6 +501,33 @@
         {/each}
       </div>
     </section>
+
+    {#if channels.length}
+      <section class="surface">
+        <div class="surface-head">
+          <div>
+            <h2>Portfólio Multi-Canal · <code>--channel &lt;id&gt;</code></h2>
+            <p class="hint">Canais configurados em <code>data/channels.json</code> compartilhando o mesmo <code>./lume</code>, GPU worker e SQLite isolado por <code>channel_id</code>.</p>
+          </div>
+          <span class="badge ok">{channels.filter((c) => c.active).length}/{channels.length} ativos</span>
+        </div>
+        <div class="family-grid">
+          {#each channels as ch}
+            <article class="m-card">
+              <div class="m-card-top">
+                <div>
+                  <h3>{ch.display_name}</h3>
+                  <code>--channel {ch.channel_id}</code>
+                </div>
+                <span class="badge {ch.active ? 'ok' : 'a'}">{ch.active ? "Ativo" : "Pronto"}</span>
+              </div>
+              <p class="hint">Papel: <strong>{ch.role}</strong> · Meta: {ch.daily_ceiling}/dia ({Math.round((ch.min_ge60_share || 0.4) * 100)}% ≥60s) · {ch.n_sources} fontes</p>
+              <p class="arch">{ch.clips} clipes no banco · {ch.studio_retention_clips} com retenção TikTok Studio</p>
+            </article>
+          {/each}
+        </div>
+      </section>
+    {/if}
 
     <section class="surface">
       <div class="surface-head">

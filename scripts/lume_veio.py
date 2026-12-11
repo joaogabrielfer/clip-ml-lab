@@ -37,6 +37,7 @@ from typing import Any
 
 from scan_transcript import scan_episode
 from score_candidates import load_model
+from channels_config import DEFAULT_CHANNEL_ID, get_channel_config, normalize_channel_id
 from storage_guard import PROJECT_ROOT, managed_tmp_dir
 from stylometry import extract_stylometry
 from telemetry_db import DB_PATH
@@ -232,6 +233,10 @@ def ensure_veio_table(conn: sqlite3.Connection) -> None:
     )
     existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(veio_discoveries)").fetchall()}
     for col, col_def in (
+        (
+            "channel_id",
+            "TEXT NOT NULL DEFAULT 'primary'",
+        ),
         ("features_json", "TEXT"),
         ("editor_decision", "TEXT"),
         ("reject_reason", "TEXT"),
@@ -242,9 +247,14 @@ def ensure_veio_table(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE veio_discoveries ADD COLUMN {col} {col_def}")
 
 
-def log_discoveries_to_db(episodes: list[dict[str, Any]], db_path: Path = DB_PATH) -> None:
+def log_discoveries_to_db(
+    episodes: list[dict[str, Any]],
+    db_path: Path = DB_PATH,
+    channel_id: str = DEFAULT_CHANNEL_ID,
+) -> None:
     if not episodes or not db_path.exists():
         return
+    cid = normalize_channel_id(channel_id)
     now_iso = datetime.now(timezone.utc).isoformat()
     conn = sqlite3.connect(str(db_path))
     try:
@@ -260,6 +270,7 @@ def log_discoveries_to_db(episodes: list[dict[str, Any]], db_path: Path = DB_PAT
             ]
             p3k_vals = [float(w["p_breakout_3k"]) for w in all_wins if w.get("p_breakout_3k") is not None]
             features = {
+                "channel_id": cid,
                 "age_days": ep.get("age_days"),
                 "views_per_day": ep.get("views_per_day"),
                 "duration_sec": ep.get("duration_sec"),
@@ -275,11 +286,12 @@ def log_discoveries_to_db(episodes: list[dict[str, Any]], db_path: Path = DB_PAT
             conn.execute(
                 """
                 INSERT OR IGNORE INTO veio_discoveries
-                (discovered_at_utc, video_id, channel, title, source_lane, discovery_surface, veio_score, views, buzz_matched, features_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (discovered_at_utc, channel_id, video_id, channel, title, source_lane, discovery_surface, veio_score, views, buzz_matched, features_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     now_iso,
+                    cid,
                     ep.get("video_id", ""),
                     ep.get("channel", ""),
                     ep.get("title", ""),
@@ -595,6 +607,7 @@ def run_discovery(
     db_path: Path = DB_PATH,
     used_windows_path: Path | None = None,
     log_db: bool = True,
+    channel_id: str = DEFAULT_CHANNEL_ID,
 ) -> dict[str, Any]:
     bandit = compute_lane_bandit_priors(db_path)
     used_ids = load_used_video_ids(db_path, used_windows_path)
@@ -666,10 +679,11 @@ def run_discovery(
                     mined_ok += 1
 
     if log_db:
-        log_discoveries_to_db(ranked, db_path=db_path)
+        log_discoveries_to_db(ranked, db_path=db_path, channel_id=channel_id)
 
     return {
         "model_version": "lume-veio-1.0",
+        "channel_id": normalize_channel_id(channel_id),
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "social_buzz": buzz,
         "lane_bandit": bandit,
@@ -683,8 +697,9 @@ def run_discovery(
 def main() -> int:
     env = load_dotenv_vars()
     p = argparse.ArgumentParser(description="Lume Veio 1.0 — Adaptive Multi-Surface Video Discovery & Moment Miner.")
-    p.add_argument("--channels", type=str, default=env.get("CLIP_ML_SOURCE_CHANNELS", ""), help="Comma-separated channel URLs")
-    p.add_argument("--query", type=str, default=env.get("CLIP_ML_SPEAKER_QUERY", ""), help="Comma-separated YouTube search queries")
+    p.add_argument("--channel", type=str, default=DEFAULT_CHANNEL_ID, help="Target Lume channel_id (default: primary)")
+    p.add_argument("--channels", type=str, default=None, help="Comma-separated source YouTube channel URLs (overrides channel config)")
+    p.add_argument("--query", type=str, default=None, help="Comma-separated YouTube search queries (overrides channel config)")
     p.add_argument("--recent", type=int, default=10, help="Recent videos per channel")
     p.add_argument("--catalog", type=int, default=10, help="Older catalog videos per channel")
     p.add_argument("--search-limit", type=int, default=12, help="Results per YouTube search query")
@@ -709,14 +724,25 @@ def main() -> int:
         print(json.dumps(grade_veio_outcomes(), indent=2, ensure_ascii=False))
         return 0
 
-    channels = [c.strip() for c in args.channels.split(",") if c.strip()]
-    queries = [q.strip() for q in args.query.split(",") if q.strip()]
-    used_path = Path(env["CLIP_ML_USED_WINDOWS_FILE"]) if env.get("CLIP_ML_USED_WINDOWS_FILE") else None
+    cid = normalize_channel_id(args.channel)
+    ch_cfg = get_channel_config(cid)
+    if args.channels is not None:
+        channels = [c.strip() for c in args.channels.split(",") if c.strip()]
+    else:
+        channels = list(ch_cfg.get("source_channels") or [])
+    if args.query is not None:
+        queries = [q.strip() for q in args.query.split(",") if q.strip()]
+    else:
+        q_raw = str(ch_cfg.get("speaker_query") or "")
+        queries = [q.strip() for q in q_raw.split(",") if q.strip()]
+    uw_raw = str(ch_cfg.get("used_windows_file") or "").strip()
+    used_path = Path(uw_raw) if uw_raw else None
 
     if not channels and not queries:
         print(json.dumps({
             "status": "unconfigured",
-            "hint": "Set CLIP_ML_SOURCE_CHANNELS and/or CLIP_ML_SPEAKER_QUERY in .env or pass --channels / --query",
+            "channel_id": cid,
+            "hint": "Configure source_channels / speaker_query in data/channels.json or .env, or pass --channels / --query",
             "lane_bandit": compute_lane_bandit_priors(),
         }, indent=2, ensure_ascii=False))
         return 0
@@ -732,6 +758,7 @@ def main() -> int:
         use_buzz=not args.no_buzz,
         used_windows_path=used_path,
         log_db=not args.no_log_db,
+        channel_id=cid,
     )
     txt = json.dumps(res, indent=2, ensure_ascii=False)
     if args.out:

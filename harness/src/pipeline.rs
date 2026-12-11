@@ -7,10 +7,13 @@ use serde_json::{Value, json};
 use crate::error::{LumeError, Result};
 use crate::models::{BateiaScore, FarolRequest, FarolScore, ModelHub};
 use crate::policy::{LocalEnv, LumePolicy};
-use crate::vault::{ClipStage, ClipTrace, RunSummary, Vault, today_run_id};
+use crate::vault::{
+    ClipStage, ClipTrace, RunSummary, Vault, normalize_channel_id, today_run_id_for,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanInput {
+    pub channel_id: Option<String>,
     pub run_id: Option<String>,
     pub mine_top: Option<usize>,
     #[serde(default = "default_true")]
@@ -22,6 +25,7 @@ pub struct PlanInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackageInput {
     pub clip_id: String,
+    pub channel_id: Option<String>,
     pub title: String,
     pub transcript: String,
     pub duration_sec: f64,
@@ -41,6 +45,7 @@ pub struct PackageInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectInput {
     pub clip_id: String,
+    pub channel_id: Option<String>,
     pub mp4_path: String,
     pub run_id: Option<String>,
     #[serde(default)]
@@ -52,6 +57,7 @@ pub struct InspectInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublishInput {
     pub clip_id: String,
+    pub channel_id: Option<String>,
     pub remote_id: String,
     pub remote_url: Option<String>,
     pub source_lane: Option<String>,
@@ -63,12 +69,14 @@ pub struct PublishInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngageInput {
+    pub channel_id: Option<String>,
     #[serde(default)]
     pub generate: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackageOutput {
+    pub channel_id: String,
     pub run_id: String,
     pub clip_id: String,
     pub approved_for_render: bool,
@@ -84,6 +92,7 @@ pub struct PackageOutput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectOutput {
+    pub channel_id: String,
     pub run_id: Option<String>,
     pub clip_id: String,
     pub edit_status: String,
@@ -103,6 +112,7 @@ pub struct InspectOutput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublishOutput {
+    pub channel_id: String,
     pub clip_id: String,
     pub remote_id: String,
     pub source_lane: Option<String>,
@@ -155,10 +165,11 @@ impl Orchestrator {
 
     /// 1. `plan_day`: Warm GPU worker -> Lume Veio discovery + Bateia/Farol peak mining -> Vault session.
     pub fn plan_day(&self, input: PlanInput) -> Result<Value> {
-        let run_id = input.run_id.unwrap_or_else(today_run_id);
+        let channel_id = normalize_channel_id(input.channel_id.as_deref());
+        let run_id = input.run_id.unwrap_or_else(|| today_run_id_for(&channel_id));
         let mine_top = input.mine_top.unwrap_or(self.policy.default_mine_top);
         let vault = self.open_vault()?;
-        vault.ensure_run(&run_id, &self.policy.policy_version, None)?;
+        vault.ensure_run(&run_id, &channel_id, &self.policy.policy_version, None)?;
 
         let worker_status = if input.warm_worker {
             match self
@@ -177,6 +188,8 @@ impl Orchestrator {
         let _ = fs::create_dir_all(&staging_dir);
         let out_file = staging_dir.join(format!("{run_id}_scout.json"));
         let mut args = vec![
+            "--channel".to_string(),
+            channel_id.clone(),
             "--mine-top".to_string(),
             mine_top.to_string(),
             "--out".to_string(),
@@ -188,12 +201,14 @@ impl Orchestrator {
         let scout = self.hub.run_json_script(false, "lume_veio.py", &args)?;
 
         let summary = json!({
+            "channel_id": channel_id,
             "n_candidates_found": scout.get("n_candidates_found"),
             "n_used_filtered": scout.get("n_used_filtered"),
             "out_file": out_file.to_string_lossy(),
         });
-        vault.ensure_run(&run_id, &self.policy.policy_version, Some(&summary))?;
+        vault.ensure_run(&run_id, &channel_id, &self.policy.policy_version, Some(&summary))?;
         vault.append_event(
+            &channel_id,
             Some(&run_id),
             None,
             None,
@@ -203,6 +218,7 @@ impl Orchestrator {
         )?;
 
         Ok(json!({
+            "channel_id": channel_id,
             "run_id": run_id,
             "policy_version": self.policy.policy_version,
             "worker": worker_status,
@@ -219,9 +235,10 @@ impl Orchestrator {
         if input.transcript.trim().is_empty() {
             return Err(LumeError::Validation("transcript cannot be empty".into()));
         }
-        let run_id = input.run_id.unwrap_or_else(today_run_id);
+        let channel_id = normalize_channel_id(input.channel_id.as_deref());
+        let run_id = input.run_id.unwrap_or_else(|| today_run_id_for(&channel_id));
         let vault = self.open_vault()?;
-        vault.ensure_run(&run_id, &self.policy.policy_version, None)?;
+        vault.ensure_run(&run_id, &channel_id, &self.policy.policy_version, None)?;
 
         // Native Rust Bateia (<0.1 ms)
         let bateia = self
@@ -274,7 +291,7 @@ impl Orchestrator {
             farol.comment_spark_proxy,
         )?;
 
-        let (run_total, run_ge60) = vault.count_run_packaged_clips(&run_id)?;
+        let (run_total, run_ge60) = vault.count_run_packaged_clips(&run_id, &channel_id)?;
         let mut policy_warnings = Vec::new();
         if run_total >= self.policy.daily_clip_ceiling {
             policy_warnings.push(format!(
@@ -305,6 +322,7 @@ impl Orchestrator {
 
         vault.upsert_clip_state(
             &input.clip_id,
+            &channel_id,
             Some(&run_id),
             input.video_id.as_deref(),
             input.source_lane.as_deref(),
@@ -322,12 +340,14 @@ impl Orchestrator {
             None,
         )?;
         vault.append_event(
+            &channel_id,
             Some(&run_id),
             Some(&input.clip_id),
             input.video_id.as_deref(),
             stage,
             "lume-orchestrator",
             &json!({
+                "channel_id": channel_id,
                 "decision": decision,
                 "farol_version": farol.model_version,
                 "farol_score": farol.viral_score_0_100,
@@ -345,6 +365,7 @@ impl Orchestrator {
         };
 
         Ok(PackageOutput {
+            channel_id,
             run_id,
             clip_id: input.clip_id,
             approved_for_render: approved,
@@ -388,14 +409,28 @@ impl Orchestrator {
             .to_uppercase();
         let edit_score = report.get("edit_score_0_100").and_then(|v| v.as_f64());
 
-        // Auto-archive passed .mp4 outside this repo into CLIP_ML_MEDIA_ARCHIVE_DIR (for Lume Farol 3.0+)
+        let vault = self.open_vault()?;
+        let prior = vault.get_clip_state(&input.clip_id)?;
+        let channel_id = input
+            .channel_id
+            .as_deref()
+            .map(|s| normalize_channel_id(Some(s)))
+            .or_else(|| prior.as_ref().map(|p| p.channel_id.clone()))
+            .unwrap_or_else(|| "primary".to_string());
+
+        // Auto-archive passed .mp4 outside this repo into CLIP_ML_MEDIA_ARCHIVE_DIR (for Lume Farol 3.1+/4.0)
         let mut archived_path: Option<String> = None;
         if input.archive_on_pass
             && self.policy.auto_archive_on_pass
             && (edit_status == "PASS" || edit_status == "WARN")
-            && let Some(archive_dir) = self.env.media_archive_dir()
+            && let Some(archive_base) = self.env.media_archive_dir()
         {
             // Safety invariant: never archive media inside the repository itself
+            let archive_dir = if channel_id == "primary" {
+                archive_base
+            } else {
+                archive_base.join(&channel_id)
+            };
             let canon_root = fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
             fs::create_dir_all(&archive_dir)?;
             let canon_arch = fs::canonicalize(&archive_dir).unwrap_or_else(|_| archive_dir.clone());
@@ -408,8 +443,6 @@ impl Orchestrator {
             }
         }
 
-        let vault = self.open_vault()?;
-        let prior = vault.get_clip_state(&input.clip_id)?;
         let run_id = input
             .run_id
             .or_else(|| prior.as_ref().and_then(|p| p.run_id.clone()));
@@ -436,6 +469,7 @@ impl Orchestrator {
         };
         vault.upsert_clip_state(
             &input.clip_id,
+            &channel_id,
             run_id.as_deref(),
             None,
             None,
@@ -453,12 +487,14 @@ impl Orchestrator {
             None,
         )?;
         vault.append_event(
+            &channel_id,
             run_id.as_deref(),
             Some(&input.clip_id),
             prior.as_ref().and_then(|p| p.video_id.as_deref()),
             stage,
             "lume-talhe-1.1",
             &json!({
+                "channel_id": channel_id,
                 "edit_status": edit_status,
                 "edit_score_0_100": edit_score,
                 "talhe_pacing_score_0_100": talhe_pacing,
@@ -471,6 +507,7 @@ impl Orchestrator {
         )?;
 
         Ok(InspectOutput {
+            channel_id,
             run_id,
             clip_id: input.clip_id,
             edit_status,
@@ -489,6 +526,12 @@ impl Orchestrator {
     pub fn record_publish(&self, input: PublishInput) -> Result<PublishOutput> {
         let vault = self.open_vault()?;
         let prior = vault.get_clip_state(&input.clip_id)?;
+        let channel_id = input
+            .channel_id
+            .as_deref()
+            .map(|s| normalize_channel_id(Some(s)))
+            .or_else(|| prior.as_ref().map(|p| p.channel_id.clone()))
+            .unwrap_or_else(|| "primary".to_string());
         let run_id = input
             .run_id
             .or_else(|| prior.as_ref().and_then(|p| p.run_id.clone()));
@@ -507,6 +550,8 @@ impl Orchestrator {
 
         let mut args = vec![
             "--link-post".to_string(),
+            "--channel".to_string(),
+            channel_id.clone(),
             "--clip-id".to_string(),
             input.clip_id.clone(),
             "--remote-id".to_string(),
@@ -546,6 +591,7 @@ impl Orchestrator {
 
         vault.upsert_clip_state(
             &input.clip_id,
+            &channel_id,
             run_id.as_deref(),
             video_id.as_deref(),
             source_lane.as_deref(),
@@ -563,12 +609,14 @@ impl Orchestrator {
             Some(&input.remote_id),
         )?;
         vault.append_event(
+            &channel_id,
             run_id.as_deref(),
             Some(&input.clip_id),
             video_id.as_deref(),
             ClipStage::Published,
             "lume-orchestrator",
             &json!({
+                "channel_id": channel_id,
                 "remote_id": input.remote_id,
                 "source_lane": source_lane,
                 "veio_feedback_logged": veio_fb,
@@ -576,6 +624,7 @@ impl Orchestrator {
         )?;
 
         Ok(PublishOutput {
+            channel_id,
             clip_id: input.clip_id,
             remote_id: input.remote_id,
             source_lane,
@@ -589,20 +638,30 @@ impl Orchestrator {
     pub fn engage_queue(&self, input: EngageInput) -> Result<Value> {
         let vram_released = self.hub.worker().shutdown();
         let mut args = vec!["--queue".to_string()];
+        if let Some(ref ch) = input.channel_id {
+            let norm = normalize_channel_id(Some(ch));
+            args.extend(["--channel".to_string(), norm]);
+        }
         if input.generate {
             args.push("--generate".to_string());
         }
         let queue = self.hub.run_json_script(false, "reply_studio.py", &args)?;
         Ok(json!({
+            "channel_id": input.channel_id.as_deref().map(|s| normalize_channel_id(Some(s))).unwrap_or_else(|| "primary".to_string()),
             "vram_released_before_ollama": vram_released,
             "faisca": queue,
         }))
     }
 
     /// 6. `vault_overview`: Fast (<1 ms) native Rust Vault & policy inspection.
-    pub fn vault_overview(&self, clip_id: Option<&str>, limit: usize) -> Result<VaultOverview> {
+    pub fn vault_overview(
+        &self,
+        clip_id: Option<&str>,
+        limit: usize,
+        channel_id: Option<&str>,
+    ) -> Result<VaultOverview> {
         let vault = self.open_vault()?;
-        let recent_runs = vault.recent_runs(limit)?;
+        let recent_runs = vault.recent_runs(limit, channel_id)?;
         let clip_trace = match clip_id {
             Some(cid) => Some(vault.trace_clip(cid)?),
             None => None,
