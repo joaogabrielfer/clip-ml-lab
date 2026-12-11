@@ -57,14 +57,58 @@ AI_SLOP_PHRASES = (
 )
 
 
+DEFAULT_WORKER_URL = "http://127.0.0.1:8766"
+
+
+def call_worker_json(
+    prompt: str,
+    worker_url: str = DEFAULT_WORKER_URL,
+    temperature: float = 0.2,
+    max_new_tokens: int = 420,
+    timeout: int = 90,
+) -> tuple[dict[str, Any] | None, float, str | None, str | None]:
+    """Lume Lapida 1.2: route strict-JSON generation to the warm Qwen3-4B GPU worker when online."""
+    payload = json.dumps({
+        "prompt": prompt,
+        "temperature": temperature,
+        "max_new_tokens": max_new_tokens,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{worker_url.rstrip('/')}/generate_json",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    t0 = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return None, round(time.perf_counter() - t0, 2), f"worker_unavailable: {exc}", None
+
+    elapsed = float(body.get("latency_sec") or round(time.perf_counter() - t0, 2))
+    parsed = body.get("parsed")
+    if isinstance(parsed, dict):
+        return parsed, elapsed, None, str(body.get("model") or "warm-worker:Qwen/Qwen3-4B-Instruct-2507")
+    return None, elapsed, f"Invalid JSON from warm worker: {str(body.get('raw_text') or '')[:160]}", None
+
+
 def call_ollama_json(
     prompt: str,
     model_name: str = DEFAULT_LLM,
     ollama_url: str = DEFAULT_OLLAMA_URL,
     temperature: float = 0.6,
     timeout: int = 120,
+    prefer_worker: bool = True,
 ) -> tuple[dict[str, Any] | None, float, str | None]:
-    """Calls local Ollama /api/generate with JSON output mode. Returns (parsed_json, elapsed_sec, error)."""
+    """Calls warm Qwen3-4B GPU worker (Lapida 1.2) first when online, falling back cleanly to Ollama JSON mode."""
+    if prefer_worker and ollama_url == DEFAULT_OLLAMA_URL and model_name == DEFAULT_LLM:
+        w_out, w_dt, w_err, _w_model = call_worker_json(
+            prompt, temperature=min(temperature, 0.35), max_new_tokens=420, timeout=min(timeout, 90)
+        )
+        if w_out is not None and not w_err:
+            return w_out, w_dt, None
+
     payload = json.dumps({
         "model": model_name,
         "prompt": prompt,
@@ -177,7 +221,15 @@ def run_rewrite_best_of_n(
             f"TRANSCRIÇÃO:\n{excerpt}"
         )
 
-    llm_out, elapsed, err = call_ollama_json(prompt, model_name=llm_model, ollama_url=ollama_url)
+    llm_used = llm_model
+    llm_out, elapsed, err = None, 0.0, None
+    if ollama_url == DEFAULT_OLLAMA_URL and llm_model == DEFAULT_LLM:
+        w_out, w_dt, w_err, w_model = call_worker_json(prompt, temperature=0.25, max_new_tokens=420, timeout=90)
+        if w_out is not None and not w_err:
+            llm_out, elapsed, err = w_out, w_dt, None
+            llm_used = w_model or "warm-worker:Qwen/Qwen3-4B-Instruct-2507"
+    if llm_out is None:
+        llm_out, elapsed, err = call_ollama_json(prompt, model_name=llm_model, ollama_url=ollama_url, prefer_worker=False)
     if err or not llm_out:
         return {"error": err or "empty_llm_response", "latency_sec": elapsed}
 
@@ -266,7 +318,8 @@ def run_rewrite_best_of_n(
 
     return {
         "mode": "best_of_n_rewrite",
-        "llm_model": llm_model,
+        "studio_version": "lume-lapida-1.2",
+        "llm_model": llm_used,
         "ranker_version": reranker_used,
         "latency_sec": elapsed,
         "n_generated": len(uniq_titles),

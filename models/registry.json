@@ -194,19 +194,22 @@
       }
     },
     {
-      "display_name": "Lume Lapida 1.1",
-      "id": "lume-lapida-1.1",
+      "display_name": "Lume Lapida 1.2",
+      "id": "lume-lapida-1.2",
       "archetype": "Lapida",
-      "version": "1.1",
-      "symbolism": "Gem facet-cutter — grounded hook & title rewriter reranked by Lume Farol 2.3 (warm worker) with factual gate",
-      "architecture": "Local Ollama qwen2.5:3b + factual-overlap anti-reward-hacking gate + Lume Farol 2.3 warm-worker Best-of-N reranker (fallback: Bateia 1.3)",
+      "version": "1.2",
+      "symbolism": "Gem facet-cutter — $0 grounded hook/title studio & strict-JSON transcript triage reusing the warm Qwen3-4B-Instruct backbone in ./lume worker (zero extra VRAM), auto-reranked by Lume Farol 3.0",
+      "architecture": "Warm ./lume worker Qwen/Qwen3-4B-Instruct-2507 (4-bit NF4, POST /generate_json, enable_thinking=False; Ollama qwen2.5:3b fallback) + factual-overlap anti-reward-hacking gate + Lume Farol 3.0 Best-of-N reranker",
       "artifact": null,
       "eval_artifact": "models/prismbench_leaderboard.json",
-      "cli": "./lume hook",
+      "cli": "./lume hook | ./lume package --rewrite-titles",
       "status": "active_studio",
       "metrics": {
-        "factual_gate_pass_rate": 0.92,
-        "median_latency_sec": 9.04
+        "factual_gate_pass_rate": 0.917,
+        "triage_strict_json_rate": 1.0,
+        "triage_quote_grounding": 0.926,
+        "farol3_title_lift": 8.4,
+        "median_latency_sec": 4.6
       }
     },
     {
@@ -281,10 +284,16 @@
   ],
   "planned_versions": [
     {
-      "display_name": "Lume Farol 3.1 (Visual Keyframe & Prosody Fusion)",
+      "display_name": "Lume Farol 3.1 (In-Domain Diversity & Transfer)",
       "id": "lume-farol-3.1",
-      "target_window": "after >=80 archived renders in external media archive",
-      "upgrade": "Train learned Stage-2 Multimodal Probe combining Farol 3.0 + opening-5s acoustic prosody + Qwen3.5-4B visual keyframe embeddings + Talhe 1.1 edit metrics once external render archive matures past n>=80"
+      "target_window": "In ~3-4 days (after ~530 BR Radical Left clips + Farol 3.0 live 1d outcomes)",
+      "upgrade": "Prevent single-style mode collapse while maximizing own-channel views: replace off-domain transfer with ~530 in-domain BR Radical Left clips across Branches 1/4/5 + add permanent channel-disjoint unseen BR Left generalization gate"
+    },
+    {
+      "display_name": "Lume Farol 3.2 (Learned Visual & Prosody Stage-2 Fusion)",
+      "id": "lume-farol-3.2",
+      "target_window": "after >=80 archived renders in external media archive (27/80)",
+      "upgrade": "Train learned Stage-2 Multimodal Probe combining Farol 3.1 + opening-5s acoustic prosody + Qwen3.5-4B visual keyframe embeddings + Talhe 1.1 edit metrics once external render archive matures past n>=80"
     },
     {
       "display_name": "Lume Faisca 1.1",
@@ -295,14 +304,8 @@
     {
       "display_name": "Lume Veio 2.0",
       "id": "lume-veio-2.0",
-      "target_window": "after >=150 labeled discoveries",
+      "target_window": "after >=150 labeled discoveries (42/150)",
       "upgrade": "Learned episode-ranking & speaker-relevance model trained on decision-time veio_discoveries.features_json + editor selected/rejected feedback + warm Farol 3.0 silver peak labels + real downstream 1w clip yields"
-    },
-    {
-      "display_name": "Lume Lapida 1.2 (Warm Qwen3-4B Triage & Title Studio)",
-      "id": "lume-lapida-1.2",
-      "target_window": "Ready — benchmarked 2026-12-11 (Qwen3-4B beat Nanbeige4.3-3B & Qwen2.5-3B)",
-      "upgrade": "Serve $0 full-transcript moment snapping (100% strict JSON, 92.6% verbatim quote grounding, 78.8 mean Farol 3.0) & title rewriting (+8.40 Farol 3.0 lift, 91.7% factual gate) directly from the warm Qwen3-4B-Instruct backbone already in ./lume worker (Nanbeige4.3-3B rejected: 5.0 GB VRAM OOM at 4k ctx, 16x slower)"
     }
   ]
 }

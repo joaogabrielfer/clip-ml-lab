@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 """Lume GPU Worker — Persistent localhost JSON-RPC daemon keeping Qwen3-4B warm in VRAM.
 
-Eliminates the ~5-8s cold-boot model load penalty on every `lume score` call, dropping
-Lume Farol 2.1 inference latency to ~150-250ms per clip. Localhost-only (`127.0.0.1:8766`).
+Eliminates the ~5-8s cold-boot model load penalty and serves BOTH:
+  - `POST /score`         — Lume Farol 3.0 viral & breakout scoring (~350ms/clip)
+  - `POST /generate_json` — Lume Lapida 1.2 grounded title rewriting & transcript triage (~4.5s, 0 extra VRAM)
+  - `POST /shutdown`      — Clean VRAM release before GPU rendering or Ollama replies
+
+Localhost-only (`127.0.0.1:8766`).
 
 Usage:
   ./lume worker                 # starts warm GPU worker on 127.0.0.1:8766
   ./lume score --clip-id ...    # automatically routes to warm worker when running
+  ./lume hook ...               # automatically routes to warm worker (Lapida 1.2) when running
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,6 +30,32 @@ from score_v2_0 import PROBE_PATH, load_v2_0_scorer, score_record_v2_0
 from stylometry import duration_bucket, extract_stylometry
 
 DEFAULT_PORT = 8766
+DEFAULT_SYSTEM_PT = (
+    "Você é um editor especialista em vídeos curtos virais em português do Brasil (PT-BR). "
+    "Responda com rigor factual e retorne APENAS o objeto JSON solicitado, sem texto extra."
+)
+
+
+def _parse_json_output(raw: str) -> dict[str, Any] | None:
+    s = (raw or "").strip()
+    if "<think>" in s and "</think>" in s:
+        s = s.split("</think>", 1)[1].strip()
+    s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s, flags=re.I | re.S).strip()
+    try:
+        obj = json.loads(s)
+        if isinstance(obj, dict):
+            return obj
+    except json.JSONDecodeError:
+        pass
+    m = re.search(r"\{.*\}", s, re.S)
+    if m:
+        try:
+            obj = json.loads(m.group(0))
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+    return None
 
 
 class WorkerState:
@@ -34,7 +66,9 @@ class WorkerState:
         self.lock = threading.Lock()
         self.requests_served = 0
         self.artifact, self.backbone, self.tokenizer = load_v2_0_scorer(probe_path)
-        self.model_version = str(self.artifact.get("model_version") or "lume-farol-2.3")
+        self.full_lm = getattr(self.backbone, "_full_causal_lm", None)
+        self.base_model_id = str(self.artifact.get("base_embedding_model") or "Qwen/Qwen3-4B-Instruct-2507")
+        self.model_version = str(self.artifact.get("model_version") or "lume-farol-3.0")
 
     def touch(self) -> None:
         self.last_activity = time.time()
@@ -86,6 +120,66 @@ class WorkerState:
             )
         return out
 
+    def generate_json(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Lume Lapida 1.2 — $0 strict-JSON generation reusing warm Qwen3-4B in VRAM (zero extra VRAM)."""
+        import torch
+
+        self.touch()
+        if self.full_lm is None:
+            raise RuntimeError("CausalLM head unavailable in worker")
+        prompt = str(payload.get("prompt") or "").strip()
+        if not prompt:
+            raise ValueError("prompt is required")
+        system_prompt = str(payload.get("system") or DEFAULT_SYSTEM_PT)
+        max_new_tokens = max(64, min(768, int(payload.get("max_new_tokens") or 420)))
+        max_input_tokens = max(512, min(4096, int(payload.get("max_input_tokens") or 3800)))
+        temperature = float(payload.get("temperature") or 0.0)
+
+        msgs = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ]
+        try:
+            formatted = self.tokenizer.apply_chat_template(
+                msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
+            )
+        except Exception:
+            try:
+                formatted = self.tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+            except Exception:
+                formatted = prompt
+
+        t0 = time.perf_counter()
+        with self.lock:
+            inp = self.tokenizer(
+                formatted, return_tensors="pt", truncation=True, max_length=max_input_tokens
+            ).to(self.full_lm.device)
+            gen_kwargs: dict[str, Any] = {
+                "max_new_tokens": max_new_tokens,
+                "pad_token_id": self.tokenizer.pad_token_id,
+            }
+            if temperature > 0.05:
+                gen_kwargs.update({"do_sample": True, "temperature": min(temperature, 1.0), "top_p": 0.9})
+            else:
+                gen_kwargs["do_sample"] = False
+            with torch.no_grad():
+                out_ids = self.full_lm.generate(**inp, **gen_kwargs)
+            gen_text = self.tokenizer.decode(
+                out_ids[0][inp["input_ids"].shape[1]:], skip_special_tokens=True
+            ).strip()
+            self.requests_served += 1
+
+        elapsed = round(time.perf_counter() - t0, 2)
+        parsed = _parse_json_output(gen_text)
+        return {
+            "ok": parsed is not None,
+            "parsed": parsed,
+            "raw_text": gen_text,
+            "model": f"warm-worker:{self.base_model_id}",
+            "latency_sec": elapsed,
+            "via_warm_worker": True,
+        }
+
 
 def make_handler(state: WorkerState) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
@@ -105,6 +199,8 @@ def make_handler(state: WorkerState) -> type[BaseHTTPRequestHandler]:
                 return self._json({
                     "ok": True,
                     "model_version": state.model_version,
+                    "base_model": state.base_model_id,
+                    "lapida_ready": state.full_lm is not None,
                     "requests_served": state.requests_served,
                     "uptime_sec": round(time.time() - state.started_at, 1),
                 })
@@ -115,11 +211,13 @@ def make_handler(state: WorkerState) -> type[BaseHTTPRequestHandler]:
                 self._json({"ok": True, "stopping": True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
-            if self.path != "/score":
+            if self.path not in ("/score", "/generate_json"):
                 return self._json({"error": "not found"}, 404)
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+                if self.path == "/generate_json":
+                    return self._json(state.generate_json(body))
                 return self._json(state.score(body))
             except ValueError as exc:
                 return self._json({"error": str(exc)}, 400)
@@ -130,7 +228,7 @@ def make_handler(state: WorkerState) -> type[BaseHTTPRequestHandler]:
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="Lume GPU Worker — warm localhost scorer for Lume Farol 2.3.")
+    p = argparse.ArgumentParser(description="Lume GPU Worker — warm localhost server for Lume Farol 3.0 & Lume Lapida 1.2.")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     p.add_argument("--probe", type=Path, default=PROBE_PATH)
     p.add_argument("--idle-timeout", type=int, default=1200, help="Auto-shutdown after N idle seconds to free VRAM (0=disable)")
