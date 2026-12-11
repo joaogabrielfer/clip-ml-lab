@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Phase 3 Production Inference CLI — Fine-tuned 4-bit QLoRA Pairwise Views & Comment-Spark Judge.
+"""Lume Quilate 1.1 — Symmetric Zero-Shot Pairwise Tie-Breaker Judge.
+
+Upgraded to local 4-bit `Qwen/Qwen3.5-4B` (with automatic fallback to `Qwen/Qwen3-4B` or
+`Qwen/Qwen2.5-3B-Instruct`), using strict A/B + B/A position-debiased logit comparison
+with opening-5s hook & debate-spark awareness.
 
 Supports:
   1. Direct symmetric A/B comparison between two candidate cuts/hooks (`--compare-ab`).
@@ -27,15 +31,30 @@ EVAL_PATH = PROJECT_ROOT / "models" / "phase3_qlora_eval.json"
 OWN_PATH = PROJECT_ROOT / "data" / "own_channel.jsonl"
 
 
+DEFAULT_QUILATE_MODEL = "Qwen/Qwen3.5-4B"
+
+
+def _resolve_default_model() -> str:
+    """Prefer local Qwen/Qwen3.5-4B (Quilate 1.1) when cached; fall back to Qwen3-4B / 2.5-3B."""
+    hub = Path.home() / ".cache" / "huggingface" / "hub"
+    for cand in ("Qwen/Qwen3.5-4B", "Qwen/Qwen3-4B", "Qwen/Qwen2.5-3B-Instruct"):
+        if (hub / f"models--{cand.replace('/', '--')}").exists():
+            return cand
+    if EVAL_PATH.exists():
+        return str(json.loads(EVAL_PATH.read_text(encoding="utf-8")).get("base_model") or DEFAULT_QUILATE_MODEL)
+    return DEFAULT_QUILATE_MODEL
+
+
 def load_qlora_judge(adapter_dir: Path = ADAPTER_DIR, base_model: str | None = None, use_adapter: bool = False):
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
     from peft import PeftModel
     from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
-    if base_model is None and EVAL_PATH.exists():
-        base_model = json.loads(EVAL_PATH.read_text(encoding="utf-8")).get("base_model")
-    base_model = base_model or "Qwen/Qwen2.5-3B-Instruct"
+    if base_model is None:
+        if use_adapter and EVAL_PATH.exists():
+            base_model = json.loads(EVAL_PATH.read_text(encoding="utf-8")).get("base_model")
+        base_model = base_model or _resolve_default_model()
 
     bnb_cfg = BitsAndBytesConfig(
         load_in_4bit=True,
@@ -129,7 +148,7 @@ def score_single_clip(model, tokenizer, clip: dict[str, Any], n_anchors: int = 6
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Score or A/B compare clips using the Phase 3 QLoRA Judge.")
+    parser = argparse.ArgumentParser(description="Lume Quilate 1.1 — Symmetric A/B pairwise clip tie-breaker.")
     parser.add_argument("--title", type=str, default="")
     parser.add_argument("--transcript", type=str, default="")
     parser.add_argument("--transcript-file", type=Path, default=None)
@@ -140,7 +159,8 @@ def main() -> int:
     parser.add_argument("--title-b", type=str, default="", help="Provide for direct A/B comparison.")
     parser.add_argument("--transcript-b", type=str, default="")
     parser.add_argument("--duration-b", type=float, default=60.0)
-    parser.add_argument("--use-adapter", action="store_true", help="Load experimental QLoRA adapter (default: zero-shot symmetric logit judge).")
+    parser.add_argument("--model", type=str, default=None, help="Override backbone (default: Qwen/Qwen3.5-4B).")
+    parser.add_argument("--use-adapter", action="store_true", help="Load rejected QLoRA adapter (default: zero-shot symmetric logit judge).")
     args = parser.parse_args()
 
     tr_a = args.transcript
@@ -154,8 +174,8 @@ def main() -> int:
         "text": {"title": args.title, "transcript": tr_a, "first_5s_text": " ".join(tr_a.split()[:18]), "language": args.lang},
     }
 
-    model, tokenizer = load_qlora_judge(use_adapter=args.use_adapter)
-    model_tag = "prism-duel-1.0-qlora" if args.use_adapter else "prism-duel-1.0"
+    model, tokenizer = load_qlora_judge(base_model=args.model, use_adapter=args.use_adapter)
+    model_tag = "lume-quilate-1.0-qlora" if args.use_adapter else "lume-quilate-1.1"
 
     if args.transcript_b or args.title_b:
         clip_b = {

@@ -264,11 +264,41 @@ try:
         batch_size: int = 16,
         own_only: bool = False,
         hooks_for_all: bool = False,
+        incremental: bool = False,
     ) -> None:
+        import io
+        import numpy as np
         from storage_guard import PROJECT_ROOT
 
-        payloads = build_extraction_payloads(include_external=not own_only)
-        print(f"[lume cloud] Sending {len(payloads)} anonymized text cards to Modal ({gpu}) for {model}...")
+        slug = model_slug(model)
+        data_dir = PROJECT_ROOT / "data"
+        full_path = data_dir / f"cloud_{slug}_embeddings.npz"
+        hook_path = data_dir / f"cloud_{slug}_hook_embeddings.npz"
+
+        existing_full: dict[str, np.ndarray] = {}
+        existing_hook: dict[str, np.ndarray] = {}
+        if incremental and full_path.exists():
+            z = np.load(full_path, allow_pickle=False)
+            existing_full = {str(c): v.astype(np.float32) for c, v in zip(z["clip_ids"], z["embeddings"])}
+        if incremental and hook_path.exists():
+            zh = np.load(hook_path, allow_pickle=False)
+            existing_hook = {str(c): v.astype(np.float32) for c, v in zip(zh["clip_ids"], zh["embeddings"])}
+
+        all_payloads = build_extraction_payloads(include_external=not own_only)
+        if incremental and existing_full:
+            payloads = [
+                p for p in all_payloads
+                if p["clip_id"] not in existing_full
+                or (p["is_own"] == "1" and p["clip_id"] not in existing_hook)
+            ]
+            if not payloads:
+                print(f"[lume cloud] Incremental check: 0 missing clips for {slug} ({len(existing_full)} full, {len(existing_hook)} hooks cached).")
+                return
+            print(f"[lume cloud] Incremental mode: sending ONLY {len(payloads)} new/missing clips (out of {len(all_payloads)}) to Modal ({gpu}) for {model}...")
+        else:
+            payloads = all_payloads
+            print(f"[lume cloud] Sending {len(payloads)} anonymized text cards to Modal ({gpu}) for {model}...")
+
         fn = extract_a100_80g if gpu.upper().startswith("A100") else extract_l40s
         res = fn.remote(
             payloads=payloads,
@@ -278,19 +308,38 @@ try:
             extract_hooks_for_all=hooks_for_all,
         )
 
-        slug = model_slug(model)
-        data_dir = PROJECT_ROOT / "data"
-        full_path = data_dir / f"cloud_{slug}_embeddings.npz"
-        hook_path = data_dir / f"cloud_{slug}_hook_embeddings.npz"
-        full_path.write_bytes(res["full_npz_bytes"])
-        hook_path.write_bytes(res["hook_npz_bytes"])
+        if incremental and (existing_full or existing_hook):
+            new_full_z = np.load(io.BytesIO(res["full_npz_bytes"]), allow_pickle=False)
+            for c, v in zip(new_full_z["clip_ids"], new_full_z["embeddings"]):
+                existing_full[str(c)] = v.astype(np.float32)
+            new_hook_z = np.load(io.BytesIO(res["hook_npz_bytes"]), allow_pickle=False)
+            for c, v in zip(new_hook_z["clip_ids"], new_hook_z["embeddings"]):
+                existing_hook[str(c)] = v.astype(np.float32)
+
+            f_ids = sorted(existing_full.keys())
+            h_ids = sorted(existing_hook.keys())
+            np.savez_compressed(
+                full_path,
+                clip_ids=np.array(f_ids),
+                embeddings=np.stack([existing_full[k] for k in f_ids], axis=0),
+            )
+            np.savez_compressed(
+                hook_path,
+                clip_ids=np.array(h_ids),
+                embeddings=np.stack([existing_hook[k] for k in h_ids], axis=0),
+            )
+            n_full_total, n_hook_total = len(f_ids), len(h_ids)
+        else:
+            full_path.write_bytes(res["full_npz_bytes"])
+            hook_path.write_bytes(res["hook_npz_bytes"])
+            n_full_total, n_hook_total = res["n_full"], res["n_hook"]
 
         rate = 2.50 if gpu.upper().startswith("A100") else 1.95
         est_usd = round((res["elapsed_sec"] / 3600.0) * rate, 3)
         print(
             f"\n[lume cloud] DONE in {res['elapsed_sec']}s on {res['gpu_name']} (est. ~${est_usd:.3f} of $30/mo free credit)\n"
-            f"  dim={res['dim']} | full={res['n_full']} -> {full_path}\n"
-            f"  hooks={res['n_hook']} -> {hook_path}\n"
+            f"  dim={res['dim']} | full={n_full_total} -> {full_path}\n"
+            f"  hooks={n_hook_total} -> {hook_path}\n"
             f"\nNext step — run zero-leakage bake-off & distillation check:\n"
             f"  ./lume cloud-eval --slug {slug}\n"
         )

@@ -88,6 +88,14 @@ pub struct InspectOutput {
     pub clip_id: String,
     pub edit_status: String,
     pub edit_score_0_100: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub talhe_pacing_score_0_100: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pre_edit_farol_score_0_100: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage2_fused_score_0_100: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage2_tier: Option<String>,
     pub archived_mp4_path: Option<String>,
     pub vram_released_before_inspect: bool,
     pub report: Value,
@@ -405,6 +413,22 @@ impl Orchestrator {
         let run_id = input
             .run_id
             .or_else(|| prior.as_ref().and_then(|p| p.run_id.clone()));
+        let pre_edit_farol = prior.as_ref().and_then(|p| p.farol_score);
+        let talhe_pacing = compute_talhe_pacing_score(&report);
+        let (stage2_fused, stage2_tier) = match (pre_edit_farol, talhe_pacing) {
+            (Some(f), Some(p)) => {
+                let fused = ((0.70 * f + 0.30 * p) * 10.0).round() / 10.0;
+                let tier = if fused >= 70.0 {
+                    "A"
+                } else if fused >= 40.0 {
+                    "B"
+                } else {
+                    "C"
+                };
+                (Some(fused), Some(tier.to_string()))
+            }
+            _ => (None, None),
+        };
         let stage = match edit_status.as_str() {
             "PASS" => ClipStage::InspectedPass,
             "WARN" => ClipStage::InspectedWarn,
@@ -433,10 +457,14 @@ impl Orchestrator {
             Some(&input.clip_id),
             prior.as_ref().and_then(|p| p.video_id.as_deref()),
             stage,
-            "lume-talhe",
+            "lume-talhe-1.1",
             &json!({
                 "edit_status": edit_status,
                 "edit_score_0_100": edit_score,
+                "talhe_pacing_score_0_100": talhe_pacing,
+                "pre_edit_farol_score_0_100": pre_edit_farol,
+                "stage2_fused_score_0_100": stage2_fused,
+                "stage2_tier": stage2_tier,
                 "archived_mp4_path": archived_path,
                 "vision": input.vision,
             }),
@@ -447,6 +475,10 @@ impl Orchestrator {
             clip_id: input.clip_id,
             edit_status,
             edit_score_0_100: edit_score,
+            talhe_pacing_score_0_100: talhe_pacing,
+            pre_edit_farol_score_0_100: pre_edit_farol,
+            stage2_fused_score_0_100: stage2_fused,
+            stage2_tier,
             archived_mp4_path: archived_path,
             vram_released_before_inspect: vram_released,
             report,
@@ -581,5 +613,60 @@ impl Orchestrator {
             recent_runs,
             clip_trace,
         })
+    }
+}
+
+/// Stage-2 post-render pacing & acoustic energy score (0-100) calibrated from Lume Talhe 1.1
+/// empirical correlations on matured renders (`n=37`):
+///   +visual_changes_per_min (rho=+0.378), -longest_static_shot_sec (rho=-0.354),
+///   -opening_3s_silence_ratio (rho=-0.278), +opening_energy_boost_db (rho=+0.273).
+pub fn compute_talhe_pacing_score(report: &Value) -> Option<f64> {
+    let m = report.get("metrics")?;
+    let vpm = m.get("visual_changes_per_min").and_then(|v| v.as_f64())?;
+    let static_s = m.get("longest_static_shot_sec").and_then(|v| v.as_f64())?;
+    let sil = m
+        .get("opening_3s_silence_ratio")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.08);
+    let boost = m
+        .get("opening_energy_boost_db")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+
+    let s_vpm = ((vpm / 14.0) * 100.0).clamp(0.0, 100.0);
+    let s_static = ((1.0 - (static_s - 3.0) / 22.0) * 100.0).clamp(0.0, 100.0);
+    let s_sil = ((1.0 - sil / 0.35) * 100.0).clamp(0.0, 100.0);
+    let s_boost = (((boost + 3.0) / 6.0) * 100.0).clamp(0.0, 100.0);
+
+    let score = 0.35 * s_vpm + 0.30 * s_static + 0.20 * s_sil + 0.15 * s_boost;
+    Some((score * 10.0).round() / 10.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage2_talhe_pacing_rewards_dynamic_cuts_and_clean_opening() {
+        let strong = json!({
+            "metrics": {
+                "visual_changes_per_min": 14.0,
+                "longest_static_shot_sec": 3.5,
+                "opening_3s_silence_ratio": 0.0,
+                "opening_energy_boost_db": 2.4
+            }
+        });
+        let weak = json!({
+            "metrics": {
+                "visual_changes_per_min": 1.5,
+                "longest_static_shot_sec": 24.0,
+                "opening_3s_silence_ratio": 0.32,
+                "opening_energy_boost_db": -2.5
+            }
+        });
+        let s_hi = compute_talhe_pacing_score(&strong).unwrap();
+        let s_lo = compute_talhe_pacing_score(&weak).unwrap();
+        assert!(s_hi > 90.0, "expected high pacing score, got {s_hi}");
+        assert!(s_lo < 15.0, "expected low pacing score, got {s_lo}");
     }
 }

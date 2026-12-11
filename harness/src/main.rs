@@ -411,8 +411,8 @@ fn cmd_self_improve(root: &Path) -> i32 {
     let _ = run_py(root, false, "telemetry_db.py", &["--daily-snapshot".into()]);
     let _ = run_py(root, false, "lume_veio.py", &["--grade-outcomes".into()]);
 
-    println!("[lume self-improve] Step 2/5: Refreshing Qwen3-4B embeddings if needed...");
-    let _ = run_py(root, true, "extract_qwen3_embeddings.py", &[]);
+    println!("[lume self-improve] Step 2/5: Refreshing local Qwen3-4B embeddings, 4-beat arc & viral rubric...");
+    let _ = run_py(root, true, "extract_farol3_features.py", &[]);
 
     println!("[lume self-improve] Step 3/5: Auditing PMDC high-disagreement pairs...");
     let _ = run_py(root, false, "lume_disagreement.py", &["--top".into(), "5".into()]);
@@ -588,7 +588,7 @@ mod tests {
         let hub = ModelHub::new(&root, pol);
         let reg = hub.load_registry().expect("registry.json loads cleanly");
         assert_eq!(reg.family, "Lume");
-        assert!(reg.models.iter().any(|m| m.id == "lume-farol-2.3"));
+        assert!(reg.models.iter().any(|m| m.id == "lume-farol-3.0"));
     }
 
     #[test]
@@ -601,9 +601,9 @@ mod tests {
                 "Eu prefiro discutir o salário de R$ 1.500 no mercado do que jogar FIFA, você concorda ou discorda?",
                 65.0,
             )
-            .expect("Bateia 1.3 native Rust scoring succeeds");
+            .expect("Bateia native Rust scoring succeeds");
         assert_eq!(sc.engine, "rust-native");
-        assert_eq!(sc.model_version, "lume-bateia-1.3");
+        assert!(sc.model_version.starts_with("lume-bateia-"));
         assert!(sc.viral_score_0_100 >= 0.0 && sc.viral_score_0_100 <= 100.0);
     }
 

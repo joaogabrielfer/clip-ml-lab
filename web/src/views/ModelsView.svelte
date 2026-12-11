@@ -44,14 +44,17 @@
 
   function friendlyModel(id) {
     const map = {
+      "lume-farol-3.0": "Lume Farol 3.0",
       "lume-farol-2.3": "Lume Farol 2.3",
       "lume-farol-2.2": "Lume Farol 2.2",
       "lume-farol-2.1": "Lume Farol 2.1",
       "lume-farol-2.0": "Lume Farol 2.0",
       "lume-farol-2.0-pca16": "Farol 2.0 (PCA-16)",
+      "lume-bateia-1.4": "Lume Bateia 1.4",
       "lume-bateia-1.3": "Lume Bateia 1.3",
       "lume-bateia-1.2": "Lume Bateia 1.2",
       "lume-bateia-1.0": "Lume Bateia 1.0",
+      "lume-quilate-1.1": "Lume Quilate 1.1",
       "lume-quilate-1.0": "Lume Quilate 1.0",
       "lume-quilate-1.0-qlora": "Quilate 1.0 QLoRA",
       "baseline-duration-only": "Só Duração (Baseline)",
@@ -101,15 +104,18 @@
   const gatesPassed = $derived(gateEntries.filter(([, ok]) => ok).length);
 
   const rankingOrder = [
+    "lume-farol-3.0",
     "lume-farol-2.3",
     "lume-farol-2.2",
     "lume-farol-2.1",
     "lume-farol-2.0",
     "lume-farol-2.0-pca16",
+    "lume-bateia-1.4",
     "lume-bateia-1.3",
     "lume-bateia-1.2",
     "lume-bateia-1.0",
     "baseline-duration-only",
+    "lume-quilate-1.1",
     "lume-quilate-1.0",
     "lume-quilate-1.0-qlora",
   ];

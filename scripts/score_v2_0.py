@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Lume Farol 2.1 Champion Scorer (backward-compatible with Lume Farol 2.0 / Prism Oracle 2.0).
+"""Lume Farol 3.0 Champion Scorer (backward-compatible with Farol 2.0 / 2.1 / 2.2 / 2.3).
 
-Scores candidate clips in ~0.25s/clip on a 6 GB GPU using `models/lume_farol_2_1.json`
-(Hybrid Frozen Qwen3-4B PCA-16 + Stylometry-11 + >=10x Transfer + Core-8 Bateia;
-63.64% 5-Fold GroupKFold CV, 80.17% blind temporal, 86.00% blind >=60s, 30.1x lift),
-with optional `--log-prediction` logging to `scripts/prediction_tracker.py`.
+Scores candidate clips in ~0.4s/clip on a single local 6 GB GPU using `models/lume_farol_3_0.json`
+(5-Branch Multi-Teacher Cloud-Distilled Qwen3-4B: Main Probe + Opening-5s Hook + 4-Beat Narrative
+Trajectory & Payoff PCA + Pure PCA-16 + Core-8 Bateia + 5-Dim Zero-Shot Viral Rubric +
+Dedicated Tail-Weighted P(>=3k) Viral Breakout Head), with optional `--log-prediction`.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -23,13 +24,80 @@ from prediction_tracker import log_prediction
 from storage_guard import PROJECT_ROOT
 from stylometry import duration_bucket, extract_stylometry
 
+DEFAULT_3_0 = PROJECT_ROOT / "models" / "lume_farol_3_0.json"
 DEFAULT_2_3 = PROJECT_ROOT / "models" / "lume_farol_2_3.json"
 DEFAULT_2_2 = PROJECT_ROOT / "models" / "lume_farol_2_2.json"
 DEFAULT_2_1 = PROJECT_ROOT / "models" / "lume_farol_2_1.json"
 PROBE_PATH = (
-    DEFAULT_2_3 if DEFAULT_2_3.exists()
-    else (DEFAULT_2_2 if DEFAULT_2_2.exists() else (DEFAULT_2_1 if DEFAULT_2_1.exists() else (PROJECT_ROOT / "models" / "v2_0_probe.json")))
+    DEFAULT_3_0 if DEFAULT_3_0.exists()
+    else (
+        DEFAULT_2_3 if DEFAULT_2_3.exists()
+        else (DEFAULT_2_2 if DEFAULT_2_2.exists() else (DEFAULT_2_1 if DEFAULT_2_1.exists() else (PROJECT_ROOT / "models" / "v2_0_probe.json")))
+    )
 )
+
+RUBRIC_QUESTIONS: dict[str, str] = {
+    "scroll_stop_hook": "Os primeiros 5 segundos criam tensão imediata, curiosidade ou provocação que fazem a pessoa parar de rolar o feed?",
+    "debate_polarity": "O trecho apresenta uma opinião forte, contraste direto ou tese controversa que divide opiniões nos comentários?",
+    "br_relatability": "O assunto conecta com o cotidiano concreto do brasileiro (salário, trabalho, cultura pop, futebol, preços, política real)?",
+    "self_contained": "O corte faz sentido completo sozinho, sem depender de contexto externo não explicado no próprio vídeo?",
+    "comment_bait": "O trecho provoca as pessoas a concordarem, discordarem ou comentarem uma experiência própria?",
+    "emotional_stakes": "Há carga emocional clara (indignação, ironia, humor afiado, surpresa ou urgência) em vez de tom acadêmico seco?",
+}
+
+
+def _beat_prompts(rec: dict[str, Any]) -> tuple[str, str]:
+    txt = rec.get("text") or {}
+    title = (txt.get("title") or "").strip()
+    words = (txt.get("transcript") or "").strip().split()
+    n = len(words)
+    if n <= 24:
+        mid = " ".join(words)
+        payoff = " ".join(words[-min(18, n):])
+    else:
+        s1 = max(12, int(n * 0.22))
+        s2 = max(s1 + 8, int(n * 0.78))
+        mid = " ".join(words[s1:s2]).strip() or " ".join(words[:n])
+        payoff = " ".join(words[s2:]).strip() or " ".join(words[-20:])
+    mid_p = (
+        "Analyze the narrative escalation, concrete example, and retention momentum in the middle of this short-form clip:\n"
+        f"Title: {title}\nMiddle: {mid[:380]}"
+    )
+    payoff_p = (
+        "Analyze the punchline, resolution, twist, or comment-provoking payoff at the ending of this short-form clip:\n"
+        f"Title: {title}\nEnding: {payoff[:260]}"
+    )
+    return mid_p, payoff_p
+
+
+def _score_rubric_dims(full_lm, tokenizer, rec: dict[str, Any], keys: list[str]) -> dict[str, float]:
+    import torch
+
+    yes_ids = [tokenizer.encode(s, add_special_tokens=False)[0] for s in ("Sim", "SIM", "Yes", "YES")]
+    no_ids = [tokenizer.encode(s, add_special_tokens=False)[0] for s in ("Não", "Nao", "NÃO", "No", "NO")]
+    yes_t = torch.tensor(sorted(set(yes_ids)), device=full_lm.device)
+    no_t = torch.tensor(sorted(set(no_ids)), device=full_lm.device)
+
+    card = _clip_card(rec, max_transcript_chars=420)
+    out: dict[str, float] = {}
+    for k in keys:
+        q = RUBRIC_QUESTIONS.get(k)
+        if not q:
+            out[k] = 0.5
+            continue
+        prompt = (
+            "Você é um editor rigoroso de cortes virais curtos em PT-BR.\n"
+            f"{card}\n\n"
+            f"Pergunta: {q}\n"
+            "Responda apenas Sim ou Não: "
+        )
+        inp = tokenizer(prompt, return_tensors="pt", truncation=True, max_length=320).to(full_lm.device)
+        with torch.no_grad():
+            logits = full_lm(**inp, use_cache=False).logits[0, -1, :].float()
+            l_yes = float(torch.logsumexp(logits[yes_t], dim=0).item())
+            l_no = float(torch.logsumexp(logits[no_t], dim=0).item())
+            out[k] = round(float(1.0 / (1.0 + math.exp(-float(np.clip(l_yes - l_no, -20.0, 20.0))))), 5)
+    return out
 
 
 def _embed_prompt(rec: dict[str, Any]) -> str:
@@ -75,6 +143,8 @@ def load_v2_0_scorer(probe_path: Path = PROBE_PATH):
         dtype=torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else torch.float16,
     )
     model.eval()
+    # Expose parent CausalLM for Farol 3.0 zero-shot rubric logits with zero extra VRAM
+    model.model._full_causal_lm = model
     return artifact, model.model, tokenizer
 
 
@@ -111,9 +181,10 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
     stds = np.array(artifact["feat_stds"], dtype=np.float64)
     z = (x - means) / np.where(stds < 1e-8, 1.0, stds)
 
-    # Lume Farol 2.2: append Opening-5s Hook-Body Semantic Tension + Hook PCA-6
+    # Lume Farol 2.2+: append Opening-5s Hook-Body Semantic Tension + Hook PCA-6
     hook_b = artifact.get("hook_branch")
     hook_tension = None
+    hvec = None
     if hook_b:
         hvec = _encode_vec(backbone, tokenizer, _hook_prompt(rec), max_length=128)
         hook_tension = 1.0 - float(np.dot(vec, hvec))
@@ -126,12 +197,43 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
         hp_z = (hp - hp_m) / np.where(hp_s < 1e-8, 1.0, hp_s)
         z = np.concatenate([z, np.array([t_z], dtype=np.float64), hp_z])
 
+    # Lume Farol 3.0: 4-Beat Narrative Trajectory (Hook->Mid->Payoff) + Payoff PCA-4 in Branch 1
+    beats_ext = artifact.get("probe_beats_extension")
+    arc_b = artifact.get("arc_payoff_branch")
+    arc_vals = None
+    pvec = None
+    if (beats_ext or arc_b) and hvec is not None:
+        mid_p, pay_p = _beat_prompts(rec)
+        mvec = _encode_vec(backbone, tokenizer, mid_p, max_length=160)
+        pvec = _encode_vec(backbone, tokenizer, pay_p, max_length=128)
+        arc_vals = np.array([
+            1.0 - float(np.dot(hvec, mvec)),
+            1.0 - float(np.dot(mvec, pvec)),
+            1.0 - float(np.dot(hvec, pvec)),
+            1.0 - float(np.dot(vec, pvec)),
+        ], dtype=np.float64)
+        if beats_ext:
+            a_m = np.array(beats_ext["arc_means"], dtype=np.float64)
+            a_s = np.array(beats_ext["arc_stds"], dtype=np.float64)
+            arc_z1 = (arc_vals - a_m) / np.where(a_s < 1e-8, 1.0, a_s)
+            p_m = np.array(beats_ext["payoff_emb_mean"], dtype=np.float64)
+            p_c4 = np.array(beats_ext["payoff_pca4_components"], dtype=np.float64)
+            pp4 = (pvec - p_m) @ p_c4.T
+            pp4_m = np.array(beats_ext["payoff_pca4_means"], dtype=np.float64)
+            pp4_s = np.array(beats_ext["payoff_pca4_stds"], dtype=np.float64)
+            pp4_z = (pp4 - pp4_m) / np.where(pp4_s < 1e-8, 1.0, pp4_s)
+            z = np.concatenate([z, arc_z1, pp4_z])
+
     w = np.array(artifact["weights"], dtype=np.float64)
     probe_raw = float(z @ w)
 
-    # Support Lume Farol 2.1 (2-branch) and 2.2 (3-branch: probe + pure_pca16 + bateia)
+    # Support Farol 2.1 (2-branch), 2.2/2.3 (3-branch), and 3.0 (5-branch: +arc_payoff +rubric)
     bateia = artifact.get("bateia_branch")
     pure_q = artifact.get("pure_pca16_branch")
+    rubric_b = artifact.get("rubric_branch")
+    rubric_scores: dict[str, float] | None = None
+    zp = zq = zb = za = zr = 0.0
+
     if bateia:
         pn = artifact["probe_norm"]
         blend = artifact.get("blend_weights") or {"probe": 0.60, "bateia": 0.40}
@@ -164,6 +266,38 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
         bn = artifact["bateia_norm"]
         zb = (bateia_raw - float(bn["mean"])) / max(float(bn["std"]), 1e-6)
         raw_score += float(blend.get("bateia", 0.40)) * zb
+
+        if arc_b and blend.get("arc_payoff", 0.0) > 0.0 and arc_vals is not None and pvec is not None:
+            am = np.array(arc_b["arc_means"], dtype=np.float64)
+            asd = np.array(arc_b["arc_stds"], dtype=np.float64)
+            az = (arc_vals - am) / np.where(asd < 1e-8, 1.0, asd)
+            pm = np.array(arc_b["payoff_emb_mean"], dtype=np.float64)
+            pc6 = np.array(arc_b["payoff_pca6_components"], dtype=np.float64)
+            pp6 = (pvec - pm) @ pc6.T
+            pp6m = np.array(arc_b["payoff_pca6_means"], dtype=np.float64)
+            pp6s = np.array(arc_b["payoff_pca6_stds"], dtype=np.float64)
+            pp6z = (pp6 - pp6m) / np.where(pp6s < 1e-8, 1.0, pp6s)
+            a_raw = float(np.concatenate([az, pp6z]) @ np.array(arc_b["weights"], dtype=np.float64))
+            an = artifact["arc_payoff_norm"]
+            za = (a_raw - float(an["mean"])) / max(float(an["std"]), 1e-6)
+            raw_score += float(blend["arc_payoff"]) * za
+
+        if rubric_b and blend.get("rubric", 0.0) > 0.0:
+            full_lm = getattr(backbone, "_full_causal_lm", None)
+            r_keys = list(rubric_b["keys"])
+            if full_lm is not None:
+                rubric_scores = _score_rubric_dims(full_lm, tokenizer, rec, r_keys)
+                r_logits = np.array([
+                    math.log(float(np.clip(rubric_scores[k], 1e-4, 1.0 - 1e-4)) / (1.0 - float(np.clip(rubric_scores[k], 1e-4, 1.0 - 1e-4))))
+                    for k in r_keys
+                ], dtype=np.float64)
+                rm = np.array(rubric_b["means"], dtype=np.float64)
+                rs = np.array(rubric_b["stds"], dtype=np.float64)
+                rz = (r_logits - rm) / np.where(rs < 1e-8, 1.0, rs)
+                r_raw = float(rz @ np.array(rubric_b["weights"], dtype=np.float64))
+                rn = artifact["rubric_norm"]
+                zr = (r_raw - float(rn["mean"])) / max(float(rn["std"]), 1e-6)
+                raw_score += float(blend["rubric"]) * zr
     else:
         raw_score = probe_raw
 
@@ -185,9 +319,23 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
     }
     if hook_tension is not None:
         out["hook_body_tension"] = round(hook_tension, 4)
+    if arc_vals is not None:
+        out["narrative_arc"] = {
+            "hook_to_mid": round(float(arc_vals[0]), 4),
+            "mid_to_payoff": round(float(arc_vals[1]), 4),
+            "hook_to_payoff": round(float(arc_vals[2]), 4),
+            "full_to_payoff": round(float(arc_vals[3]), 4),
+        }
+    if rubric_scores is not None:
+        out["rubric_scores"] = rubric_scores
     bcal = artifact.get("breakout_calibration") or {}
     if "ge_3k" in bcal:
-        z3 = float(bcal["ge_3k"]["slope"]) * raw_score + float(bcal["ge_3k"]["intercept"])
+        t5 = bcal["ge_3k"].get("tail_5branch_head")
+        if t5 and bateia:
+            bv = np.array([zp, zq, zb, za, zr], dtype=np.float64)
+            z3 = float(bv @ np.array(t5["weights"], dtype=np.float64)) + float(t5["intercept"])
+        else:
+            z3 = float(bcal["ge_3k"]["slope"]) * raw_score + float(bcal["ge_3k"]["intercept"])
         out["p_breakout_3k"] = round(float(1.0 / (1.0 + np.exp(-np.clip(z3, -25.0, 25.0)))), 4)
     if "ge_750" in bcal:
         z7 = float(bcal["ge_750"]["slope"]) * raw_score + float(bcal["ge_750"]["intercept"])

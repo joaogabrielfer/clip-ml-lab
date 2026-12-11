@@ -1,7 +1,7 @@
 {
-  "policy_version": "prism-cutter-1.0",
-  "updated_at_utc": "2026-12-10T21:12:31.246394+00:00",
-  "learned_from_n_clips": 27,
+  "policy_version": "lume-talhe-1.1-n37",
+  "updated_at_utc": "2026-12-11T17:10:50.246222+00:00",
+  "learned_from_n_clips": 37,
   "rules": {
     "require_vertical_9_16": true,
     "max_first_speech_delay_sec": 0.3,
@@ -11,13 +11,58 @@
     "max_overall_rms_db": -7.5,
     "max_clipping_ratio": 0.005,
     "max_longest_mid_silence_sec": 0.85,
-    "max_longest_static_shot_sec_lt60": 9.0,
-    "max_longest_static_shot_sec_ge60": 13.0,
-    "min_visual_changes_per_min_lt60": 6.0,
-    "min_visual_changes_per_min_ge60": 4.0,
+    "max_longest_static_shot_sec_lt60": 12.5,
+    "max_longest_static_shot_sec_ge60": 11.2,
+    "min_visual_changes_per_min_lt60": 8.3,
+    "min_visual_changes_per_min_ge60": 10.6,
     "max_bottom_overlay_collision_risk": 0.35,
     "max_right_rail_collision_risk": 0.32,
     "min_energy_dynamic_range_db": 8.0
   },
-  "empirical_correlations": {}
+  "empirical_correlations": {
+    "first_speech_delay_sec": {
+      "rho_views": 0.0519,
+      "rho_comments": 0.0349
+    },
+    "opening_3s_silence_ratio": {
+      "rho_views": -0.2781,
+      "rho_comments": -0.1835
+    },
+    "overall_rms_db": {
+      "rho_views": -0.1275,
+      "rho_comments": -0.1356
+    },
+    "opening_energy_boost_db": {
+      "rho_views": 0.0401,
+      "rho_comments": 0.2729
+    },
+    "energy_dynamic_range_db": {
+      "rho_views": 0.0626,
+      "rho_comments": 0.129
+    },
+    "longest_mid_silence_sec": {
+      "rho_views": 0.0654,
+      "rho_comments": 0.1984
+    },
+    "visual_changes_per_min": {
+      "rho_views": 0.3781,
+      "rho_comments": 0.1721
+    },
+    "longest_static_shot_sec": {
+      "rho_views": -0.354,
+      "rho_comments": -0.2293
+    },
+    "opening_3s_visual_motion": {
+      "rho_views": -0.1171,
+      "rho_comments": -0.0303
+    },
+    "caption_band_activity": {
+      "rho_views": -0.0733,
+      "rho_comments": 0.0145
+    },
+    "bottom_overlay_collision_risk": {
+      "rho_views": 0.0213,
+      "rho_comments": -0.2257
+    }
+  }
 }
