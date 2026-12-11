@@ -999,7 +999,14 @@ def build_queue(
     scorer_path: Path | None = None,
 ) -> dict[str, Any]:
     """Data-driven daily queue: Prism Reply Target Scorer priority + minimum score (queue may be empty)."""
+    from comments_db import DATA_DIR as _CDATA_DIR, import_own_comments
     from reply_target import ARTIFACT_PATH, extract_features, is_low_value, load_artifact, score_features
+
+    # Auto-ingest any fresh own-comment exports dropped in data/staging/ (idempotent)
+    if db_path == COMMENTS_DB_PATH:
+        staging_exports = sorted((_CDATA_DIR / "staging").glob("own_comments_*.jsonl"))
+        if staging_exports:
+            import_own_comments(staging_exports, db_path=db_path, clip_db_path=clip_db_path)
 
     now = now or utc_now()
     scorer = load_artifact(scorer_path or ARTIFACT_PATH)

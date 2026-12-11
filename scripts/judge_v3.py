@@ -35,10 +35,11 @@ DEFAULT_QUILATE_MODEL = "Qwen/Qwen3.5-4B"
 
 
 def _resolve_default_model() -> str:
-    """Prefer local Qwen/Qwen3.5-4B (Quilate 1.1) when cached; fall back to Qwen3-4B / 2.5-3B."""
+    """Prefer local Qwen/Qwen3.5-4B (Quilate 1.1) when weights are cached; fall back to Qwen3-4B / 2.5-3B."""
     hub = Path.home() / ".cache" / "huggingface" / "hub"
-    for cand in ("Qwen/Qwen3.5-4B", "Qwen/Qwen3-4B", "Qwen/Qwen2.5-3B-Instruct"):
-        if (hub / f"models--{cand.replace('/', '--')}").exists():
+    for cand in ("Qwen/Qwen3.5-4B", "Qwen/Qwen3-4B-Instruct-2507", "Qwen/Qwen2.5-3B-Instruct"):
+        mdir = hub / f"models--{cand.replace('/', '--')}"
+        if mdir.exists() and any(mdir.glob("snapshots/*/*.safetensors")):
             return cand
     if EVAL_PATH.exists():
         return str(json.loads(EVAL_PATH.read_text(encoding="utf-8")).get("base_model") or DEFAULT_QUILATE_MODEL)

@@ -299,10 +299,10 @@
       "upgrade": "Learned episode-ranking & speaker-relevance model trained on decision-time veio_discoveries.features_json + editor selected/rejected feedback + warm Farol 3.0 silver peak labels + real downstream 1w clip yields"
     },
     {
-      "display_name": "Lume Lapida 1.2 (Local Long-Context Triage Experiment)",
-      "id": "lume-lapida-1.2-exp",
-      "target_window": "Backlog (post-3.0)",
-      "upgrade": "Benchmark Nanbeige4.3-3B (512k context, looped 3B) vs local Qwen3.5-4B strictly for $0 full-transcript moment boundary snapping & strict JSON triage"
+      "display_name": "Lume Lapida 1.2 (Warm Qwen3-4B Triage & Title Studio)",
+      "id": "lume-lapida-1.2",
+      "target_window": "Ready — benchmarked 2026-12-11 (Qwen3-4B beat Nanbeige4.3-3B & Qwen2.5-3B)",
+      "upgrade": "Serve $0 full-transcript moment snapping (100% strict JSON, 92.6% verbatim quote grounding, 78.8 mean Farol 3.0) & title rewriting (+8.40 Farol 3.0 lift, 91.7% factual gate) directly from the warm Qwen3-4B-Instruct backbone already in ./lume worker (Nanbeige4.3-3B rejected: 5.0 GB VRAM OOM at 4k ctx, 16x slower)"
     }
   ]
 }

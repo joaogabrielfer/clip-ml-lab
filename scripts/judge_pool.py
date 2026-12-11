@@ -136,11 +136,32 @@ def no_reply_comment_ids(clip_db: Path) -> set[str]:
     return out
 
 
+def _auto_sync_own_comments(comments_db: Path, clip_db: Path) -> None:
+    """Idempotently ingest any fresh data/staging/own_comments_*.jsonl before pool/ranker builds."""
+    if comments_db != COMMENTS_DB_PATH:
+        return
+    from comments_db import DATA_DIR as _CDATA_DIR, import_own_comments
+
+    exports = sorted((_CDATA_DIR / "staging").glob("own_comments_*.jsonl"))
+    if exports:
+        import_own_comments(exports, db_path=comments_db, clip_db_path=clip_db)
+
+
+def _recency_bonus(commented_at_utc: str | None, now: Any, half_life_days: float = 7.0) -> float:
+    dt = parse_ts(commented_at_utc)
+    if dt is None:
+        return 0.0
+    age_days = max(0.0, (now - dt).total_seconds() / 86400.0)
+    return math.exp(-age_days / max(half_life_days, 0.5))
+
+
 def pick_reply_comments(n: int, comments_db: Path, clip_db: Path, rng: random.Random) -> list[dict[str, Any]]:
     """Eligible own comments for reply drafting: not low-value, clip has a transcript, not control_holdout,
-    not already marked no_reply, no active draft. Ranked by Target Scorer P(>=1 reply) with coverage jitter."""
+    not already marked no_reply, no active draft. Ranked by Target Scorer P(>=1 reply) + recency boost + jitter."""
     from reply_target import is_low_value, load_artifact, load_rows, score_features
 
+    _auto_sync_own_comments(comments_db, clip_db)
+    now = utc_now()
     own = {r.get("clip_id"): r for r in load_jsonl(OWN_JSONL)}
     cconn = connect(comments_db)
     ctrl = control_clips(cconn)
@@ -160,7 +181,8 @@ def pick_reply_comments(n: int, comments_db: Path, clip_db: Path, rng: random.Ra
         if not (rec.get("text") or {}).get("transcript"):
             continue
         p = score_features(r["features"], scorer, "y1") if scorer else 0.3
-        out.append((p + rng.random() * 0.15, r, p))
+        rec_boost = 0.12 * _recency_bonus(r.get("commented_at_utc"), now, half_life_days=7.0)
+        out.append((p + rec_boost + rng.random() * 0.15, r, p))
     out.sort(key=lambda x: -x[0])
     return [{**r, "p_target": p} for _s, r, p in out[:n]]
 
@@ -248,6 +270,8 @@ def build_reply_pairs(n_new: int, pairs_per_draft: int = 3, llm: str | None = No
 def build_worth_items(comments_db: Path = COMMENTS_DB_PATH, clip_db: Path = DB_PATH) -> dict[str, Any]:
     from reply_target import is_low_value, load_artifact, load_rows, score_features
 
+    _auto_sync_own_comments(comments_db, clip_db)
+    now = utc_now()
     scorer = load_artifact()
     thr = float((scorer or {}).get("queue_min_score") or 0.3)
     c = connect(comments_db)
@@ -262,6 +286,7 @@ def build_worth_items(comments_db: Path = COMMENTS_DB_PATH, clip_db: Path = DB_P
             considered += 1
             p = score_features(r["features"], scorer, "y1") if scorer else 0.3
             unc = max(0.0, 1 - abs(p - thr) / max(thr, 1 - thr))
+            rec_boost = 0.15 * _recency_bonus(r.get("commented_at_utc"), now, half_life_days=7.0)
             low = is_low_value(r["text"], r["category"])
             inserted += int(upsert_item(conn, {
                 "item_id": "wr_" + _h(r["comment_id"]), "task_type": "worth_reply", "source": "own_comments",
@@ -269,8 +294,8 @@ def build_worth_items(comments_db: Path = COMMENTS_DB_PATH, clip_db: Path = DB_P
                                                    "in_control_holdout": r["clip_id"] in ctrl},
                 "model": {"p": round(p, 4), "threshold": thr, "low_value_rule": low,
                           "models": {(scorer or {}).get("model_version", "none"): round(p, 4)}},
-                # low-value rule and scorer disagree -> informative; downweight pure-noise slogans otherwise
-                "uncertainty": round(unc * (0.5 if low else 1.0), 4),
+                # low-value rule and scorer disagree -> informative; prioritize newer comments naturally
+                "uncertainty": round(min(1.0, unc * (0.5 if low else 1.0) + (0.0 if low else rec_boost)), 4),
                 "disagreement": round(1.0 if (low and p >= thr) else 0.0, 4),
                 "generator": (scorer or {}).get("model_version", "none"),
             }))
