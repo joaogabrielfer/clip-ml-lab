@@ -253,7 +253,11 @@ def log_discoveries_to_db(episodes: list[dict[str, Any]], db_path: Path = DB_PAT
             mp = ep.get("mined_peaks") or {}
             all_wins = list(mp.get("windows_lt60") or []) + list(mp.get("windows_ge60") or [])
             best_bateia = max((float(w.get("viral_score_0_100") or 0.0) for w in all_wins), default=None)
-            farol_vals = [float(w["farol_2_3_score"]) for w in all_wins if w.get("farol_2_3_score") is not None]
+            farol_vals = [
+                float(w.get("farol_score") if w.get("farol_score") is not None else w["farol_2_3_score"])
+                for w in all_wins
+                if (w.get("farol_score") is not None or w.get("farol_2_3_score") is not None)
+            ]
             p3k_vals = [float(w["p_breakout_3k"]) for w in all_wins if w.get("p_breakout_3k") is not None]
             features = {
                 "age_days": ep.get("age_days"),
@@ -538,7 +542,7 @@ def fetch_ephemeral_captions_and_mine(video_url: str, top_k: int = 3, timeout_se
         model = load_model(BATEIA_MODEL_PATH)
         lt60 = scan_episode(sub_files[0], model, window_sec=40.0, step_sec=15.0, top_k=top_k, skip_intro_sec=20.0)
         ge60 = scan_episode(sub_files[0], model, window_sec=70.0, step_sec=20.0, top_k=top_k, skip_intro_sec=20.0)
-        # Opportunistically attach Lume Farol 2.3 silver labels if warm GPU worker is running (~200ms/peak)
+        # Opportunistically attach Champion Lume Farol 3.0 silver labels if warm GPU worker is running
         worker_up = True
         for win in lt60 + ge60:
             if not worker_up:
@@ -564,8 +568,10 @@ def fetch_ephemeral_captions_and_mine(video_url: str, top_k: int = 3, timeout_se
                 with urllib.request.urlopen(req, timeout=5) as resp:
                     if resp.status == 200:
                         fs = json.loads(resp.read().decode("utf-8"))
-                        win["farol_2_3_score"] = fs.get("viral_score_0_100")
-                        win["farol_2_3_tier"] = fs.get("tier")
+                        win["farol_score"] = fs.get("viral_score_0_100")
+                        win["farol_tier"] = fs.get("tier")
+                        if fs.get("model_version"):
+                            win["farol_model_version"] = fs.get("model_version")
                         if fs.get("p_breakout_3k") is not None:
                             win["p_breakout_3k"] = fs.get("p_breakout_3k")
             except Exception:

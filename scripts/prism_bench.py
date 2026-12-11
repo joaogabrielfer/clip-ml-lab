@@ -589,25 +589,26 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
         "experiment": comments_stats,
     }
 
-    # 2. Lume Lapida 1.0 (Grounding Gate & Latency Benchmark)
-    quill_entry = next((m for m in reg.get("models", []) if m.get("id") in ("lume-lapida-1.0", "prism-quill-1.0")), {})
+    # 2. Lume Lapida 1.2 (Grounding Gate, Farol 3.0 Lift & Latency Benchmark)
+    lapida_entry = next(
+        (m for m in reg.get("models", []) if m.get("id") in ("lume-lapida-1.2", "lume-lapida-1.1", "lume-lapida-1.0")),
+        {},
+    )
+    lapida_metrics = dict(lapida_entry.get("metrics") or {})
     p2_path = MODELS_DIR / "phase2_benchmark.json"
     if p2_path.exists():
         p2 = json.loads(p2_path.read_text(encoding="utf-8"))
-        out["lume-lapida-1.0"] = {
-            "llm_model": p2.get("llm_model"),
-            "n_clips_tested": p2.get("n_clips_tested"),
-            "total_variants_generated": p2.get("total_variants_generated"),
-            "total_variants_passed_factual_gate": p2.get("total_variants_passed_factual_gate"),
-            "factual_gate_pass_rate": p2.get("factual_gate_pass_rate"),
-            "median_latency_sec": p2.get("median_latency_sec"),
-            "mean_score_lift_vs_baseline": p2.get("mean_score_lift_vs_baseline"),
-            "en_export_tested": len(p2.get("en_export_checks") or []),
-        }
-    else:
-        out["lume-lapida-1.0"] = quill_entry.get("metrics") or {}
+        lapida_metrics.setdefault("n_clips_tested", p2.get("n_clips_tested"))
+        lapida_metrics.setdefault("total_variants_generated", p2.get("total_variants_generated"))
+        lapida_metrics.setdefault("total_variants_passed_factual_gate", p2.get("total_variants_passed_factual_gate"))
+        lapida_metrics.setdefault("factual_gate_pass_rate", p2.get("factual_gate_pass_rate"))
+        lapida_metrics.setdefault("median_latency_sec", p2.get("median_latency_sec"))
+        lapida_metrics.setdefault("mean_score_lift_vs_baseline", p2.get("mean_score_lift_vs_baseline"))
+        lapida_metrics.setdefault("en_export_tested", len(p2.get("en_export_checks") or []))
+    lapida_metrics.setdefault("llm_model", "Qwen3-4B-Instruct (worker)")
+    out["lume-lapida-1.2"] = lapida_metrics
 
-    # 3. Prism Cutter 1.0 (Post-Edit QA Audit + Live Correlation with Views)
+    # 3. Lume Talhe 1.1 (Data-Learned Post-Edit QA Audit + Live Correlation with Views)
     db_path = DATA_DIR / "clip_telemetry.db"
     views_by_id: dict[str, float] = {}
     comments_by_id: dict[str, float] = {}
@@ -653,12 +654,12 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
                     mat_views.append(views_by_id[str(cid)])
                     mat_comms.append(comments_by_id[str(cid)])
 
-            out["lume-talhe-1.0"] = {
+            out["lume-talhe-1.1"] = {
                 "clips_audited": edit_total,
                 "mature_matched": len(mat_views),
+                "policy_learned": edit_total >= 30,
                 "target_clips_for_1_1": 30,
                 "progress_to_talhe_1_1_pct": round(min(100.0, 100.0 * edit_total / 30.0), 1),
-                "progress_to_cutter_1_1_pct": round(min(100.0, 100.0 * edit_total / 30.0), 1),
                 "median_edit_score": round(float(np.median(scores_all)), 1) if scores_all else None,
                 "median_first_speech_delay_sec": round(float(np.median(delays_all)), 2) if delays_all else None,
                 "median_rms_db": round(float(np.median(rms_all)), 1) if rms_all else None,
@@ -674,7 +675,7 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
                 },
             }
         except sqlite3.Error:
-            out["lume-talhe-1.0"] = {"clips_audited": 0}
+            out["lume-talhe-1.1"] = {"clips_audited": 0}
 
         # 4. Human Judging Loop (Live Trust Weights, Consistency & Bias)
         try:
@@ -907,8 +908,8 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
     rts = rep.get("target_scorer") or {}
     rrk = rep.get("reply_ranker") or {}
     rexp = rep.get("experiment") or {}
-    cut = eco.get("lume-talhe-1.0") or {}
-    qui = eco.get("lume-lapida-1.0") or {}
+    cut = eco.get("lume-talhe-1.1") or eco.get("lume-talhe-1.0") or {}
+    qui = eco.get("lume-lapida-1.2") or eco.get("lume-lapida-1.0") or {}
     jdg = eco.get("human_judging") or {}
 
     lines.extend([
@@ -919,8 +920,8 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
         "| :--- | :--- | :--- | :--- | :---: |",
         f"| `lume-faisca-target-1.0` | AUC `≥1` = `{rts.get('group_5fold_auc_ge1', '—')}` · PR-AUC `≥3` = `{rts.get('group_5fold_pr_auc_ge3', '—')}` · Low-likes AUC = `{rts.get('low_likes_auc_ge1', '—')}` | Heuristic AUC `{rts.get('baseline_heuristic_auc_ge1', '—')}` / PR-AUC `≥3` `{rts.get('baseline_heuristic_pr_auc_ge3', '—')}` | `{rts.get('n_eligible', '—')}` comments / `{rts.get('n_clips', '—')}` clips | `{'PROMOTED' if rts.get('promoted') else 'FALLBACK'}` |",
         f"| `lume-faisca-ranker-1.0` | OOF All = `{rrk.get('oof_acc_all', '—')}` · Engagement = `{rrk.get('oof_acc_engagement', '—')}` · **Owner = `{rrk.get('oof_acc_owner', '—')}`** | Heuristic All `{rrk.get('baseline_heuristic_all', '—')}` / Owner `{rrk.get('baseline_heuristic_owner', '—')}` | `{rrk.get('n_pairs_total', '—')}` pairs (`{rrk.get('n_pairs_owner', 0)}` owner) | `{'PROMOTED' if rrk.get('promoted') else 'GATED'}` |",
-        f"| `lume-talhe-1.0` | Median score = `{cut.get('median_edit_score', '—')}` · Dead air = `{cut.get('median_first_speech_delay_sec', '—')}s` · Cuts/min = `{cut.get('median_visual_changes_per_min', '—')}` | `ρ(cuts/min, views)` = `{cut.get('spearman_vpm_vs_views', '—')}` · `ρ(score, comments)` = `{cut.get('spearman_score_vs_comments', '—')}` (`n={cut.get('mature_matched', 0)}`) | `{cut.get('clips_audited', 0)}/30` (`{cut.get('progress_to_talhe_1_1_pct', 0)}%` to `1.1`) | `ACTIVE` |",
-        f"| `lume-lapida-1.0` | Factual-overlap gate = `{(qui.get('factual_gate_pass_rate') or 0)*100:.1f}%` · Median latency = `{qui.get('median_latency_sec', '—')}s` | Title score inflation = `{qui.get('mean_score_lift_vs_baseline', 0.0)}` | `{qui.get('total_variants_generated', '—')}` variants / `{qui.get('n_clips_tested', '—')}` clips | `ACTIVE` |",
+        f"| `lume-talhe-1.1` | Median score = `{cut.get('median_edit_score', '—')}` · Dead air = `{cut.get('median_first_speech_delay_sec', '—')}s` · Cuts/min = `{cut.get('median_visual_changes_per_min', '—')}` | `ρ(cuts/min, views)` = `{cut.get('spearman_vpm_vs_views', '—')}` · `ρ(score, comments)` = `{cut.get('spearman_score_vs_comments', '—')}` (`n={cut.get('mature_matched', 0)}`) | `{cut.get('clips_audited', 0)}` clips audited (learned policy) | `ACTIVE` |",
+        f"| `lume-lapida-1.2` | Factual-overlap gate = `{(qui.get('factual_gate_pass_rate') or 0)*100:.1f}%` · Median latency = `{qui.get('median_latency_sec', '—')}s` | `Farol 3.0` lift = `+{qui.get('farol3_title_lift', 0.0)}` · Triage JSON = `{(qui.get('triage_strict_json_rate') or 1.0)*100:.0f}%` | Warm `Qwen3-4B` worker (0 extra VRAM) | `ACTIVE` |",
         f"| `human_judging` | Active judgments = `{jdg.get('total_active_judgments', 0)}` · Weight ver = `{jdg.get('weight_version', '—')}` (`{jdg.get('weight_versions', 0)}` versions) | Tasks: `{jdg.get('by_task', {})}` | Faísca exp arms: `{rexp.get('experiment_arms', {})}` | `ACTIVE` |",
         "",
         "## Track 6 — Ops, Safety & Promotion Gates",

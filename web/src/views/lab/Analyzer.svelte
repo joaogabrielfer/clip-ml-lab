@@ -133,7 +133,7 @@
 
   <section class="out" aria-live="polite" aria-label="Resultado">
     {#if !r}
-      <p class="quiet">Escolha um exemplo ou cole título e transcrição. O Prism Sieve 1.2 dá uma nota de 0 a 100 calibrada fora da amostra e mostra o que puxou a nota.</p>
+      <p class="quiet">Escolha um exemplo ou cole título e transcrição. O Lume Bateia 1.3 dá uma nota de 0 a 100 calibrada fora da amostra e mostra o que puxou a nota.</p>
     {:else}
       <div class="score">
         <p class="num"><strong>{r.viral_score_0_100.toFixed(0)}</strong><span>de 100</span></p>
@@ -174,7 +174,7 @@
       {:else}
         <p class="ok">Sem avisos: abertura limpa, ritmo legível e título ancorado na fala.</p>
       {/if}
-      <p class="fine">Para a nota do campeão Prism Oracle 2.0 (GPU, ~0,25 s): <code>.venv/bin/python scripts/score_v2_0.py --title "…" --transcript-file corte.txt --duration {Math.round(lab.duration)}</code></p>
+      <p class="fine">Para a nota do campeão Lume Farol 3.0 (GPU, via worker): <code>./lume score --title "…" --transcript-file corte.txt --duration {Math.round(lab.duration)}</code></p>
     {/if}
   </section>
 </div>

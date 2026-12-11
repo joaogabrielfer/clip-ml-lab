@@ -16,7 +16,7 @@
 <div class="intro">
   <h1>Bancada</h1>
   <p>
-    O antigo pré-avaliador de cortes, agora com o Prism Sieve 1.2 (o mesmo código da linha de comando). Roda nesta máquina: o vídeo nunca sai do
+    O antigo pré-avaliador de cortes, agora com o Lume Bateia 1.3 (o mesmo código da linha de comando). Roda nesta máquina: o vídeo nunca sai do
     navegador, e só título e transcrição vão para o servidor local.
   </p>
 </div>

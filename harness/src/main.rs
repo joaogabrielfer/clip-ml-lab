@@ -250,7 +250,7 @@ fn cmd_package(root: &Path, args: &[String]) -> i32 {
             }
             "--lang" if i + 1 < args.len() => { lang = args[i + 1].clone(); i += 2; }
             "--run-id" if i + 1 < args.len() => { run_id = Some(args[i + 1].clone()); i += 2; }
-            "--video-id" if i + 1 < args.len() => { video_id = Some(args[i + 1].clone()); i += 2; }
+            "--video-id" | "--source-group" if i + 1 < args.len() => { video_id = Some(args[i + 1].clone()); i += 2; }
             "--source-lane" if i + 1 < args.len() => { source_lane = Some(args[i + 1].clone()); i += 2; }
             "--rewrite-titles" => { rewrite_titles = true; i += 1; }
             "--no-worker" => { warm_worker = false; i += 1; }
@@ -330,7 +330,7 @@ fn cmd_publish(root: &Path, args: &[String]) -> i32 {
             "--remote-id" if i + 1 < args.len() => { remote_id = args[i + 1].clone(); i += 2; }
             "--remote-url" if i + 1 < args.len() => { remote_url = Some(args[i + 1].clone()); i += 2; }
             "--source-lane" if i + 1 < args.len() => { source_lane = Some(args[i + 1].clone()); i += 2; }
-            "--video-id" if i + 1 < args.len() => { video_id = Some(args[i + 1].clone()); i += 2; }
+            "--video-id" | "--source-group" if i + 1 < args.len() => { video_id = Some(args[i + 1].clone()); i += 2; }
             "--title" if i + 1 < args.len() => { title = Some(args[i + 1].clone()); i += 2; }
             "--duration" if i + 1 < args.len() => { duration_sec = args[i + 1].parse::<f64>().ok(); i += 2; }
             "--run-id" if i + 1 < args.len() => { run_id = Some(args[i + 1].clone()); i += 2; }
@@ -456,8 +456,8 @@ USAGE:
 UNIFIED ORCHESTRATOR (Single Front Door for Agents & Humans):
   mcp                    Start native Rust stdio MCP server (6 typed workflow tools)
   plan       [args...]   Start daily run: warm GPU worker -> Veio discovery + Farol mining -> Vault
-  package    [args...]   Pre-render gate: Farol 2.3 + Bateia 1.3 + optional Lapida + MANDATORY DB log
-  inspect    [args...]   Post-render QA: Talhe + prosody_json + mandatory DB log + auto-archive .mp4
+  package    [args...]   Pre-render gate: Farol 3.0 + Bateia 1.3 + optional Lapida 1.2 + MANDATORY DB log
+  inspect    [args...]   Post-render QA: Talhe 1.1 + Stage-2 Fusion + prosody_json + DB log + auto-archive .mp4
   publish    [args...]   Close loop: link remote_id + inherit Vault state + log Veio selected feedback
   engage     [args...]   Free GPU VRAM -> Lume Faisca daily comment-reply queue (control_holdout safe)
   vault      [args...]   Inspect The Vault (<1ms native SQLite: policy, runs & per-clip event trace)
@@ -473,11 +473,11 @@ DIRECT MODEL TOOLS:
   scan       [args...]   Lume Bateia Scan  — <0.2s sliding-window scanner on long transcripts
   fast-score [args...]   Lume Bateia Rust  — <0.1ms native Rust scorer (zero Python startup!)
   sieve      [args...]   Lume Bateia 1.3   — Teacher-distilled CPU filter (proposals, SRT, A/B)
-  score      [args...]   Lume Farol 2.3    — Champion GPU predictor + P(>=3k) breakout
-  worker     [--port]    Warm GPU daemon   — Keeps Qwen3-4B loaded in VRAM (~200ms/clip scoring)
-  duel       [args...]   Lume Quilate 1.0  — Head-to-head A/B semantic tie-breaker (GPU)
-  hook       [args...]   Lume Lapida 1.1   — Grounded hook/title writer (Farol-reranked via worker)
-  cut        [args...]   Lume Talhe 1.0    — Post-edit .mp4 pacing, audio, prosody & safe-zone critic
+  score      [args...]   Lume Farol 3.0    — Champion 5-branch GPU predictor + P(>=3k) breakout
+  worker     [--port]    Warm GPU daemon   — Keeps Qwen3-4B loaded in VRAM (Farol 3.0 + Lapida 1.2)
+  duel       [args...]   Lume Quilate 1.1  — Head-to-head A/B semantic tie-breaker (GPU)
+  hook       [args...]   Lume Lapida 1.2   — Grounded hook/title writer & triage (warm Qwen3-4B worker)
+  cut        [args...]   Lume Talhe 1.1    — Data-learned post-edit .mp4 pacing, audio & prosody critic
   reply      [args...]   Lume Faisca 1.0   — Grounded PT-BR comment replies & Target Scorer queue
 
 BENCHMARKING, CLOUD & CI:
@@ -489,7 +489,8 @@ BENCHMARKING, CLOUD & CI:
   check                  Run full CI suite (audit + pytest + cargo test)
   doctor                 Run repo hygiene, sterilization & storage guard checks
   clean                  Purge caches & verify zero residual media files
-  daily | intraday | grade | harvest       Telemetry snapshot, grading & twice-weekly harvest"#
+  daily | intraday | grade | harvest       Telemetry snapshot, grading & twice-weekly harvest
+  studio-ingest <file> | curves            Ingest TikTok Studio retention/active-hours & show curves"#
     );
 }
 
@@ -624,7 +625,7 @@ mod tests {
         let _ = fs::remove_file(&tmp);
         let v = Vault::open(&tmp).expect("open temp vault");
         v.ensure_run("run-test-1", "lume-policy-2.0", Some(&json!({"k": 1}))).unwrap();
-        v.record_prediction("clip_1", "lume-farol-2.3", 82.4, "A", Some(2.5)).unwrap();
+        v.record_prediction("clip_1", "lume-farol-3.0", 82.4, "A", Some(2.5)).unwrap();
         v.upsert_clip_state(
             "clip_1",
             Some("run-test-1"),
@@ -633,7 +634,7 @@ mod tests {
             Some("Test clip"),
             Some(68.0),
             ClipStage::Packaged,
-            Some("lume-farol-2.3"),
+            Some("lume-farol-3.0"),
             Some(82.4),
             Some("A"),
             Some(0.091),

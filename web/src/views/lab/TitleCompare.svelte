@@ -51,7 +51,7 @@
         </li>
       {/each}
     </ol>
-    <p class="fine">Títulos muito parecidos empatam: o Sieve mede estilo e gancho, não o assunto. Para desempate semântico use o Prism Duel 1.0 (<code>scripts/judge_v3.py</code>) ou mande o par para a fila “Cortes” do Julgar.</p>
+    <p class="fine">Títulos muito parecidos empatam: a Bateia mede estilo e gancho, não o assunto. Para desempate semântico use o Lume Quilate 1.1 (<code>./lume duel</code>) ou mande o par para a fila “Cortes” do Julgar.</p>
   {/if}
 </section>
 

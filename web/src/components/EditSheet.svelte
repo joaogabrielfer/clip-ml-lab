@@ -105,7 +105,7 @@
     <h2 id="edit-title">Reescrever resposta</h2>
     <span class="gold-pill">Exemplo ouro</span>
   </div>
-  <p class="sub">Fica salva para ensinar seu tom ao Prism Reply. Nada é postado.</p>
+  <p class="sub">Fica salva para ensinar seu tom ao Lume Faísca. Nada é postado.</p>
 
   <div class="ctx-box">
     <div class="ctx-top">

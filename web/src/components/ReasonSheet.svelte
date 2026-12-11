@@ -41,7 +41,7 @@
 <div class="scrim" onclick={onCancel} aria-hidden="true"></div>
 <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="why-title" onkeydown={onKey} tabindex="-1" bind:this={sheet}>
   <h2 id="why-title">Por que nenhuma presta?</h2>
-  <p class="sub">Os próximos rascunhos do Prism Reply evitam esses problemas. Marque rápido ou salve direto.</p>
+  <p class="sub">Os próximos rascunhos do Lume Faísca evitam esses problemas. Marque rápido ou salve direto.</p>
 
   {#if textA || textB}
     <div class="ref-strip">

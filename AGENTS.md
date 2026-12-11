@@ -60,6 +60,7 @@ Only ML models carry archetypes (**`Lume <Archetype> <MAJOR>.<MINOR>`**, machine
 5. **Reply interventions are post-treatment:** Never feed reply counts/likes into `Lume Farol`. Use `comments_db.py --export-treatment` only for same-treatment pair filtering or subtracting `tau_hat`, and never reply on `control_holdout` clips.
 6. **Reply-target features must be decision-time consistent:** Use likes/day, clip comment volume, clip age at comment, and provocation/side-taking flag on fixed 72h labels (untreated clips only).
 7. **Owner judgments are a signal, not ground truth:** Human labels carry Beta-shrinkage weights re-estimated from matured real outcomes (`judge_weights.py`). Never hard-code owner labels as ground truth.
+8. **Experiment aggressively on low-cost training runs & follow the `Farol 4.0` blueprint:** When training `Farol 3.1+` / `4.0` (where cost is mainly time on local GPU or free cloud tier), run wide ablation sweeps, test bold TikTok-algorithm-aligned hypotheses, and iterate freely — promoting only challengers that beat all zero-leakage `./lume bench` gates. Always consult [`docs/FAROL-4-0-RESEARCH-BACKLOG.md`](docs/FAROL-4-0-RESEARCH-BACKLOG.md) before starting `Farol 3.1` / `3.2` / `4.0` training or multi-channel expansion.
 
 ---
 

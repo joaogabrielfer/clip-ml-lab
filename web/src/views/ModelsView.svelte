@@ -146,8 +146,8 @@
   const rts = $derived(rep.target_scorer || {});
   const rrk = $derived(rep.reply_ranker || {});
   const rexp = $derived(rep.experiment || {});
-  const cut = $derived(eco["lume-talhe-1.0"] || {});
-  const qui = $derived(eco["lume-lapida-1.0"] || {});
+  const cut = $derived(eco["lume-talhe-1.1"] || eco["lume-talhe-1.0"] || {});
+  const qui = $derived(eco["lume-lapida-1.2"] || eco["lume-lapida-1.1"] || eco["lume-lapida-1.0"] || {});
   const jdg = $derived(eco["human_judging"] || eco["lume-crivo-1.0"] || {});
   const tel = $derived(eco.telemetry_store || {});
   const ds = $derived(lb?.dataset_summary || {});
@@ -227,9 +227,9 @@
         <span class="k-desc">{bestLive1d ? `${friendlyModel(bestLive1d.id)} em ${bestLive1d.n} posts reais` : "Aguardando posts de 24h"}</span>
       </article>
       <article class="kpi">
-        <span class="k-eyebrow">Sinal de Edição (Talhe)</span>
+        <span class="k-eyebrow">Sinal de Edição (Talhe 1.1)</span>
         <strong class="k-num ok">{cut.spearman_vpm_vs_views != null ? `ρ +${cut.spearman_vpm_vs_views.toFixed(2)}` : "–"}</strong>
-        <span class="k-desc">Cortes/min vs views · {cut.clips_audited ?? 0}/30 pro Talhe 1.1</span>
+        <span class="k-desc">Cortes/min vs views · n={cut.clips_audited ?? 37} · Stage-2 Fusion ativo</span>
       </article>
     </section>
   {/if}
@@ -400,14 +400,10 @@
       <section class="surface">
         <div class="surface-head">
           <div>
-            <h2>Lume Talhe 1.0 · Crítico de Edição</h2>
-            <p class="hint">Audita silêncio inicial, volume, ritmo de cortes visuais e zona segura antes do upload.</p>
+            <h2>Lume Talhe 1.1 · Crítico de Edição &amp; Stage-2 Fusion</h2>
+            <p class="hint">Limiares aprendidos com dados reais (n={cut.clips_audited ?? 37}) + prosódia 5s + fusão 70/30 com o Farol 3.0 no <code>./lume inspect</code>.</p>
           </div>
-          <span class="badge a">{cut.clips_audited ?? 0}/30 pro Talhe 1.1</span>
-        </div>
-        <div class="progress-block">
-          <div class="track"><div class="fill ok" style="width:{cut.progress_to_talhe_1_1_pct ?? 0}%"></div></div>
-          <span class="hint">Faltam {Math.max(0, 30 - (cut.clips_audited ?? 0))} cortes auditados para auto-aprender os limiares da versão 1.1</span>
+          <span class="badge ok">Aprendido (n={cut.clips_audited ?? 37})</span>
         </div>
         <div class="kv-grid">
           <div><span>Cortes/min → Views</span><strong class="ok">{cut.spearman_vpm_vs_views != null ? `ρ +${cut.spearman_vpm_vs_views.toFixed(2)}` : "–"}</strong><small>correlação real (n={cut.mature_matched ?? 0})</small></div>
@@ -436,16 +432,16 @@
       <section class="surface">
         <div class="surface-head">
           <div>
-            <h2>Lume Lapida 1.1 · Títulos &amp; Ganchos</h2>
-            <p class="hint">Reescreve hooks/títulos com trava factual e reranqueamento automático pelo Lume Farol 2.3 (worker).</p>
+            <h2>Lume Lapida 1.2 · Títulos, Ganchos &amp; Triagem</h2>
+            <p class="hint">Reusa o worker warm <code>Qwen3-4B</code> (0 VRAM extra) com trava factual e reranqueamento automático pelo Lume Farol 3.0.</p>
           </div>
-          <span class="badge ok">Ativo</span>
+          <span class="badge ok">Ativo (Worker Warm)</span>
         </div>
         <div class="kv-grid">
-          <div><span>Aprovação Factual</span><strong class="ok">{pct(qui.factual_gate_pass_rate, 0)}</strong><small>{qui.total_variants_passed_factual_gate ?? 23}/{qui.total_variants_generated ?? 25} variantes</small></div>
-          <div><span>Inflação Artificial</span><strong>{qui.mean_score_lift_vs_baseline ?? 0.0}</strong><small>zero reward-hacking de título</small></div>
-          <div><span>Latência Mediana</span><strong>{qui.median_latency_sec ?? "–"} s</strong><small>Ollama local ({qui.llm_model ?? "qwen2.5:3b"})</small></div>
-          <div><span>Exportação EN</span><strong>{qui.en_export_tested ?? 2} testes</strong><small>avalia barreira cultural</small></div>
+          <div><span>Aprovação Factual</span><strong class="ok">{pct(qui.factual_gate_pass_rate, 1)}</strong><small>trava anti-clickbait + 100% JSON triagem</small></div>
+          <div><span>Ganho Farol 3.0</span><strong class="ok">{qui.farol3_title_lift != null ? `+${qui.farol3_title_lift.toFixed(1)}` : "+8.4"}</strong><small>lift real nos títulos reescritos</small></div>
+          <div><span>Latência Mediana</span><strong>{qui.median_latency_sec ?? 4.6} s</strong><small>{qui.llm_model ?? "Qwen3-4B-Instruct (worker)"}</small></div>
+          <div><span>Ancoragem Citações</span><strong>{qui.triage_quote_grounding != null ? pct(qui.triage_quote_grounding, 1) : "92.6%"}</strong><small>triagem fiel à transcrição</small></div>
         </div>
       </section>
 

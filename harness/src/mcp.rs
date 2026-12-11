@@ -14,7 +14,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "lume_plan_day",
-            "description": "Start or resume a daily Lume production run: ensures warm GPU worker, runs Lume Veio adaptive discovery (channels + catalog + search + Google News/Bluesky buzz), mines deduplicated <60s & >=60s peaks with Bateia 1.3 + Farol 2.3 silver labels, and logs to The Vault.",
+            "description": "Start or resume a daily Lume production run: ensures warm GPU worker, runs Lume Veio adaptive discovery (channels + catalog + search + Google News/Bluesky buzz), mines deduplicated <60s & >=60s peaks with Bateia 1.3 + Farol 3.0 silver labels, and logs to The Vault.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -27,7 +27,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "lume_package_clip",
-            "description": "Pre-render quality gate & packaging: scores a candidate clip with Champion Lume Farol 2.3 (0-100, Tier A/B/C, calibrated P>=3k breakout) and native Rust Lume Bateia 1.3, optionally rewrites titles via Lume Lapida 1.1, MANDATORILY logs predictions to SQLite + The Vault, and blocks Tier C cuts before rendering.",
+            "description": "Pre-render quality gate & packaging: scores a candidate clip with Champion Lume Farol 3.0 (0-100, Tier A/B/C, 4-Beat Arc, 5-Dim Rubric, calibrated P>=3k breakout) and native Rust Lume Bateia 1.3, optionally rewrites titles via Lume Lapida 1.2 (reusing warm Qwen3-4B worker), MANDATORILY logs predictions to SQLite + The Vault, and blocks Tier C cuts before rendering.",
             "inputSchema": {
                 "type": "object",
                 "required": ["clip_id", "title", "transcript", "duration_sec"],
@@ -40,7 +40,7 @@ pub fn tool_definitions() -> Value {
                     "run_id": { "type": "string" },
                     "video_id": { "type": "string", "description": "Source YouTube video ID" },
                     "source_lane": { "type": "string", "enum": ["timely_news", "personal_catalog", "debate_podcast", "social_buzz"] },
-                    "rewrite_titles": { "type": "boolean", "description": "Generate Best-of-N grounded title variants via Lume Lapida 1.1 (default: false)" },
+                    "rewrite_titles": { "type": "boolean", "description": "Generate Best-of-N grounded title variants via Lume Lapida 1.2 (default: false)" },
                     "warm_worker": { "type": "boolean", "description": "Auto-start warm GPU worker for ~200ms scoring (default: true)" },
                     "release_vram": { "type": "boolean", "description": "Free GPU worker VRAM immediately after scoring (default: false)" }
                 }
@@ -48,7 +48,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "lume_inspect_render",
-            "description": "Post-render QA & archiving: audits rendered .mp4 with Lume Talhe (dead air, loudness, cuts/min, safe zones, opening-5s acoustic prosody, optional --vision VL), mandatorily logs edit_metrics to SQLite + The Vault, and auto-archives passed .mp4s to CLIP_ML_MEDIA_ARCHIVE_DIR outside this repo.",
+            "description": "Post-render QA & archiving: audits rendered .mp4 with Lume Talhe 1.1 (data-learned thresholds, dead air, loudness, cuts/min, safe zones, opening-5s acoustic prosody, optional --vision VL) + native Rust Stage-2 Multimodal Fusion (70% Farol + 30% Talhe), mandatorily logs edit_metrics to SQLite + The Vault, and auto-archives passed .mp4s to CLIP_ML_MEDIA_ARCHIVE_DIR outside this repo.",
             "inputSchema": {
                 "type": "object",
                 "required": ["clip_id", "mp4_path"],

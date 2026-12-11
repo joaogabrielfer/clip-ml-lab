@@ -211,7 +211,7 @@ impl Orchestrator {
         }))
     }
 
-    /// 2. `package_clip`: Farol 2.3 + native Rust Bateia 1.3 + optional Lapida 1.1 + MANDATORY SQLite log + Tier C gate.
+    /// 2. `package_clip`: Farol 3.0 + native Rust Bateia 1.3 + optional Lapida 1.2 + MANDATORY SQLite log + Tier C gate.
     pub fn package_clip(&self, input: PackageInput) -> Result<PackageOutput> {
         if input.clip_id.trim().is_empty() {
             return Err(LumeError::Validation("clip_id cannot be empty".into()));
@@ -228,7 +228,7 @@ impl Orchestrator {
             .hub
             .bateia_score(&input.title, &input.transcript, input.duration_sec)?;
 
-        // Champion Lume Farol 2.3 (warm GPU worker or cold fallback)
+        // Champion Lume Farol 3.0 (warm GPU worker or cold fallback)
         let farol_req = FarolRequest {
             clip_id: input.clip_id.clone(),
             title: input.title.clone(),
@@ -239,7 +239,7 @@ impl Orchestrator {
         };
         let farol = self.hub.farol_score(&farol_req, input.warm_worker)?;
 
-        // Optional Lapida 1.1 title rewrite (auto-reranks via warm Farol worker)
+        // Optional Lapida 1.2 title rewrite (reuses warm Qwen3-4B worker + auto-reranks via Farol 3.0)
         let lapida_titles = if input.rewrite_titles {
             let args = vec![
                 "--mode".into(),

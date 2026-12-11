@@ -11,7 +11,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 1 (Production)** | Multi-source ingestion, pre-publication stylometry (33 features), intra-stratum pair generation, L2 pairwise logistic ranker, OOF score calibration, CPU transcript scanner, and Champion-vs-Challenger auto-improvement loop | `160+` mature primary-channel clips + `150+` public reference clips | `< 10 MB` disk · CPU only (`< 0.15s` inference) | Beat Random, Duration-Only, and Origin-Only baselines on both `GroupKFold` and source-disjoint temporal hold-out |
 | **Phase 2 (Planned)** | Quantized 3B–4B local LLM pre-filter & title/hook rewriter grounded in Phase 1 signals | Prompt templates anchored to validated hook/readability features | Local quantized model (4-bit) | Reduce manual curation time with zero factual hallucination |
-| **Prism Reply 1.0 (Draft Mode)** | Comment engagement: rule-based PT-BR comment triage, local-LLM grounded reply drafts with hard gates, randomized clip-level reply experiment, 3×/day intraday snapshots | Own-comment staging exports + external YouTube Shorts comments (`data/comments_telemetry.db`) | Stdlib + `yt-dlp` (collector runs on a tiny always-on host); optional local GPU for `Qwen3-4B` drafts | `Prism Reply 1.1` ranker only after `~50–100` graded interventions and beating the heuristic Best-of-N pick |
+| **Lume Faísca 1.0 (Draft Mode)** | Comment engagement: rule-based PT-BR comment triage, local-LLM grounded reply drafts with hard gates, randomized clip-level reply experiment, 3×/day intraday snapshots | Own-comment staging exports + external YouTube Shorts comments (`data/comments_telemetry.db`) | Stdlib + `yt-dlp` (collector runs on a tiny always-on host); optional local GPU for `Qwen3-4B` drafts | `Lume Faísca 1.1` ranker only after `~50–100` graded interventions and beating the heuristic Best-of-N pick |
 | **Phase 3 (Planned)** | Fine-tuned LoRA *Views Judge* / hook editor | `>= 400–500` clean, mature (`>= 48h`) labeled examples | Dependent on training target | Consistently outperform Phase 1 ranker on blind held-out splits without reward hacking |
 
 ---
@@ -154,22 +154,22 @@ Reported metrics: intra-stratum **Pairwise Accuracy** (with 1,000-sample bootstr
 
 ---
 
-## 7. Prism Reply — Comments Telemetry & Causal Reply-Lift Architecture
+## 7. `Lume Faísca` — Comments Telemetry & Causal Reply-Lift Architecture
 
 Full commands, staging-file format, and the daily loop live in [`docs/AGENT-INTEGRATION.md` §3B](docs/AGENT-INTEGRATION.md). This section covers the design invariants.
 
 ### 7.1 Storage Split
-* **`data/clip_telemetry.db`** (video grain): `clips`, `daily_metrics` (1×/day, unchanged), `predictions`, `edit_metrics`, and **`intraday_metrics`** (`(clip_id, observed_at_utc)` PK, unique per `(clip_id, slot_key)`; 10:00 / 16:00 / 21:00 America/Recife slots for clips `<= 7 days`, plus ad-hoc `pre_reply` / `assignment` points).
+* **`data/clip_telemetry.db`** (video grain): `clips`, `daily_metrics` (1×/day, unchanged), `predictions`, `edit_metrics`, `studio_analytics`, `channel_audience_analytics`, `lume_events`, `lume_clip_state`, `lume_runs`, and **`intraday_metrics`** (`(clip_id, observed_at_utc)` PK, unique per `(clip_id, slot_key)`; 10:00 / 16:00 / 21:00 America/Recife slots for clips `<= 7 days`, plus ad-hoc `pre_reply` / `assignment` points).
 * **`data/comments_telemetry.db`** (comment / intervention grain, gitignored): `comments`, `reply_drafts`, `our_replies` (with the T0 snapshot), `reply_outcomes` (`T+6h/24h/72h`, long format + `v_our_replies_wide` view), `comment_experiments`, `experiment_outcomes`, `external_channels`, `harvested_videos`. The two DBs join on exact `clip_id` / `remote_id`.
 
 ### 7.2 Experiment Design
 * **Unit:** clip. **Arms:** `treated` vs. `control_holdout` (control clips never receive replies; `--log-reply` hard-blocks them).
-* **Randomization:** stratified (Oracle tier × `<60s`/`>=60s`) permuted blocks (1 control per block of 4 = `25%`), seeded by a salted hash (reproducible, balanced at small N), immutable once written, run inside the daily queue in priority order so only clips we would actually reply to are randomized.
+* **Randomization:** stratified (`Lume Farol` tier × `<60s`/`>=60s`) permuted blocks (1 control per block of 4 = `25%`), seeded by a salted hash (reproducible, balanced at small N), immutable once written, run inside the daily queue in priority order so only clips we would actually reply to are randomized.
 * **Estimand:** intent-to-treat difference in mean `log1p` growth of views/comments over `[assigned_at, assigned_at + h]`, anchored at assignment for **both** arms; bootstrap 95% CI, per-protocol variant, and a 12h pre-period placebo check. Reported only when each arm has `>= 5` clips.
 * **Missed slots:** checkpoints lock only once an observation exists at/after the target time and are linearly interpolated between bracketing observations (`method` + `bracket_gap_hours` stored).
 
 ### 7.3 Reply Generation Guardrails
-* No fine-tuning (lesson from `prism-duel-1.0-qlora`). Local LLM (Ollama `qwen2.5:3b` default; `.venv` `Qwen3-4B-Instruct-2507` recommended) prompted with the most relevant transcript window, the post caption, synthetic seed few-shots, and optional locally mined style anchors (`creator_reply` first; calm, liked `viewer_reply` thread replies as fallback). Anchors are tone references only and the anti-copy gate rejects drafts that reuse them.
+* No fine-tuning (lesson from `lume-quilate-1.0-qlora`). Local LLM (Ollama `gemma2:9b` default; `.venv` `Qwen3-4B-Instruct-2507` fallback) prompted with the most relevant transcript window, the post caption, synthetic seed few-shots, and optional locally mined style anchors (`creator_reply` first; calm, liked `viewer_reply` thread replies as fallback). Anchors are tone references only and the anti-copy gate rejects drafts that reuse them.
 * Deterministic naturalizer (lowercase sentence starts for common words, no trailing period, dashes → commas) followed by hard gates: length `20–140` chars and `<= 2` sentences; PT-BR AI-cliché and formal-connective blocklist; persona boundary (never the speaker's first person); aggression, mocking laughter, spam, and low-content checks; grounding (no invented numbers, capitalized names, quotes, timecodes, or speaker-attributed claims absent from the transcript/caption; every content word of a declarative sentence must come from the clip or a page-discourse vocabulary, since comment words never ground a claim); page voice (no first-person plural or possessives, no unattributed political statements); anti-parroting, anti-few-shot-copying, and near-duplicate checks against recent replies; fluency (deterministic glued-noun check + per-sentence LLM grammar judge, fail-open).
 * Styles: `concrete_question`, `clip_detail_hook`, `light_banter`, plus `community_handoff` for viewer questions the clip cannot answer. Ranking is category-aware and penalizes clip details that share no topic word with the comment.
 * Caps: `<= 5/day`, `<= 2/video`, `1/thread`; toxic and noise comments are never targets. Drafts are human-reviewed during the first 2–3 days; the scripts never post.
@@ -180,5 +180,5 @@ Full commands, staging-file format, and the daily loop live in [`docs/AGENT-INTE
 * L2 logistic probe, clip-grouped 5-fold CV with inside-fold scaling; low-value comments (slogans/praise, `<25` chars, noise, bare links) are filtered before scoring. Promotion gate: beat the current heuristic queue and a fitted likes-velocity model on PR-AUC(≥1) + PR-AUC(≥3) + PR-AUC(≥1 | likes ≤ 3).
 * Queue bar: `P(>=1 reply) >= 2 × base rate`; the daily queue is allowed to be empty.
 
-### 7.4 De-Confounding Contract for `Prism Oracle 2.1+`
-`Total Forecast = Prism Oracle (pre-publication clip score) + Expected Reply Lift (tau_hat / future reply-lift model)`. Oracle training uses `comments_db.py --export-treatment` labels only via `pair_allowed(..., "same_treatment")` or `deconfound_log_target(..., tau_hat)`, never as features.
+### 7.4 De-Confounding Contract for `Lume Farol`
+`Total Forecast = Lume Farol (pre-publication clip score) + Expected Reply Lift (tau_hat / future reply-lift model)`. `Lume Farol` training uses `comments_db.py --export-treatment` labels only via `pair_allowed(..., "same_treatment")` or `deconfound_log_target(..., tau_hat)`, never as features.

@@ -1,0 +1,95 @@
+# Lume Farol 4.0 — TikTok Algorithm Reverse-Engineering, Multi-Channel & Experimentation Blueprint
+
+**Status:** Persistent Research Backlog & Standing Training Directive (Active for `Farol 3.1` → `Farol 3.2` → `Farol 4.0+`)  
+**Scope:** Engineering memory for all future training sessions. Strictly public-repo sterilized (no private handles, personal names, or local paths).
+
+---
+
+## 1. Standing Experimentation Philosophy (All Future Model Training)
+
+Whenever training **`Lume Farol 3.1`**, **`Farol 3.2`**, **`Farol 4.0`**, or any companion model where compute cost is low (local GPU or free-tier cloud credits — i.e., mainly wall-clock time):
+
+1. **Explore aggressively, iterate freely:** Do **not** stop at the first working model. Run wide, structured hypothesis sweeps (feature engineering, prompt/rubric variants, loss functions, non-linear probes, GBDT/MLP/residual-adapter architectures, cascading heads, calibration methods, teacher mixtures, sample weighting).
+2. **Expect and welcome failed experiments:** It is explicitly acceptable to test unconventional ideas that fail, diagnose *why* they failed, and train another challenger. Keep a concise ablation table of every tested hypothesis so discoveries compound rather than repeat.
+3. **Hard scientific guardrails remain non-negotiable:** Every experiment is judged strictly on **zero-leakage** episode-grouped 5-Fold CV, source-disjoint blind temporal hold-out, channel-disjoint unseen creators, `>=60s` monetizable non-regression, calibration (ECE/Brier), and all 8 `./lume bench` promotion gates. Never promote a challenger that wins only by overfitting.
+
+---
+
+## 2. Reverse-Engineering the TikTok Distribution Algorithm (Core Thesis for `Farol 4.0`)
+
+TikTok's recommender does **not** evaluate clips with a single flat regression score. Empirically and architecturally (cascading multi-stage retrieval + real-time bandit pool escalation), a clip must clear **four distinct algorithmic gates**. `Lume Farol 4.0` should explicitly model each gate rather than collapsing everything into one noisy `log(views)` target:
+
+| Algorithmic Pool / Gate | What TikTok Measures in Real Time | Primary Failure Mode | What `Lume Farol 4.0` Must Predict & Optimize |
+| :--- | :--- | :--- | :--- |
+| **Gate 1 — Pool 1 (`0–300` views): Instant Scroll-Stop** | `retention_2s_pct`, `retention_5s_pct`, swipe-away rate in first 1–3s, audio/visual clarity | Opening silence, vague warm-up, low vocal energy, muddy visual framing, academic jargon in line 1 | **`P(retention_5s)` head** trained directly on TikTok Studio 2s/5s retention + **Opening-5s Multimodal Hook** (Whisper 5s audio emotion embeddings + `Qwen3.5-4B` opening keyframes + `Talhe 1.1` dead-air/motion) |
+| **Gate 2 — Pool 2 (`300–3k` views): Hold, Watch-Time & Rewatch** | `avg_watch_sec`, `completion_pct`, holding past `30s`/`60s` cliffs (`>=60s` Creator Rewards), rewatch/loop rate, low mid-clip drop-off slope | Mid-clip boredom plateau (long static shot + abstract detour), anticlimactic ending, bloated pacing | **`E[completion_pct]` & `E[avg_watch_sec]` heads** + **Second-by-Second Retention Drop-Off Detector** trained by aligning `studio_analytics.retention_curve_json` cliffs with transcript turns, silence gaps, and static shots |
+| **Gate 3 — Pool 3 (`3k–30k+` views): High-Intent Social & Cross-Bubble Contagion** | **Saves/Bookmarks**, **Shares (DM/WhatsApp)**, **Comment Depth & Back-and-Forth Threads** (higher weight than passive likes), **Follows per View**, engagement across *multiple* interest clusters | "Nice clip, scroll on" (agrees with choir only, zero urgency to share, save, or argue) | **`E[saves + shares]`, `E[comment_velocity]`, `P(breakout >= 3k)`** + **Virtual Brazilian Audience Panel** measuring both mean appeal AND **cross-persona polarization variance** (`supporter_share × skeptic_debate`) |
+| **Gate 4 — Long Tail (`Day 3–30`): Search & Topic Indexing** | `search_traffic_pct`, keyword match between spoken first 10s / cover text / caption and live TikTok search queries | Unsearchable vague titles ("ele falou tudo"), missing concrete entity/topic anchor | **Searchability & Evergreen Score** calibrated against `studio_analytics.search_traffic_pct` and `channel_audience_analytics.search_queries` |
+
+### Additional TikTok Mechanics to Reverse-Engineer & Model
+1. **Cascading Probability Fusion:** Test combining gate heads multiplicatively / log-additively:
+   $$\log \hat{S}_{\text{cascade}} = w_1 \log \hat{P}(\text{Gate 1: 5s Hold}) + w_2 \log \hat{P}(\text{Gate 2: Completion}) + w_3 \log \hat{P}(\text{Gate 3: Social Breakout}) + w_4 \hat{S}_{\text{search}}$$
+   A video with a 95/100 payoff but a 15/100 opening-5s hold dies in Pool 1 — multiplicative gating captures that bottleneck far better than an unweighted average.
+2. **Context-Debiased Residual Labels (Content Quality vs. Timing Luck):** Fit a lightweight nuisance model $\hat{y}_{\text{context}}$ from `(channel_id, published_hour, weekday, channel_7d_momentum, buzz_matched)` using `channel_audience_analytics.active_hours`. Train `Farol 4.0` on **residualized performance** so great clips posted at weak hours are not mislabeled, while a separate **Scheduling Optimizer** schedules posts `1–2h` before peak viewer windows.
+3. **Topic Saturation & Audience Fatigue Decay:** Compute cosine similarity between each candidate clip's embedding and the channel's last `7–14 days` of published clips. Test whether posting near-duplicate topics back-to-back triggers distribution cannibalization (and penalize overly redundant topics automatically in `./lume plan` / `./lume package`).
+4. **Loop / Rewatch Ending Mechanics:** Measure whether clips that end sharply on a punchline/twist or seamlessly bridge back into the opening claim earn higher `completion_pct` and `avg_watch_sec > duration_sec` (>100% rewatch!).
+5. **Length-Conditioned Thresholds (`<30s`, `30–59s`, `60–90s`, `90s+`):** TikTok benchmarks completion rate relative to duration peers, while `>=60s` clips compete on total watch seconds and Creator Rewards retention. Test explicit duration-conditioned calibration curves and gate thresholds per stratum.
+6. **Comment-Spark vs. View-Only Tradeoff Analysis:** Analyze empirically when high comment velocity lifts FYP distribution vs. when purely entertaining/relatable clips break out via high completion + shares with lower comment density.
+
+---
+
+## 3. Seven Concrete Technical Leaps to Benchmark for `Lume Farol 4.0`
+
+All designed for small-to-medium N (`500–2,500` clips) on a single local consumer GPU + free-tier cloud teacher extraction:
+
+1. **Channel-Conditioned Dual-Head `Farol 4.0` + Cross-Channel Router:**
+   - Factorize scoring into `Shared Multi-Channel Trunk` + shrunk per-channel residual adapter (`L2`-regularized toward `0` so new channels immediately inherit the full shared trunk and smoothly specialize as they reach `30–50+` mature clips).
+   - Enable a **Cross-Channel Clip Router** (`./lume route`) that scores a mined candidate across every active channel profile and recommends where it fits best.
+2. **Multi-Task TikTok Studio Retention & Engagement Heads:**
+   - Jointly predict `P(retention_5s)`, `E[completion_pct]`, `E[comment_velocity]`, `E[saves+shares]`, and `P(breakout >= 3k)` from frozen `Qwen3-4B` + cloud teacher distilled representations.
+   - Surface pre-render editorial diagnostics (e.g., *"strong 42% completion payoff, weak 5s hold -> tighten first 3 seconds"*).
+3. **"Virtual Brazilian Audience Panel" (Zero-Training Multi-Persona Logit Stress Test):**
+   - Score every clip via single-token Yes/No logits across 5 distinct PT-BR viewer personas (warm local `Qwen3-4B` or cloud teacher):
+     1. Everyday exhausted worker (practical relatability / daily life impact)
+     2. Skeptical / opposing-camp viewer (organic debate & comment-chain trigger)
+     3. Loyal aligned supporter (WhatsApp/DM share & save intent)
+     4. Fast pop-culture scroller (0–3s pattern-interrupt strength)
+     5. Non-political curious viewer (zero jargon, self-contained clarity)
+   - Extract both **persona means** and **cross-persona variance (`std`)** as zero-overfit viral contagion features.
+4. **True Multimodal Opening-5s Audio Emotion + Visual Attention (`$0` Local):**
+   - Extract **Whisper encoder embeddings** on `[0s, 5s]` (capturing vocal indignation, irony, laughter, pitch dynamics, cadence) + **`Qwen3.5-4B` visual keyframe embeddings** at `0.5s`, `2.5s`, `5.0s` (framing, eye contact, caption readability, motion) from the external media archive (`CLIP_ML_MEDIA_ARCHIVE_DIR`), fused with `Talhe 1.1` edit metrics in a learned Stage-2 Multimodal Probe.
+5. **Retention-Curve Aligned Second-by-Second Drop-Off Detector:**
+   - Align sharp drops in `studio_analytics.retention_curve_json` with transcript windows, pauses, and static-shot durations to build a pre-upload timestamped boredom/drop-off critic inside `./lume inspect`.
+6. **Context-Debiased Residual Labels + Active-Hours Scheduler:**
+   - Decouple content quality from upload-hour luck using `channel_audience_analytics.active_hours` and `veio_discoveries.buzz_matched`.
+7. **Uncertainty-Aware Portfolio Bandit (`Exploit + Smart Explore`):**
+   - Allocate daily slates via Contextual Thompson Sampling / UCB across topic/style/speaker embedding clusters (e.g., ~75–80% highest-expected-value Exploit + ~20–25% high-uncertainty Smart Explore) to permanently prevent single-style mode collapse while expanding the empirical frontier.
+
+---
+
+## 4. Multi-Channel Portfolio Plan (`Channel 1` + `Option 1` + `Option 3` Experiment)
+
+| Channel Slot (`channel_id`) | Concept & Strategic Role | ML & Data Role for `Farol 4.0` |
+| :--- | :--- | :--- |
+| **`primary` (Channel #1 — Active)** | Single-speaker flagship commentary channel (`6–9` clips/day, `>=40%` `>=60s`) | High-density baseline anchor; richest historical telemetry, Studio retention, and archived `.mp4` renders. |
+| **`multi_voice_hub` (Channel #2 — Option 1, Core Expansion)** | Multi-voice Brazilian radical-left / collective commentary hub (history, geopolitics, debates, analysis across 6–8+ speakers) | Unlimited daily `>=60s` source supply; highest zero-shot `Farol 3.0` transfer (`71%–76%`); teaches `Farol 4.0` **speaker-invariant** virality. |
+| **`everyday_econ_lab` (Channel #3 — Option 3, Experimental)** | Work, everyday economy, cost of living & mainstream pop-culture commentary (widest non-militant audience) | Deliberate **exploration & data-collection channel**: tests broad-audience relatability, comment polarity, and cross-niche transfer to make `Farol 4.0` dramatically stronger across all channels. |
+
+---
+
+## 5. Multi-Channel Engineering Checklist (To Execute Before Launching Channel #2 / #3)
+
+Before onboarding the new channels into production, `clip-ml-lab` needs a clean, backward-compatible multi-channel upgrade (all existing rows automatically default to `channel_id = 'primary'`):
+
+1. **SQLite Schema Migration (`scripts/telemetry_db.py` & `harness/src/vault.rs`):**
+   - Add `channel_id TEXT NOT NULL DEFAULT 'primary'` to `clips`, `lume_clip_state`, `lume_runs`, `studio_analytics`, and `channel_audience_analytics` (with composite indexes on `(channel_id, ...)`).
+   - Add `channel_id` to `comments_telemetry.db` (`comments`, `our_replies`, `comment_experiments`) so `Lume Faísca` maintains separate voice/caps/holdouts per channel.
+2. **Multi-Channel Configuration (`models/channels.example.json` + gitignored `data/channels.json`):**
+   - Per-channel config map: `channel_id`, `profile_url`, `source_channels`, `speaker_query`, `archive_dir`, `media_archive_subdir`, `used_windows_file`, `daily_ceiling`, `min_ge60_share`, `veio_lanes`.
+3. **Rust Harness & MCP CLI Flag (`--channel <id>`):**
+   - Support `--channel <id>` (default `primary`) across `./lume plan`, `./lume package`, `./lume inspect`, `./lume publish`, `./lume daily`, `./lume intraday`, `./lume studio-ingest`, `./lume curves`, `./lume engage`, `./lume vault`, and all 6 `./lume mcp` tools.
+   - Partition `data/staging/` outputs and `/storage` media archive paths cleanly by `channel_id` (e.g., `$CLIP_ML_MEDIA_ARCHIVE_DIR/<channel_id>/<clip_id>.mp4`) with zero collisions.
+4. **Per-Channel Views in Local Web Dashboard (`./lume web`):**
+   - Channel filter dropdown in Benchmarks, Logs, Curves, and Human Judging so performance, retention curves, and calibration can be inspected per channel or pooled.
+5. **External Agent Integration Templates:**
+   - Standardized per-channel agent workspace contract (pointing each channel's agent at the same `./lume` harness with its own `--channel <id>` and isolated `USED-WINDOWS.txt`).

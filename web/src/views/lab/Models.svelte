@@ -53,7 +53,7 @@
 {#if error}
   <p class="warn">{error}</p>
 {:else if reg}
-  <p class="lede">Família Prism, lida de <code>models/registry.json</code>. Todos os números vêm de validação agrupada por episódio, hold-out temporal cego e criadores que o modelo nunca viu.</p>
+  <p class="lede">Família Lume, lida de <code>models/registry.json</code>. Todos os números vêm de validação agrupada por episódio, hold-out temporal cego e criadores que o modelo nunca viu.</p>
   <div class="scroll">
     <table>
       <thead><tr><th>Modelo</th><th>Papel</th><th>Situação</th><th>Validação</th></tr></thead>
@@ -75,7 +75,7 @@
   </div>
 
   {#if tiers}
-    <h2>Prism Sieve 1.2 por faixa (fora da amostra)</h2>
+    <h2>Lume Bateia 1.3 por faixa (fora da amostra)</h2>
     <p class="lede">Cortear a faixa C poupa trabalho de edição: ela concentra os cortes que quase nunca passam de mil views.</p>
     <table class="tiers">
       <thead><tr><th>Faixa</th><th>Cortes</th><th>Views (média)</th><th>Views (mediana)</th><th>Comentários (média)</th><th>Passou de mil</th></tr></thead>

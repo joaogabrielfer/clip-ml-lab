@@ -34,7 +34,7 @@ All models share the **`Lume`** family (Brazilian *garimpo* / gemstone-craft sem
 | **Local Web Hub & Judging** | Unified local web dashboard (Benchmarks, Models, Logs, Roadmap, Julgar, Números, Bancada) with Beta-shrinkage learned owner trust weights | `./lume web [--lan]` / `./lume judge [--lan]` | **Active Local Hub** — local only, never posts (see §3C) |
 | **Evaluation & CI Suite** | 6-track zero-leakage benchmark + 8 promotion gates + Rust/Python CI + PMDC disagreement sampler | `./lume bench` · `./lume check` · `./lume self-improve` | **Active Governance** (`8/8` gates passing, `.github/workflows/ci.yml`) |
 
-> **Why `prism-duel-1.0-qlora` is NOT default:** On blind evaluation ([REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md)), `r=16` LoRA overfit noisy `3.2×` external pairs (`train 81.8%` vs. `val 50.7%`). Do **not** pass `--use-adapter` to `judge_v3.py` in production.
+> **Why `lume-quilate-1.0-qlora` is NOT default:** On blind evaluation ([REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md)), `r=16` LoRA overfit noisy `3.2×` external pairs (`train 81.8%` vs. `val 50.7%`). Do **not** pass `--use-adapter` to `judge_v3.py` in production.
 
 ---
 
@@ -43,14 +43,14 @@ All models share the **`Lume`** family (Brazilian *garimpo* / gemstone-craft sem
 For a multi-agent workflow (one high-reasoning **Editor-in-Chief** agent coordinating two lightweight **Scout** subagents) producing **6–9 clips/day**:
 
 ### Step 0 — Session GPU Worker Lifecycle & Source Discovery (`Lume Veio`)
-**Start of daily production session:** Fire up `./lume worker` **once** in the background (it holds `Qwen3-4B` + `Lume Farol 2.3` warm in VRAM so `scout`, `hook`, and `score` all run in `~200 ms/clip` instead of ~45s cold boot, and auto-exits after 20 min idle as a VRAM safety net):
+**Start of daily production session:** Fire up `./lume worker` **once** in the background (it holds `Qwen3-4B` + `Lume Farol 3.0` + `Lume Lapida 1.2` warm in VRAM so `scout`, `hook`, `package`, and `score` all run fast with zero extra VRAM instead of ~45s cold boot, and auto-exits after 20 min idle as a VRAM safety net):
 
 ```bash
 # 1. Start warm worker once at session start (idempotent: skips if already healthy)
 curl -sf http://127.0.0.1:8766/health >/dev/null || (nohup ./lume worker >/tmp/clip-ml-tmp/lume_worker.log 2>&1 &
   for _ in $(seq 1 45); do curl -sf http://127.0.0.1:8766/health >/dev/null && break; sleep 2; done)
 
-# 2. Run Lume Veio discovery + peak mining (0 LLM tokens, ~35s; attaches Farol 2.3 silver labels while worker is up)
+# 2. Run Lume Veio discovery + peak mining (0 LLM tokens, ~35s; attaches Farol 3.0 silver labels while worker is up)
 ./lume scout --mine-top 3 --out data/staging/daily_scout.json
 
 # 3. Log picked/skipped episodes for Lume Veio 2.0 training (50 ms)
@@ -71,7 +71,7 @@ Do **not** waste LLM tokens or search turns running ad-hoc `yt-dlp` sweeps. Pass
 2. **Personal, Informal & Deep Catalog (~35%):** Q&As, casual livestreams, older high-energy talks, humorous or pop-culture remarks (historically the strongest viral outliers).
 3. **Debates & External Podcast Appearances (~25%):** Guest interviews, panels, and debate exchanges (high conversational energy + visual variety).
 
-Finally, score every finalist with **`./lume score --clip-id <id> ... --log-prediction`** (`Lume Farol 2.3`, `~200 ms` via `./lume worker`, emitting `viral_score_0_100` + calibrated `p_breakout_3k`) before rendering.
+Finally, score every finalist with **`./lume package --clip-id <id> ...`** (or **`./lume score --clip-id <id> ... --log-prediction`**, running **`Lume Farol 3.0`** via `./lume worker`, emitting `viral_score_0_100` + calibrated `p_breakout_3k`) before rendering.
 
 ### Step 1 — Specialized Parallel Clip Extraction
 After `scan_transcript.py` pre-scores the chosen sources (`<0.2s` CPU, 0 LLM tokens), specialize the two lightweight scouts:
@@ -79,14 +79,14 @@ After `scan_transcript.py` pre-scores the chosen sources (`<0.2s` CPU, 0 LLM tok
 * **Scout #2 (`>=60s` Monetizable Narrative Scout):** Mines self-contained 60–95s arcs (clear 0–5s thesis → concrete everyday example → clean closing payoff) from the top `--window 70` hits.
 
 ### Step 2 — Automated Pre-Filter Before Editor Review
-Run **Ranker v2.2** on the scouts' combined `proposals.md` **before** waking the Editor-in-Chief:
+Run **Lume Bateia 1.3** (`./lume sieve --scouting-md`) on the scouts' combined `proposals.md` **before** waking the Editor-in-Chief:
 * Auto-reject or bounce **Tier C (`<40`)** proposals back to the scouts for a tighter `0–3s` opening cut.
 * Pass only **Tier A / Tier B finalists (`8–12` cuts)** to the Editor-in-Chief.
 
 ### Step 3 — Editor-in-Chief Final Daily Slate Rules
 * **Daily volume ceiling:** Target **6–9 clips/day** (avoid exceeding 9/day to prevent self-cannibalization in feed distribution and noisy ML labels).
 * **Format & source diversity:** Maintain **~40–50% monetizable `>=60s`** clips; publish at most **2–3 clips from the same source video per day**, staggered across morning, afternoon, and evening.
-* **Mandatory pre-publication logging:** Log every selected clip via `prediction_tracker.py --log` (both `ranker_v2.2` and `judge_v3.py`) **before publishing** so the twice-weekly calibration loop tracks `1d` (`24h`) and `1w` (`168h`) real outcomes automatically.
+* **Mandatory pre-publication logging:** Log every selected clip via **`./lume package`** (which runs `Lume Farol 3.0` + native Rust `Lume Bateia 1.3` and logs atomically to SQLite + The Vault) **before publishing** so the daily/weekly calibration loop tracks `1d` (`24h`) and `1w` (`168h`) real outcomes automatically.
 
 ---
 
@@ -106,82 +106,75 @@ python3 scripts/scan_transcript.py path/to/episode.clean.txt \
 python3 scripts/scan_transcript.py path/to/episode.clean.txt \
   --window 70 --top 8 --used-windows path/to/USED-WINDOWS.txt
 
-# 3. Optional Stage-1.5 local LLM narrative & comment-spark triage (requires local Ollama)
-python3 scripts/hook_studio.py --mode triage \
+# 3. Optional Stage-1.5 local LLM narrative & comment-spark triage (Lume Lapida 1.2 via warm Qwen3-4B worker)
+./lume hook --mode triage \
   --transcript-file path/to/episode.clean.txt --window 70 --top-scan 5
 ```
 
 ### Stage 1 — Pre-Edit Quality Gate (Kill or Re-Cut Tier C Before Rendering)
-Score all proposed cuts with **Ranker v2.2** before investing editing/rendering time:
+Score all proposed cuts with **Lume Bateia 1.3** before investing editing/rendering time:
 
 ```bash
-python3 scripts/score_candidates.py \
-  --model models/ranker_v2.json \
-  --scouting-md path/to/proposals.md
+./lume sieve --scouting-md path/to/proposals.md
 ```
 
 **Editorial decision rules:**
 * **Tier A (`>=70`) / Tier B (`40–69`):** Proceed to editing.
 * **Tier C (`<40`):** **Do not render as-is.** Either drop the cut, trim opening verbal filler/dead air (`0–3s`), or move the start timestamp to a stronger personal-stance, pop-culture, everyday-anchor, or binary-debate moment.
-* **Monetizable balance rule:** Do **not** optimize exclusively for 15–25s clips. Preserve strong `>=60s` output; Ranker v2.2 evaluates `<60s` and `>=60s` clips without penalizing length.
+* **Monetizable balance rule:** Do **not** optimize exclusively for 15–25s clips. Preserve strong `>=60s` output; `Lume Bateia 1.3` evaluates `<60s` and `>=60s` clips without penalizing length.
 
 ### Stage 2 — Semantic Tie-Breaker & Packaging (Optional on Close Calls)
 When choosing between two strong cuts or two hook/title angles:
 
 ```bash
-# Direct symmetric A/B comparison (position-debiased probability, ~0.3s on GPU)
-.venv/bin/python scripts/judge_v3.py \
+# Direct symmetric A/B comparison (Lume Quilate 1.1, position-debiased probability on GPU)
+./lume duel \
   --title "CANDIDATE A TITLE" --transcript "SPOKEN TRANSCRIPT A..." --duration 68 \
   --title-b "CANDIDATE B TITLE" --transcript-b "SPOKEN TRANSCRIPT B..." --duration-b 72
 
-# Grounded title/hook rewrites (blocks clickbait with factual-overlap gate)
-python3 scripts/hook_studio.py --mode rewrite --srt path/to/clip.srt --duration 68
+# Grounded title/hook rewrites (Lume Lapida 1.2: warm Qwen3-4B worker + Farol 3.0 reranking + factual gate)
+./lume hook --mode rewrite --srt path/to/clip.srt --duration 68
 
-# A/B compare title variants with Ranker v2.2
-python3 scripts/score_candidates.py --model models/ranker_v2.json \
-  --srt path/to/clip.srt --duration 68 --compare "TITLE A" "TITLE B"
+# A/B compare title variants with Lume Bateia 1.3
+./lume sieve --srt path/to/clip.srt --duration 68 --compare "TITLE A" "TITLE B"
 ```
 
 ### Stage 3 — MANDATORY Data-Gathering Protocol (Per-Clip + Daily SQLite Telemetry)
-To ensure **`v2.1`** and **`v2.2`** have clean growth trajectories (`1d → 3d → 7d → 30d`), source-lane attribution, and prospective predicted-vs-actual labels, the production agent MUST follow these checkpoints (A, A2, B, C, D; the comment-reply loop is in §3B):
+To ensure **`Lume Farol 3.1+`** has clean growth trajectories (`1d → 3d → 7d → 30d`), private TikTok Studio retention (`2s`/`5s`/`avg_watch`/`completion`), source-lane attribution, and prospective predicted-vs-actual labels, the production agent MUST follow these checkpoints (A, A2, B, C, D; the comment-reply loop is in §3B):
 
 **CRITICAL ID RULE:** Use the exact `folder` / `clip_id` name that will exist in the production archive so automatic matching across `own_channel.jsonl`, `prediction_calibration_log.jsonl`, and `data/clip_telemetry.db` succeeds 100%.
 
 #### Checkpoint A — Before Publishing Each Selected Clip (Log Pre-Publication Predictions)
 ```bash
-# 1. Score AND log automatically with Prism Oracle 2.0 (~0.25s GPU)
-.venv/bin/python scripts/score_v2_0.py \
-  --clip-id "post-178-example-slug" \
+# Preferred (Unified Rust Orchestrator): scores Farol 3.0 + Bateia 1.3 + optional Lapida 1.2, logs SQLite + Vault, blocks Tier C
+./lume package \
+  --clip-id "post-210-example-slug" \
+  --title "FINAL PUBLISHED TITLE" \
+  --transcript-file path/to/clip.txt \
+  --duration 68.0 \
+  --source-lane "personal_catalog"
+
+# Direct model CLI alternative (auto-resolves Champion Lume Farol 3.0):
+./lume score \
+  --clip-id "post-210-example-slug" \
   --title "FINAL PUBLISHED TITLE" \
   --transcript-file path/to/clip.txt \
   --duration 68.0 \
   --log-prediction
-
-# 2. Also log Prism Sieve 1.2 for head-to-head prospective grading (optional, recommended)
-python3 scripts/prediction_tracker.py --log \
-  --clip-id "post-178-example-slug" \
-  --folder "post-178-example-slug" \
-  --model-version "prism-sieve-1.2" \
-  --score 76.4 \
-  --tier A \
-  --title "FINAL PUBLISHED TITLE" \
-  --duration 68.0
 ```
 
-#### Checkpoint A2 — After Rendering `.mp4` & BEFORE Uploading/Archiving (`Lume Talhe 1.0` Post-Edit QA + Opening-5s Prosody!)
-**Run right after rendering the final `.mp4` (and BEFORE upload cleanup)** so the editing agent catches technical/pacing flaws and logs `edit_metrics` + `prosody_json` (opening-5s pitch variance `F0`, voiced ratio, energy ratio, syllable rate) permanently into SQLite:
+#### Checkpoint A2 — After Rendering `.mp4` & BEFORE Uploading/Archiving (`Lume Talhe 1.1` Post-Edit QA + Opening-5s Prosody + Stage-2 Fusion!)
+**Run right after rendering the final `.mp4` (and BEFORE upload cleanup)** so the editing agent catches technical/pacing flaws, computes **Stage-2 Multimodal Fusion** (`70%` Vault `Farol 3.0` + `30%` `Talhe 1.1` → `stage2_fused_score_0_100`), logs `edit_metrics` + `prosody_json` permanently into SQLite, and auto-archives `PASS`/`WARN` renders to `$CLIP_ML_MEDIA_ARCHIVE_DIR`:
 ```bash
-# Fast deterministic audio + opening-5s prosody + visual + safe-zone critic (~2s CPU, 0 temp files)
-./lume cut path/to/rendered_clip.mp4 \
-  --clip-id "post-178-example-slug" --log-db
+# Preferred (Unified Rust Orchestrator — Talhe 1.1 + prosody + Stage-2 Fusion + Vault + auto-archive .mp4)
+./lume inspect path/to/rendered_clip.mp4 --clip-id "post-210-example-slug"
 
-# Optional Layer-2 multimodal visual critique (framing, captions, scroll-stop via Qwen3.5-4B VL)
-./lume cut path/to/rendered_clip.mp4 \
-  --clip-id "post-178-example-slug" --log-db --vision
+# Optional Layer-2 multimodal visual critique (framing, captions, scroll-stop via Qwen3.5-4B VL; auto-releases worker VRAM)
+./lume inspect path/to/rendered_clip.mp4 --clip-id "post-210-example-slug" --vision
 ```
-* **`edit_status == FAIL` (or high-impact `WARN`):** Apply the machine-readable `edit_actions` (e.g., `trim_opening_silence`, `boost_audio_loudness`, `insert_visual_change` at exact `at_sec`, `raise_captions_above_bottom_ui`), re-render, and re-run `--log-db` so the final posted edit's metrics are stored.
-* **Adaptive editing policy (`models/edit_policy.json`):** The editing agent should read `models/edit_policy.json` before cutting/rendering. Once `>= 30` edit-tracked clips mature (`>= 24h`, currently `28/30`), `python3 scripts/analyze_edit.py --learn-policy` (also run automatically in `weekly_harvest.py`) updates thresholds empirically into **Lume Talhe 1.1** from real channel views & comments.
-* **Optional External Media Archive (for `Lume Farol 3.0+` Multimodal Training):** Never store `.mp4` files inside this repository. If `CLIP_ML_MEDIA_ARCHIVE_DIR` is configured in `.env` (an external directory strictly *outside* `clip-ml-lab`), the production agent should copy the final posted `.mp4` to `$CLIP_ML_MEDIA_ARCHIVE_DIR/<clip_id>.mp4` right after publishing instead of deleting it permanently — enabling retroactive opening-5s vision/audio extraction for `Lume Farol 3.0+` while keeping this repo 100% zero-media (`./lume doctor`).
+* **`edit_status == FAIL` (or high-impact `WARN`):** Apply the machine-readable `edit_actions` (e.g., `trim_opening_silence`, `boost_audio_loudness`, `insert_visual_change` at exact `at_sec`, `raise_captions_above_bottom_ui`), re-render, and re-run `./lume inspect` so the final posted edit's metrics are stored.
+* **Adaptive editing policy (`models/edit_policy.json`):** The editing agent should read `models/edit_policy.json` before cutting/rendering. **`Lume Talhe 1.1`** (`lume-talhe-1.1-n37`) uses data-learned thresholds from real channel views & comments and refreshes weekly via `python3 scripts/analyze_edit.py --learn-policy` (also run automatically in `weekly_harvest.py`).
+* **External Media Archive (for `Lume Farol 3.1+` Multimodal Training):** Never store `.mp4` files inside this repository. If `CLIP_ML_MEDIA_ARCHIVE_DIR` is configured in `.env` (an external directory strictly *outside* `clip-ml-lab`), `./lume inspect` automatically copies the final `PASS`/`WARN` `.mp4` to `$CLIP_ML_MEDIA_ARCHIVE_DIR/<clip_id>.mp4` — enabling retroactive opening-5s vision/audio extraction for `Lume Farol 3.1+` while keeping this repo 100% zero-media (`./lume doctor`).
 
 #### Checkpoint B — Right After Publishing Each Clip (Tag Source Lane & Remote ID in SQLite)
 Record the published platform ID/URL and which content lane the clip came from (`timely_news`, `personal_catalog`, or `debate_podcast`):
@@ -206,11 +199,12 @@ python3 scripts/telemetry_db.py --daily-snapshot
 * `clips` — `clip_id`, `folder`, `remote_id`, `remote_url`, `source_group`, `source_lane`, `title`, `duration_sec`, `duration_bucket`, `published_at`, `comment_spark_proxy`, acoustic hook fields.
 * `daily_metrics` — `(clip_id, observed_date)` primary key with `age_hours`, `views`, `likes`, `comments`, `shares`, `saves`, `avg_watch_sec`, `completion_pct`, `new_followers` (enables full Day-1 vs Day-3 vs Day-7 growth-curve analysis).
 * `predictions` — `(clip_id, model_version)` primary key with `predicted_score_0_100`, `predicted_tier`, locked `d1_*` / `w1_*` actuals, residual errors (`d1_error_pct`, `w1_error_pct`), and `growth_1d_to_1w`.
-* `intraday_metrics` — `(clip_id, observed_at_utc)` primary key, unique per `(clip_id, slot_key)`; `slot_label` (`10:00` / `16:00` / `21:00` America/Recife, or ad-hoc `pre_reply` / `assignment`), `remote_id`, `age_hours`, `views`, `likes`, `comments`, `shares`. Only clips aged `<= 7 days` (plus clips with open Prism Reply checkpoints). `daily_metrics` is untouched.
-* `edit_metrics` — `clip_id` primary key storing post-edit audio (`first_speech_delay_sec`, `overall_rms_db`, `longest_mid_silence_sec`, `clipping_ratio`), visual pacing (`visual_changes_per_min`, `longest_static_shot_sec`, `opening_3s_visual_motion`), TikTok UI safe-zone collision risks, `edit_score_0_100`, `edit_status`, and optional VL `vision_feedback_json`.
+* `intraday_metrics` — `(clip_id, observed_at_utc)` primary key, unique per `(clip_id, slot_key)`; `slot_label` (`10:00` / `16:00` / `21:00` America/Recife, or ad-hoc `pre_reply` / `assignment`), `remote_id`, `age_hours`, `views`, `likes`, `comments`, `shares`. Only clips aged `<= 7 days` (plus clips with open `Lume Faísca` checkpoints). `daily_metrics` is untouched.
+* `edit_metrics` — `clip_id` primary key storing post-edit audio (`first_speech_delay_sec`, `overall_rms_db`, `longest_mid_silence_sec`, `clipping_ratio`), visual pacing (`visual_changes_per_min`, `longest_static_shot_sec`, `opening_3s_visual_motion`), TikTok UI safe-zone collision risks, `edit_score_0_100`, `edit_status`, `prosody_json`, and optional VL `vision_feedback_json`.
+* `studio_analytics` & `channel_audience_analytics` — private TikTok Studio per-video retention (`retention_2s_pct`, `retention_5s_pct`, `avg_watch_sec`, `completion_pct`, `saves`, `new_followers`, `fyp_traffic_pct`, `search_traffic_pct`, `retention_curve_json`) and weekly channel audience active-hours heatmap, search queries & daily views trajectory (`./lume studio-ingest` + `./lume curves`).
 
 #### Checkpoint D — 3×/Day Intraday Snapshot (10:00 / 16:00 / 21:00 America/Recife)
-Headless, `~20s`, zero tokens, `--skip-download`, zero cookies. Captures active clips aged `<= 7 days` into `intraday_metrics` and locks any due Prism Reply `T+6h` / `T+24h` / `T+72h` checkpoints:
+Headless, `~20s`, zero tokens, `--skip-download`, zero cookies. Captures active clips aged `<= 7 days` into `intraday_metrics` and locks any due `Lume Faísca` `T+6h` / `T+24h` / `T+72h` checkpoints:
 ```bash
 python3 scripts/telemetry_db.py --intraday-snapshot
 ```
@@ -221,11 +215,11 @@ python3 scripts/telemetry_db.py --intraday-snapshot
 
 ---
 
-## 3B. `Prism Reply 1.0` — Comment Engagement & Causal Reply-Lift Protocol
+## 3B. `Lume Faísca 1.0` — Comment Engagement & Causal Reply-Lift Protocol
 
-**Goal:** reply selectively to **3–5 comments/day** (questions & constructive criticism first) in a calm, non-aggressive, ultra-natural PT-BR voice (lowercase sentence starts, short, no essay punctuation), as an **independent clips page** (never as the speaker), while measuring the **causal** effect of replying with a randomized control holdout so `Prism Oracle 2.1` stays free of post-treatment bias.
+**Goal:** reply selectively to **3–5 comments/day** (questions & constructive criticism first) in a calm, non-aggressive, ultra-natural PT-BR voice (lowercase sentence starts, short, no essay punctuation), as an **independent clips page** (never as the speaker), while measuring the **causal** effect of replying with a randomized control holdout so `Lume Farol` stays free of post-treatment bias.
 
-**Why no small-N LoRA fine-tuning:** `prism-duel-1.0-qlora` proved that LoRA on small N memorizes and turns robotic. Instead, Prism Reply uses a strong PT-BR local model (`gemma2:9b` default in Ollama after a 7-model local bake-off), subtext-first prompting (`leitura` → `respostas`) with PT-BR creator reply tips, paired owner gold-edit feedback from Prism Judge, category-routed styles, anti-template/grounding gates, an LLM relevance+fluency critic, and a learned **Best-of-N Reply Quality Ranker** (`scripts/train_reply_ranker.py` → `models/reply_ranker.json`, clip-grouped 5-fold CV on within-video real engagement pairs + weighted owner judgments).
+**Why no small-N LoRA fine-tuning:** `lume-quilate-1.0-qlora` proved that LoRA on small N memorizes and turns robotic. Instead, `Lume Faísca` uses a strong PT-BR local model (`gemma2:9b` default in Ollama after a 7-model local bake-off), subtext-first prompting (`leitura` → `respostas`) with PT-BR creator reply tips, paired owner gold-edit feedback from the local judging UI, category-routed styles, anti-template/grounding gates, an LLM relevance+fluency critic, and a learned **Best-of-N Reply Quality Ranker** (`scripts/train_reply_ranker.py` → `models/reply_ranker.json`, clip-grouped 5-fold CV on within-video real engagement pairs + weighted owner judgments).
 
 ### Data store: `data/comments_telemetry.db` (gitignored, separate from video telemetry)
 Joinable with `data/clip_telemetry.db` on exact `clip_id` / `remote_id`:
@@ -273,7 +267,7 @@ python3 scripts/analyze_comments.py
 Category × likes/thread-reply tables, creator-reply vs. no-reply thread comparison (matched by parent-likes bucket; observational only), speech-register profile (length p10/p50/p90, lowercase-start, question, no-final-period, laughter, emoji rates, top openers), Spearman of reply style features vs. reply likes, and mined few-shot **style anchors** → `data/reply_style_anchors.json` (gitignored: real third-party text).
 
 **Anchor sources (each anchor has `source`, `style`, `parent_category`, `reply_likes`, `followups_after`, `score`):**
-1. `creator_reply` (primary): human creator replies (own page or external channels) passing the Prism Reply voice/format gates. Always ranked first in prompts once they exist.
+1. `creator_reply` (primary): human creator replies (own page or external channels) passing the `Lume Faísca` voice/format gates. Always ranked first in prompts once they exist.
 2. `viewer_reply` (secondary/fallback, used while the page has never replied and external creator replies are rare): viewer-to-viewer thread replies, `20–140` chars, `>= 1` like (follow-ups add to the score, capped at 10), non-toxic, passing the same gates **plus** a stricter calm-voice filter: no profanity, first-person takes, sarcasm/condescension markers ("estude", "pensa um pouco"…), rhetorical jab questions (only open questions starting with onde/qual/como/o que… are kept), or capitalized names; threads with `> 40` replies are skipped as flame wars; max 20 per style.
 
 Style is inferred (`?` → `concrete_question`, laughter → `light_banter`, references to the speaker/clip → `clip_detail_hook`, else `light_banter`). Anchors are **tone references only**: the prompt tells the model not to reuse their phrases, and the `copied_fewshot_example` gate rejects drafts with Jaccard `>= 0.6` against any anchor.
@@ -281,7 +275,7 @@ Style is inferred (`?` → `concrete_question`, laughter → `light_banter`, ref
 ### Step 2 — Daily reply loop (draft mode for the first 2–3 days)
 ```bash
 # 1. Build today's queue: skips noise/insults/own/answered threads AND low-value comments (slogans/praise,
-#    <25 chars, bare links), ranks the rest by the Prism Reply Target Scorer P(>=1 viewer reply in 72h),
+#    <25 chars, bare links), ranks the rest by the Lume Faísca Target Scorer P(>=1 viewer reply in 72h),
 #    keeps only comments with P >= queue_min_score (2x base rate, ~0.34), applies caps (<=5/day, <=2/video,
 #    1/thread), randomizes newly reached clips (25% control_holdout -> skipped) and drafts 3 styles each
 #    (+ community_handoff for viewer questions). THE QUEUE MAY BE EMPTY: that is the intended outcome on days
@@ -309,7 +303,7 @@ python3 scripts/comments_db.py --log-reply --clip-id "post-178-example-slug"   -
 * **Autonomy switch:** after 2–3 days of reviewed drafts with near-zero edits, the agent may post the top candidate directly, but must still run `--log-reply` for every post. This script never posts on its own.
 * **Never reply on `control_holdout` clips** (`--log-reply` hard-blocks them, even with `--force-caps`). Do not skip queue items to "choose" clips; the queue order is the randomization order.
 
-### Step 2B — `Prism Reply Target Scorer` (which comments are worth replying to)
+### Step 2B — `Lume Faísca` Target Scorer (which comments are worth replying to)
 Data-driven target selection, trained on own-channel comment threads (`scripts/reply_target.py` = stdlib features + scoring; `scripts/train_reply_target.py` = NumPy trainer; artifact `models/reply_target_scorer.json`, weights/metrics only, **no comment text**).
 
 ```bash
@@ -339,16 +333,16 @@ python3 scripts/analyze_comments.py --what-gets-replies   # human-review breakdo
 * **What gets replies (own data, 72h label, untreated):** base 17%; `provocation` 41% (2.4×, mean 5.9 replies), `side_taking_debate` 29%, contradiction markers 60% (small n), comments `<25` chars 8.5%, praise markers 9%, noise 0%. Within every likes bucket, provocation/side-taking comments get replies more often than others (0 likes: 19% vs 10%). Plain questions (once provocations are split out) are only 13.5%.
 * **Known limits:** small N (~92 positives), likes partly reflect replies (reverse causality), and only ~23 comments younger than 72h exist to validate the fresh-comment regime directly. Re-fit weekly; the gate keeps the previous behavior if a re-fit loses.
 
-### Step 3 — Causal measurement & de-confounding for `Prism Oracle 2.1`
+### Step 3 — Causal measurement & de-confounding for `Lume Farol`
 ```bash
 python3 scripts/comments_db.py --update-outcomes          # also run automatically by --intraday-snapshot
 python3 scripts/comments_db.py --lift-report              # tau_hat per horizon (ITT + per-protocol, bootstrap CI, 12h pre-period placebo)
 python3 scripts/comments_db.py --export-treatment data/reply_treatment_labels.json
 ```
 * `tau_hat(h) = mean log-growth(treated) − mean log-growth(control)` over `[assignment, assignment + h]`; reported only when each arm has `>= 5` clips.
-* **Zero leakage:** reply counts, reply likes and thread activity are **never** `Prism Oracle` input features.
-* **Oracle 2.1 training options** (helpers in `comments_db.py`): `pair_allowed(status_a, status_b, "same_treatment")` keeps only treated-vs-treated / untreated-vs-untreated pairs (untreated = `none` + `control_holdout`); or `deconfound_log_target(log_target, status, tau_hat)` subtracts the estimated lift from treated (and historically replied) clips before pairing.
-* **Modular forecast:** `Total Forecast = Prism Oracle (pre-publication clip score) + Expected Reply Lift (tau_hat / future Prism Reply lift model)`, kept additive and separately versioned.
+* **Zero leakage:** reply counts, reply likes and thread activity are **never** `Lume Farol` input features.
+* **`Lume Farol` training options** (helpers in `comments_db.py`): `pair_allowed(status_a, status_b, "same_treatment")` keeps only treated-vs-treated / untreated-vs-untreated pairs (untreated = `none` + `control_holdout`); or `deconfound_log_target(log_target, status, tau_hat)` subtracts the estimated lift from treated (and historically replied) clips before pairing.
+* **Modular forecast:** `Total Forecast = Lume Farol (pre-publication clip score) + Expected Reply Lift (tau_hat / future Lume Faísca lift model)`, kept additive and separately versioned.
 
 ### Step 4 — Weekly external comment harvest (YouTube Shorts)
 Runs automatically inside `weekly_harvest.py` (`--comments-max-videos 24`, `--skip-comments` to disable), or manually:
@@ -364,14 +358,14 @@ Public `yt-dlp --write-comments --skip-download -J` (nothing written to disk) ov
 
 ---
 
-## 3C. `Prism Judge 1.0` — Human-in-the-Loop Judging (owner labels with learned trust)
+## 3C. Human-in-the-Loop Judging (owner labels with learned trust)
 
-Local web app where the owner judges ~50 items/day (~5 s each) on desktop (keys `1`–`5`, `N` nenhuma presta, `X` não responderia, `E` reescrever, `S` pular, `Z` desfazer) or phone (thumb bar + swipe). Full design and open questions: [`REPORTS/09-prism-judge.md`](../REPORTS/09-prism-judge.md).
+Local web app where the owner judges ~50 items/day (~5 s each) on desktop (keys `1`–`5`, `N` nenhuma presta, `X` não responderia, `E` reescrever, `S` pular, `Z` desfazer) or phone (thumb bar + swipe). Design history & open questions: [`REPORTS/09-prism-judge.md`](../REPORTS/09-prism-judge.md).
 
 ```bash
-./lab [--lan]                                           # unified local Prism Lab web hub (opens Modelos & PrismBench)
-./judge [--lan]                                         # all-in-one: rebuilds stale UI, starts Ollama, auto-refills low queues, opens Julgar
-python3 scripts/judge_pool.py --replies 20 --worth --clips 40   # manual pool refill: Prism Reply drafts (local Ollama), comments, blind clip pairs
+./lume web [--lan]                                      # unified local Lume Lab web hub (Benchmarks, Models, Logs, Roadmap, Julgar)
+./lume judge [--lan]                                    # all-in-one: opens Julgar, auto-syncs newer comments, refills low queues
+python3 scripts/judge_pool.py --replies 20 --worth --clips 40   # manual pool refill: Lume Faísca drafts, newer comments, blind clip pairs
 python3 scripts/judge_pool.py --clip-scout data/staging/scout_<date>.jsonl   # optional: unposted scout candidates
 python3 scripts/judge_pool.py --refresh-outcomes        # grade scout pairs once both clips matured (>=168h)
 python3 scripts/judge_app.py [--lan] [--no-refill]      # what ./judge runs; --lan prints a phone URL with a stable key (data/judge_lan_key)
@@ -397,20 +391,18 @@ Runs **2×/week** (every 3.5 days via scheduled agent task, or runnable manually
 python3 scripts/storage_guard.py
 
 # 2. Twice-weekly own-channel behavior snapshot + external harvest + GPU ephemeral ASR & acoustics
-#    (+ Prism Reply external YouTube Shorts comment harvest & analyze_comments.py anchor refresh)
-python3 scripts/weekly_harvest.py \
-  --yt-pt-max-new 80 --yt-en-max-new 45 --tiktok-max-per-channel 28 \
-  --asr-limit-pt 70 --asr-limit-tt 70 --asr-limit-en 40
+#    (+ Lume Faísca external YouTube Shorts comment harvest & analyze_comments.py anchor refresh)
+./lume harvest
 
 # 3. Grade all logged pre-publication predictions at 1-day (>=24h) and 1-week (>=168h)
-python3 scripts/prediction_tracker.py --grade
+./lume grade
 
-# 4. Refresh PrismBench 1.0 leaderboard & verify all 8 automated promotion gates
-make bench
+# 4. Refresh benchmark leaderboard & verify all 8 automated promotion gates
+./lume bench
 
 # 5. Enforce zero residual media files on disk and /tmp + run CI audit & unit tests
-python3 scripts/cleanup_media.py
-make check
+./lume doctor
+./lume check
 ```
 
 ### What Gets Tracked Automatically (All Local, Gitignored)
@@ -423,8 +415,8 @@ make check
 | `data/viral_public.jsonl`, `data/viral_tiktok_public.jsonl`, `data/viral_en_public.jsonl` | Multi-platform external benchmark corpus (`1,811+` clips across `108+` channels, `95.7%` transcribed, plus zero-retention `acoustics` on all new harvests) |
 | `data/qwen3_4b_embeddings.npz` | Local cache of frozen 2,560-dim `Qwen3-4B-Instruct-2507` hidden embeddings (reused across retraining runs in seconds) |
 | `REPORTS/weekly_harvest_log.jsonl` | Audit log of every harvest run (net new clips, ASR count, disk space, cleanup audit) |
-| `data/comments_telemetry.db` | Prism Reply: own + external comments, drafts, posted replies with T0 snapshots, randomized experiment, `T+6h/24h/72h` outcomes |
-| `models/reply_target_scorer.json` (tracked) | Prism Reply Target Scorer weights, scaler, CV metrics and queue bar (no comment text) |
+| `data/comments_telemetry.db` | `Lume Faísca`: own + external comments, drafts, posted replies with T0 snapshots, randomized experiment, `T+6h/24h/72h` outcomes |
+| `models/reply_target_scorer.json` (tracked) | `Lume Faísca` Target Scorer weights, scaler, CV metrics and queue bar (no comment text) |
 | `data/reply_target_embeddings.npz` | Optional Qwen3-4B comment-embedding cache for the scorer experiment (local only) |
 | `data/reply_style_anchors.json` | Few-shot style anchors: creator replies first, high-performing calm viewer-to-viewer replies as fallback (`source` field; local only) |
 | `data/staging/own_comments_*.jsonl` | TikTok Studio own-comment exports awaiting/after `--import-own` |
@@ -459,16 +451,17 @@ Any agent auditing history, baselines, or rejected experiments should read:
 
 ---
 
-## 7. Architectural Lessons & Roadmap (`v2.0` → `v2.1` → `v2.2`)
+## 7. Architectural Lessons & Roadmap (`Lume` Family)
 
 ### Key Lesson (Do Not Repeat Naive Full-Rank QLoRA on Small N)
-* **Why `v2.0` crushed `QLoRA v1` (`76.14%` vs `48.86%` blind, `7 min` vs `2.1 hours`):** Fine-tuning `30M` LoRA parameters on `~1,800` noisy pairs memorized individual clips (`81.8%` train vs `50.7%` unseen). Freezing **`Qwen/Qwen3-4B-Instruct-2507`** (`O(N)` single forward pass per clip) and fitting **35 L2-regularized pairwise weights** (`11` comment-spark stylometry features + `24` inside-fold PCA semantic directions) preserved full PT-BR/irony understanding with zero memorization.
+* **Why frozen probing crushed `lume-quilate-1.0-qlora` (`+27 pp` blind, `18×` faster):** Fine-tuning `30M` LoRA parameters on `~1,800` noisy pairs memorized individual clips (`81.8%` train vs `50.7%` unseen). Freezing **`Qwen/Qwen3-4B-Instruct-2507`** (`O(N)` single forward pass per clip), distilling from frozen cloud teachers (`Qwen4-35B-A3B` + `Qwen3-Embedding-8B`), and fitting regularized probes with inside-fold PCA preserved full PT-BR/irony understanding with zero memorization.
 
-### Scheduled Upgrade Milestones (`Prism` Family)
-| Model | Target Window | Trigger Criteria | Planned Upgrade |
+### Upgrade Milestones (`Lume` Family — authoritative details in `models/registry.json`)
+| Model | Status / Target | Trigger Criteria | Capabilities / Planned Upgrade |
 | :--- | :--- | :--- | :--- |
-| **Prism Oracle 2.0** | **Complete** | `163` own · `1,734` ASR | Frozen `Qwen3-4B-Instruct-2507` PCA-24 + Stylometry-11 Champion (`models/v2_0_probe.json`), zero-retention acoustic hook extractor enabled in `transcribe_ephemeral.py`. |
-| **Prism Cutter 1.1** | **~Dec 12–18** | `>= 30` edit-tracked mature clips | Auto-learned `models/edit_policy.json` thresholds from real SQLite `edit_metrics × views/comments`. |
-| **Prism Oracle 2.1** | **~Dec 18–21** | `~290–310` own (`>=60` locked `1d`/`1w` grades) · `~2,600–3,000` ASR | Retrain fused probe incorporating **acoustic delivery features**, `>=10×` contrast external pairs, and `top_surprises_for_retraining` from `prediction_tracker.py`; **de-confounded against Prism Reply interventions** (same-treatment pairs or `tau_hat`-adjusted targets; reply features never used as inputs). |
-| **Prism Reply 1.1** | after `~50–100` graded interventions | `reply_drafts` × `reply_outcomes` + external creator replies | Learned Best-of-N Reply Ranker (regularized pairwise probe) replacing the heuristic pick; promote only if it beats the heuristic on held-out human preference / reply engagement. |
-| **Prism Oracle 2.2** | **~Jan 2–5** | `~400–430` own (`>=150–200` locked `1w` grades) · `~3,800–4,500` ASR | Full multimodal-lite ensemble (**Stylometry + Acoustics + Vision + Frozen LLM Probe**) + optional short cloud GPU bake-off testing a larger backbone (`Qwen3.5-9B` / `Qwen4-35B-A3B`) head-to-head against local `Qwen3-4B`. Promote only if it wins blind hold-out. |
+| **Lume Farol 3.0** | **Shipped (Champion)** | `8/8` promotion gates passed | 5-branch multi-teacher cloud-distilled local `Qwen3-4B` (`4-Beat Arc` + `5-Dim Rubric` + Tail-Weighted `P>=3k` AUC `0.8735`; `72.42%` CV, `80.11%` blind, `87.23%` blind `>=60s`). |
+| **Lume Talhe 1.1** | **Shipped (Active)** | `n=37` audited mature clips | Data-learned `models/edit_policy.json` (`lume-talhe-1.1-n37`) + opening-5s acoustic prosody + native Rust Stage-2 Multimodal Fusion (`70/30` `Farol` + `Talhe` in `./lume inspect`). |
+| **Lume Lapida 1.2** | **Shipped (Active)** | Warm `Qwen3-4B` worker bake-off | `$0` local hook/title writer & strict-JSON triage reusing warm `Qwen3-4B-Instruct` in `./lume worker` (`POST /generate_json`, zero extra VRAM), `Farol 3.0`-reranked (`91.7%` factual gate, `+8.40` lift). |
+| **Lume Farol 3.1** | **Next (In-Domain + Retention)** | `>=600` in-domain BR Radical Left clips + `>=50` Studio retention & `/storage` `.mp4` clips | Incorporate TikTok Studio private retention (`2s`/`5s`/`completion`), opening-5s multimodal video/audio prosody from `/storage`, and high-contrast in-domain BR Left transfer. |
+| **Lume Veio 2.0** | **Planned** | `>=40` selected/rejected episodes with matured `1w` outcomes | Learned episode-level viral yield ranker replacing the UCB1 lane bandit using `veio_discoveries` feedback logs. |
+| **Lume Faísca 1.1** | **Planned** | `~50–100` graded reply interventions | Re-fit Best-of-N Reply Ranker + causal lift estimator (`tau_hat`) from matured `reply_outcomes` + weighted owner judgments. |

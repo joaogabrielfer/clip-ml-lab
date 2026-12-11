@@ -296,6 +296,12 @@
       "upgrade": "Train learned Stage-2 Multimodal Probe combining Farol 3.1 + opening-5s acoustic prosody + Qwen3.5-4B visual keyframe embeddings + Talhe 1.1 edit metrics once external render archive matures past n>=80"
     },
     {
+      "display_name": "Lume Farol 4.0 (TikTok Cascade & Multi-Channel Multimodal)",
+      "id": "lume-farol-4.0",
+      "target_window": "after multi-channel launch + >=100 Studio retention curves + >=80 archived renders",
+      "upgrade": "Reverse-engineered TikTok 4-gate cascade predictor (2s/5s hold, completion/watch-time, social saves/shares/comments, search), Virtual Brazilian Audience Panel polarization features, opening-5s Whisper+Vision multimodal hook, retention drop-off detector, context-debiased residual targets, channel-conditioned dual-head trunk + cross-channel router (docs/FAROL-4-0-RESEARCH-BACKLOG.md)"
+    },
+    {
       "display_name": "Lume Faisca 1.1",
       "id": "lume-faisca-1.1",
       "target_window": "after >=50 graded replies",
