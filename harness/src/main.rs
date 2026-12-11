@@ -556,6 +556,17 @@ fn dispatch(root: &Path, args: &[String]) -> i32 {
         }
         "daily" => run_py(root, false, "telemetry_db.py", &["--daily-snapshot".into()]),
         "intraday" => run_py(root, false, "telemetry_db.py", &["--intraday-snapshot".into()]),
+        "studio-ingest" => {
+            let mut full = Vec::new();
+            if let Some(first) = rest.first() {
+                if !first.starts_with("--") {
+                    full.push("--ingest-studio".into());
+                }
+            }
+            full.extend_from_slice(rest);
+            run_py(root, false, "telemetry_db.py", &full)
+        }
+        "curves" => run_py(root, false, "telemetry_db.py", &["--view-curves".into()]),
         "grade" => run_py(root, false, "prediction_tracker.py", &["--grade".into()]),
         "harvest" => run_py(root, false, "weekly_harvest.py", rest),
         "self-improve" => cmd_self_improve(root),

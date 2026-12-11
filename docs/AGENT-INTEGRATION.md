@@ -18,6 +18,7 @@ Read this document first before running commands. All local paths (`CLIP_ML_ARCH
 | `lume_record_publish` / `./lume publish` | Links `remote_id` in SQLite → inherits Vault metadata (`title`, `duration_sec`, `video_id`, `source_lane`) → logs `Veio --feedback selected` automatically. |
 | `lume_engage_queue` / `./lume engage` | Auto-releases GPU worker VRAM → runs `Lume Faísca` reply queue honoring `control_holdout`. |
 | `lume_vault_trace` / `./lume vault` | `<1 ms` native Rust inspection of hot policy, recent runs, and full per-clip event traces. |
+| `./lume studio-ingest <file>` / `./lume curves` | Ingests private TikTok Studio CSV/JSON/JSONL (`retention_2s_pct`, `retention_5s_pct`, `avg_watch_sec`, `completion_pct`, `saves`, `new_followers`, `fyp_traffic_pct`, `active_hours` viewer heatmap, `search_queries`, `views_daily_series`) into `studio_analytics` + `channel_audience_analytics` & backfills `daily_metrics`; `./lume curves` prints weekly views trajectory + growth ratios + peak viewer hours. |
 
 All models share the **`Lume`** family (Brazilian *garimpo* / gemstone-craft semantics: **`Lume <Archetype> <MAJOR>.<MINOR>`**, machine ID `lume-<archetype>-<MAJOR>.<MINOR>`).
 

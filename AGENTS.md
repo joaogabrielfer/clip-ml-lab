@@ -77,6 +77,6 @@ Only ML models carry archetypes (**`Lume <Archetype> <MAJOR>.<MINOR>`**, machine
 ## 6. Daily & Scheduled Operations Checklist
 
 * **Recommended (Unified Orchestrator / MCP — Zero Dropped Steps):** Talk only to `./lume mcp` (or `./lume plan` → `./lume package` → `./lume inspect` → `./lume publish` → `./lume engage`). The Rust harness manages GPU VRAM, mandatory SQLite predictions/prosody logging, Vault traces, Tier C blocking, and external `/storage` `.mp4` archiving automatically.
-* **Intraday & Daily Telemetry:** `./lume intraday` (3×/day, idempotent per slot) and `./lume daily` (24h snapshot + `1d`/`1w` grading).
+* **Intraday, Daily & TikTok Studio Telemetry:** `./lume intraday` (3×/day, idempotent per slot), `./lume daily` (24h snapshot + `1d`/`1w` grading), `./lume studio-ingest <file.json|.csv>` (ingests private TikTok Studio retention 2s/5s, avg watch time, completion %, saves, FYP %, viewer active-hours heatmap & search queries into SQLite), and `./lume curves` (weekly views trajectory + retention coverage + audience peak hours).
 * **Human judging & lab review:** `./lume web --lan` (or `./lume judge --lan`).
 * **Twice-weekly maintenance & gated self-improvement:** `./lume harvest` + `./lume self-improve` + `./lume doctor`.

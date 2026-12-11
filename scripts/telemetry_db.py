@@ -24,10 +24,14 @@ Stores three normalized tables:
 from __future__ import annotations
 
 import argparse
+import csv
 import json
+import math
+import re
 import sqlite3
 import subprocess
 import sys
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -145,6 +149,46 @@ CREATE TABLE IF NOT EXISTS intraday_metrics (
     shares INTEGER,
     source TEXT,
     PRIMARY KEY (clip_id, observed_at_utc)
+);
+
+CREATE TABLE IF NOT EXISTS studio_analytics (
+    clip_id TEXT NOT NULL,
+    observed_date TEXT NOT NULL,
+    observed_at_utc TEXT,
+    remote_id TEXT,
+    views INTEGER,
+    likes INTEGER,
+    comments INTEGER,
+    shares INTEGER,
+    saves INTEGER,
+    new_followers INTEGER,
+    avg_watch_sec REAL,
+    completion_pct REAL,
+    retention_2s_pct REAL,
+    retention_5s_pct REAL,
+    fyp_traffic_pct REAL,
+    search_traffic_pct REAL,
+    profile_traffic_pct REAL,
+    retention_curve_json TEXT,
+    view_curve_json TEXT,
+    source TEXT,
+    PRIMARY KEY (clip_id, observed_date),
+    FOREIGN KEY (clip_id) REFERENCES clips(clip_id)
+);
+
+CREATE TABLE IF NOT EXISTS channel_audience_analytics (
+    observed_date TEXT NOT NULL,
+    window_days INTEGER NOT NULL DEFAULT 7,
+    observed_at_utc TEXT,
+    total_followers INTEGER,
+    net_followers INTEGER,
+    active_hours_json TEXT,
+    demographics_json TEXT,
+    traffic_sources_json TEXT,
+    search_queries_json TEXT,
+    views_daily_series_json TEXT,
+    source TEXT,
+    PRIMARY KEY (observed_date, window_days)
 );
 
 -- Prism Judge (human-in-the-loop judging). Comment text is never copied here: reply/comment items keep
@@ -629,6 +673,403 @@ def merge_intraday_from(src_path: Path, db_path: Path = DB_PATH) -> dict[str, An
     return {"rows_before": before, "rows_after": after, "rows_added": after - before}
 
 
+def _opt_float(val: Any) -> float | None:
+    if val is None:
+        return None
+    s = str(val).strip().replace("%", "").replace(",", ".")
+    if not s or s.lower() in ("none", "null", "n/a", "-", "--"):
+        return None
+    # Support "0:19" or "19.2s" watch time formats from TikTok Studio exports
+    if ":" in s:
+        parts = s.split(":")
+        try:
+            if len(parts) == 2:
+                return float(parts[0]) * 60.0 + float(parts[1])
+            if len(parts) == 3:
+                return float(parts[0]) * 3600.0 + float(parts[1]) * 60.0 + float(parts[2])
+        except ValueError:
+            return None
+    s = re.sub(r"[^0-9.\-]", "", s)
+    try:
+        return float(s) if s else None
+    except ValueError:
+        return None
+
+
+def _opt_int(val: Any) -> int | None:
+    if val is None:
+        return None
+    s = str(val).strip().lower()
+    if not s or s in ("none", "null", "n/a", "-", "--"):
+        return None
+    mult = 1.0
+    if s.endswith("k") or s.endswith("mil"):
+        mult = 1000.0
+        s = re.sub(r"(k|mil)$", "", s).strip()
+    elif s.endswith("m"):
+        mult = 1_000_000.0
+        s = s[:-1].strip()
+    s = s.replace(",", ".")
+    # Handle PT-BR thousands separator like "12.450" when mult==1
+    if mult == 1.0 and re.fullmatch(r"\d{1,3}(?:\.\d{3})+", s):
+        s = s.replace(".", "")
+    s = re.sub(r"[^0-9.\-]", "", s)
+    try:
+        return int(round(float(s) * mult)) if s else None
+    except ValueError:
+        return None
+
+
+def _norm_title_key(t: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()[:64]
+
+
+def _pick_field(row: dict[str, Any], *aliases: str) -> Any:
+    lower_map = {str(k).strip().lower(): v for k, v in row.items()}
+    for a in aliases:
+        if a in row and row[a] not in (None, ""):
+            return row[a]
+        al = a.lower()
+        if al in lower_map and lower_map[al] not in (None, ""):
+            return lower_map[al]
+    return None
+
+
+def ingest_studio_analytics(
+    input_path: Path,
+    db_path: Path = DB_PATH,
+    source_tag: str = "tiktok_studio_export",
+) -> dict[str, Any]:
+    """Idempotently ingest private TikTok Studio analytics (JSON, JSONL, or CSV) into SQLite.
+
+    Captures retention (2s/3s, 5s, avg_watch_sec, completion_pct), saves, new_followers,
+    traffic sources (FYP/Search/Profile %), and optional retention/view curves, while
+    backfilling `daily_metrics` via COALESCE so existing public counters stay intact.
+    """
+    if not input_path.exists():
+        raise FileNotFoundError(f"Studio analytics file not found: {input_path}")
+
+    raw_rows: list[dict[str, Any]] = []
+    audience_obj: dict[str, Any] | None = None
+    suf = input_path.suffix.lower()
+    if suf == ".csv":
+        with input_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as f:
+            raw_rows = list(csv.DictReader(f))
+    elif suf == ".jsonl":
+        for line in input_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.strip():
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    raw_rows.append(obj)
+    else:
+        parsed = json.loads(input_path.read_text(encoding="utf-8", errors="replace"))
+        if isinstance(parsed, list):
+            raw_rows = [r for r in parsed if isinstance(r, dict)]
+        elif isinstance(parsed, dict):
+            if isinstance(parsed.get("audience"), dict):
+                audience_obj = parsed["audience"]
+            elif isinstance(parsed.get("channel_overview"), dict):
+                audience_obj = parsed["channel_overview"]
+            elif any(k in parsed for k in ("active_hours", "active_hours_json", "demographics", "search_queries")):
+                audience_obj = parsed
+            for key in ("clips", "videos", "items", "rows", "data"):
+                if isinstance(parsed.get(key), list):
+                    raw_rows = [r for r in parsed[key] if isinstance(r, dict)]
+                    break
+            else:
+                if audience_obj is None:
+                    raw_rows = [parsed]
+
+    conn = connect_db(db_path)
+    by_clip: dict[str, str] = {}
+    by_folder: dict[str, str] = {}
+    by_remote: dict[str, str] = {}
+    by_title: dict[str, str] = {}
+    for r in conn.execute("SELECT clip_id, folder, remote_id, title FROM clips"):
+        cid = str(r["clip_id"])
+        by_clip[cid] = cid
+        if r["folder"]:
+            by_folder[str(r["folder"])] = cid
+        if r["remote_id"]:
+            by_remote[str(r["remote_id"])] = cid
+        if r["title"]:
+            tk = _norm_title_key(str(r["title"]))
+            if tk:
+                by_title[tk] = cid
+
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    today_str = now_dt.strftime("%Y-%m-%d")
+
+    ingested = 0
+    unmatched: list[str] = []
+    with conn:
+        for row in raw_rows:
+            cid_raw = str(_pick_field(row, "clip_id", "folder") or "").strip()
+            rid_raw = str(_pick_field(row, "remote_id", "video_id", "item_id", "post_id") or "").strip()
+            url_raw = str(_pick_field(row, "remote_url", "url", "video_link", "link", "link do vídeo") or "").strip()
+            if not rid_raw and url_raw:
+                m = re.search(r"/video/(\d+)", url_raw)
+                if m:
+                    rid_raw = m.group(1)
+            title_raw = str(_pick_field(row, "title", "video_title", "título", "descrição", "caption") or "").strip()
+
+            clip_id = (
+                by_clip.get(cid_raw)
+                or by_folder.get(cid_raw)
+                or by_remote.get(rid_raw)
+                or (by_title.get(_norm_title_key(title_raw)) if title_raw else None)
+            )
+            if not clip_id:
+                unmatched.append(rid_raw or cid_raw or title_raw[:40] or "unknown")
+                continue
+
+            obs_date = str(_pick_field(row, "observed_date", "date") or today_str)[:10]
+            views = _opt_int(_pick_field(row, "views", "video_views", "total_views", "visualizações", "visualizacoes"))
+            likes = _opt_int(_pick_field(row, "likes", "curtidas"))
+            comments = _opt_int(_pick_field(row, "comments", "comentários", "comentarios"))
+            shares = _opt_int(_pick_field(row, "shares", "compartilhamentos"))
+            saves = _opt_int(_pick_field(row, "saves", "favorites", "salvos", "favoritos"))
+            new_fol = _opt_int(_pick_field(row, "new_followers", "followers_gained", "novos_seguidores", "novos seguidores"))
+            avg_w = _opt_float(_pick_field(row, "avg_watch_sec", "average_watch_time", "avg_watch_time", "tempo médio de visualização", "tempo_medio_sec"))
+            comp = _opt_float(_pick_field(row, "completion_pct", "watched_full_video_pct", "watched_full_video", "assistiram ao vídeo completo", "full_watch_pct"))
+            r2 = _opt_float(_pick_field(row, "retention_2s_pct", "retention_3s_pct", "continued_watching_2s_pct", "retencao_2s", "retencao_3s"))
+            r5 = _opt_float(_pick_field(row, "retention_5s_pct", "retencao_5s", "hook_retention_5s"))
+            fyp = _opt_float(_pick_field(row, "fyp_traffic_pct", "for_you_pct", "para_voce_pct", "para você"))
+            srch = _opt_float(_pick_field(row, "search_traffic_pct", "search_pct", "pesquisa_pct"))
+            prof = _opt_float(_pick_field(row, "profile_traffic_pct", "profile_pct", "perfil_pct"))
+            rcurve = _pick_field(row, "retention_curve", "retention_curve_json")
+            vcurve = _pick_field(row, "view_curve", "view_curve_json")
+            rcurve_s = json.dumps(rcurve, ensure_ascii=False) if isinstance(rcurve, (list, dict)) else (str(rcurve) if rcurve else None)
+            vcurve_s = json.dumps(vcurve, ensure_ascii=False) if isinstance(vcurve, (list, dict)) else (str(vcurve) if vcurve else None)
+            src = str(_pick_field(row, "source") or source_tag)
+
+            conn.execute(
+                """
+                INSERT INTO studio_analytics (
+                    clip_id, observed_date, observed_at_utc, remote_id,
+                    views, likes, comments, shares, saves, new_followers,
+                    avg_watch_sec, completion_pct, retention_2s_pct, retention_5s_pct,
+                    fyp_traffic_pct, search_traffic_pct, profile_traffic_pct,
+                    retention_curve_json, view_curve_json, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(clip_id, observed_date) DO UPDATE SET
+                    observed_at_utc=excluded.observed_at_utc,
+                    remote_id=COALESCE(excluded.remote_id, studio_analytics.remote_id),
+                    views=COALESCE(excluded.views, studio_analytics.views),
+                    likes=COALESCE(excluded.likes, studio_analytics.likes),
+                    comments=COALESCE(excluded.comments, studio_analytics.comments),
+                    shares=COALESCE(excluded.shares, studio_analytics.shares),
+                    saves=COALESCE(excluded.saves, studio_analytics.saves),
+                    new_followers=COALESCE(excluded.new_followers, studio_analytics.new_followers),
+                    avg_watch_sec=COALESCE(excluded.avg_watch_sec, studio_analytics.avg_watch_sec),
+                    completion_pct=COALESCE(excluded.completion_pct, studio_analytics.completion_pct),
+                    retention_2s_pct=COALESCE(excluded.retention_2s_pct, studio_analytics.retention_2s_pct),
+                    retention_5s_pct=COALESCE(excluded.retention_5s_pct, studio_analytics.retention_5s_pct),
+                    fyp_traffic_pct=COALESCE(excluded.fyp_traffic_pct, studio_analytics.fyp_traffic_pct),
+                    search_traffic_pct=COALESCE(excluded.search_traffic_pct, studio_analytics.search_traffic_pct),
+                    profile_traffic_pct=COALESCE(excluded.profile_traffic_pct, studio_analytics.profile_traffic_pct),
+                    retention_curve_json=COALESCE(excluded.retention_curve_json, studio_analytics.retention_curve_json),
+                    view_curve_json=COALESCE(excluded.view_curve_json, studio_analytics.view_curve_json),
+                    source=excluded.source
+                """,
+                (
+                    clip_id, obs_date, now_iso, rid_raw or None,
+                    views, likes, comments, shares, saves, new_fol,
+                    avg_w, comp, r2, r5, fyp, srch, prof,
+                    rcurve_s, vcurve_s, src,
+                ),
+            )
+            # Backfill daily_metrics so existing downstream queries automatically see retention & saves
+            conn.execute(
+                """
+                UPDATE daily_metrics
+                SET saves = COALESCE(?, saves),
+                    avg_watch_sec = COALESCE(?, avg_watch_sec),
+                    completion_pct = COALESCE(?, completion_pct),
+                    new_followers = COALESCE(?, new_followers)
+                WHERE clip_id = ?
+                  AND observed_date = (SELECT MAX(observed_date) FROM daily_metrics WHERE clip_id = ?)
+                """,
+                (saves, avg_w, comp, new_fol, clip_id, clip_id),
+            )
+            ingested += 1
+
+        audience_ingested = False
+        if audience_obj:
+            aud_date = str(_pick_field(audience_obj, "observed_date", "date") or today_str)[:10]
+            win_days = _opt_int(_pick_field(audience_obj, "window_days", "days")) or 7
+            tot_fol = _opt_int(_pick_field(audience_obj, "total_followers", "followers"))
+            net_fol = _opt_int(_pick_field(audience_obj, "net_followers", "new_followers"))
+            def _j(v: Any) -> str | None:
+                if v is None:
+                    return None
+                return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+            conn.execute(
+                """
+                INSERT INTO channel_audience_analytics (
+                    observed_date, window_days, observed_at_utc, total_followers, net_followers,
+                    active_hours_json, demographics_json, traffic_sources_json,
+                    search_queries_json, views_daily_series_json, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(observed_date, window_days) DO UPDATE SET
+                    observed_at_utc=excluded.observed_at_utc,
+                    total_followers=COALESCE(excluded.total_followers, channel_audience_analytics.total_followers),
+                    net_followers=COALESCE(excluded.net_followers, channel_audience_analytics.net_followers),
+                    active_hours_json=COALESCE(excluded.active_hours_json, channel_audience_analytics.active_hours_json),
+                    demographics_json=COALESCE(excluded.demographics_json, channel_audience_analytics.demographics_json),
+                    traffic_sources_json=COALESCE(excluded.traffic_sources_json, channel_audience_analytics.traffic_sources_json),
+                    search_queries_json=COALESCE(excluded.search_queries_json, channel_audience_analytics.search_queries_json),
+                    views_daily_series_json=COALESCE(excluded.views_daily_series_json, channel_audience_analytics.views_daily_series_json),
+                    source=excluded.source
+                """,
+                (
+                    aud_date, win_days, now_iso, tot_fol, net_fol,
+                    _j(_pick_field(audience_obj, "active_hours", "active_hours_json", "most_active_times")),
+                    _j(_pick_field(audience_obj, "demographics", "demographics_json")),
+                    _j(_pick_field(audience_obj, "traffic_sources", "traffic_sources_json")),
+                    _j(_pick_field(audience_obj, "search_queries", "search_queries_json", "top_searches")),
+                    _j(_pick_field(audience_obj, "views_daily_series", "views_daily_series_json", "overview_series")),
+                    str(_pick_field(audience_obj, "source") or source_tag),
+                ),
+            )
+            audience_ingested = True
+
+    total_clips = conn.execute("SELECT COUNT(*) FROM clips").fetchone()[0]
+    studio_clips = conn.execute("SELECT COUNT(DISTINCT clip_id) FROM studio_analytics").fetchone()[0]
+    daily_ret_clips = conn.execute("SELECT COUNT(DISTINCT clip_id) FROM daily_metrics WHERE avg_watch_sec IS NOT NULL").fetchone()[0]
+    aud_rows = conn.execute("SELECT COUNT(*) FROM channel_audience_analytics").fetchone()[0]
+    conn.close()
+    return {
+        "input_file": str(input_path),
+        "rows_seen": len(raw_rows),
+        "ingested": ingested,
+        "audience_ingested": audience_ingested,
+        "audience_snapshots_total": aud_rows,
+        "unmatched_count": len(unmatched),
+        "unmatched_sample": unmatched[:8],
+        "studio_analytics_clips": studio_clips,
+        "daily_metrics_with_retention_clips": daily_ret_clips,
+        "total_clips": total_clips,
+        "retention_coverage_pct": round(100.0 * max(studio_clips, daily_ret_clips) / max(total_clips, 1), 1),
+    }
+
+
+def view_curve_summary(db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Summarize weekly views trajectory, intraday velocity shapes, and TikTok Studio retention coverage."""
+    conn = connect_db(db_path)
+    # 1. Per-clip latest matured metrics grouped by ISO publish week
+    weekly: dict[str, list[tuple[int, int, float]]] = defaultdict(list)
+    rows = conn.execute(
+        """
+        SELECT c.clip_id, c.published_at, c.duration_sec,
+               d.views, d.comments, d.age_hours, d.avg_watch_sec, d.completion_pct, d.saves
+        FROM clips c
+        JOIN daily_metrics d ON d.clip_id = c.clip_id
+        WHERE d.observed_date = (SELECT MAX(d2.observed_date) FROM daily_metrics d2 WHERE d2.clip_id = c.clip_id)
+          AND d.views IS NOT NULL
+          AND c.published_at IS NOT NULL
+        """
+    ).fetchall()
+    ret_pairs: list[tuple[int, float, float]] = []
+    for r in rows:
+        if r["age_hours"] is not None and float(r["age_hours"]) < 24.0:
+            continue
+        pub = str(r["published_at"])[:10]
+        try:
+            dt = datetime.fromisoformat(pub)
+            iso_yr, iso_wk, _ = dt.isocalendar()
+            wk_key = f"{iso_yr}-W{iso_wk:02d}"
+        except ValueError:
+            continue
+        v = int(r["views"])
+        cm = int(r["comments"] or 0)
+        weekly[wk_key].append((v, cm, float(r["duration_sec"] or 0.0)))
+        if r["avg_watch_sec"] is not None and r["completion_pct"] is not None:
+            ret_pairs.append((v, float(r["avg_watch_sec"]), float(r["completion_pct"])))
+
+    weekly_out = []
+    for wk in sorted(weekly.keys()):
+        items = weekly[wk]
+        vs = sorted(x[0] for x in items)
+        cs = [x[1] for x in items]
+        n = len(vs)
+        med = vs[n // 2] if n % 2 == 1 else int(round(0.5 * (vs[n // 2 - 1] + vs[n // 2])))
+        p75 = vs[min(n - 1, int(round(0.75 * (n - 1))))]
+        weekly_out.append({
+            "week": wk,
+            "n_mature_clips": n,
+            "median_views": med,
+            "p75_views": p75,
+            "mean_views": int(round(sum(vs) / n)),
+            "max_views": max(vs),
+            "hit_ge_1k_pct": round(100.0 * sum(1 for v in vs if v >= 1000) / n, 1),
+            "hit_ge_3k_pct": round(100.0 * sum(1 for v in vs if v >= 3000) / n, 1),
+            "mean_comments": round(sum(cs) / n, 1),
+        })
+
+    # 2. Intraday growth curve ratios (first <=12h snapshot vs 24h vs >=72h)
+    intra_by_clip: dict[str, list[tuple[float, int]]] = defaultdict(list)
+    for r in conn.execute("SELECT clip_id, age_hours, views FROM intraday_metrics WHERE age_hours IS NOT NULL AND views IS NOT NULL"):
+        intra_by_clip[str(r["clip_id"])].append((float(r["age_hours"]), int(r["views"])))
+    ratios_6_to_24: list[float] = []
+    ratios_24_to_72: list[float] = []
+    for pts in intra_by_clip.values():
+        pts.sort()
+        early = [v for h, v in pts if 2.0 <= h <= 12.0 and v > 0]
+        d1 = [v for h, v in pts if 20.0 <= h <= 36.0 and v > 0]
+        d3 = [v for h, v in pts if h >= 68.0 and v > 0]
+        if early and d1:
+            ratios_6_to_24.append(d1[-1] / early[0])
+        if d1 and d3:
+            ratios_24_to_72.append(d3[-1] / d1[0])
+
+    # 3. 1d -> 1w growth from predictions table
+    g1w = [float(r[0]) for r in conn.execute("SELECT growth_1d_to_1w FROM predictions WHERE growth_1d_to_1w IS NOT NULL")]
+
+    total_clips = conn.execute("SELECT COUNT(*) FROM clips").fetchone()[0]
+    studio_clips = conn.execute("SELECT COUNT(DISTINCT clip_id) FROM studio_analytics").fetchone()[0]
+    daily_ret_clips = conn.execute("SELECT COUNT(DISTINCT clip_id) FROM daily_metrics WHERE avg_watch_sec IS NOT NULL").fetchone()[0]
+    aud_row = conn.execute(
+        "SELECT observed_date, window_days, total_followers, active_hours_json, search_queries_json "
+        "FROM channel_audience_analytics ORDER BY observed_date DESC LIMIT 1"
+    ).fetchone()
+    latest_audience = None
+    if aud_row:
+        latest_audience = {
+            "observed_date": aud_row["observed_date"],
+            "window_days": aud_row["window_days"],
+            "total_followers": aud_row["total_followers"],
+            "active_hours": json.loads(aud_row["active_hours_json"]) if aud_row["active_hours_json"] else None,
+            "search_queries": json.loads(aud_row["search_queries_json"]) if aud_row["search_queries_json"] else None,
+        }
+    conn.close()
+
+    def _med(xs: list[float]) -> float | None:
+        if not xs:
+            return None
+        s = sorted(xs)
+        return round(s[len(s) // 2], 3)
+
+    return {
+        "total_clips": total_clips,
+        "studio_analytics_clips": studio_clips,
+        "daily_retention_clips": daily_ret_clips,
+        "retention_coverage_pct": round(100.0 * max(studio_clips, daily_ret_clips) / max(total_clips, 1), 1),
+        "latest_channel_audience": latest_audience,
+        "intraday_clips_tracked": len(intra_by_clip),
+        "growth_curves": {
+            "n_clips_6h_to_24h": len(ratios_6_to_24),
+            "median_6h_to_24h_mult": _med(ratios_6_to_24),
+            "n_clips_24h_to_72h": len(ratios_24_to_72),
+            "median_24h_to_72h_mult": _med(ratios_24_to_72),
+            "n_preds_1d_to_1w": len(g1w),
+            "median_1d_to_1w_mult": _med(g1w),
+        },
+        "weekly_trajectory": weekly_out,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="SQLite daily telemetry & 1d/1w calibration DB manager.")
     parser.add_argument("--sync", action="store_true", help="Sync data/own_channel.jsonl & prediction logs into SQLite.")
@@ -638,6 +1079,9 @@ def main() -> int:
     parser.add_argument("--force", action="store_true", help="With --intraday-snapshot: re-capture the current slot.")
     parser.add_argument("--max-age-days", type=float, default=7.0)
     parser.add_argument("--merge-intraday-from", type=Path, default=None, help="Merge intraday_metrics from another DB copy (append-only).")
+    parser.add_argument("--ingest-studio", type=Path, default=None, help="Ingest private TikTok Studio analytics CSV/JSON/JSONL into SQLite.")
+    parser.add_argument("--studio-source", type=str, default="tiktok_studio_export")
+    parser.add_argument("--view-curves", action="store_true", help="Print weekly views trajectory, intraday growth multipliers, and retention coverage.")
     parser.add_argument("--comments-db", type=Path, default=None)
     parser.add_argument("--clip-id", type=str, default="")
     parser.add_argument("--remote-id", type=str, default="")
@@ -668,6 +1112,14 @@ def main() -> int:
     if args.intraday_snapshot:
         res = intraday_snapshot(args.db, args.comments_db, force=args.force, max_age_days=args.max_age_days)
         print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.ingest_studio:
+        print(json.dumps(ingest_studio_analytics(args.ingest_studio, args.db, source_tag=args.studio_source), indent=2, ensure_ascii=False))
+        return 0
+
+    if args.view_curves:
+        print(json.dumps(view_curve_summary(args.db), indent=2, ensure_ascii=False))
         return 0
 
     if args.merge_intraday_from:
