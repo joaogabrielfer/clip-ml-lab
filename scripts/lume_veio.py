@@ -1163,18 +1163,19 @@ def fetch_flat_playlist(target: str, start: int = 1, end: int = 20, timeout_sec:
     return list(data.get("entries") or [])
 
 
-def _attach_farol_silver_labels(windows: list[dict[str, Any]]) -> None:
-    """Opportunistically attaches Champion Lume Farol 3.0 silver labels if warm GPU worker is running."""
+def _attach_farol_silver_labels(windows: list[dict[str, Any]], channel_id: str = DEFAULT_CHANNEL_ID) -> None:
+    """Opportunistically attaches Champion Lume Farol 3.1 silver labels if warm GPU worker is running."""
     worker_up = True
     for win in windows:
         if not worker_up:
             break
-        tr = str(win.get("excerpt_preview") or win.get("opening_5s") or "").strip()
+        tr = str(win.get("full_transcript") or win.get("excerpt_preview") or win.get("opening_5s") or "").strip()
         if not tr:
             continue
         try:
             payload = json.dumps({
                 "clip_id": str(win.get("clip_id") or "veio_peak"),
+                "channel_id": normalize_channel_id(channel_id),
                 "title": str(win.get("title") or ""),
                 "transcript": tr,
                 "duration_sec": float(win.get("duration_sec") or 60.0),

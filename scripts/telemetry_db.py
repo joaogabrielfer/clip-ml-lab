@@ -273,6 +273,92 @@ CREATE TABLE IF NOT EXISTS judge_weight_versions (
     PRIMARY KEY (version_id, task_type, level)
 );
 
+CREATE TABLE IF NOT EXISTS clip_backlog (
+    backlog_id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL DEFAULT 'primary',
+    video_id TEXT NOT NULL,
+    video_url TEXT,
+    video_title TEXT,
+    source_channel TEXT,
+    source_lane TEXT,
+    start_sec REAL NOT NULL,
+    end_sec REAL NOT NULL,
+    duration_sec REAL NOT NULL,
+    duration_bucket TEXT,
+    proposed_title TEXT,
+    title_variants_json TEXT,
+    transcript TEXT,
+    opening_5s TEXT,
+    farol_score_0_100 REAL,
+    farol_tier TEXT,
+    farol_model_version TEXT,
+    studio_fyp_z REAL,
+    p_breakout_3k REAL,
+    bateia_score_0_100 REAL,
+    boundary_score_0_100 REAL,
+    proposer_source TEXT NOT NULL DEFAULT 'lume-propose-1.0',
+    status TEXT NOT NULL DEFAULT 'available',
+    claimed_clip_id TEXT,
+    created_at_utc TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scout_audit_runs (
+    audit_id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL DEFAULT 'primary',
+    audited_at_utc TEXT NOT NULL,
+    contender_name TEXT NOT NULL,
+    local_version TEXT NOT NULL DEFAULT 'lume-propose-1.0',
+    n_shared_episodes INTEGER DEFAULT 0,
+    n_local_clips INTEGER DEFAULT 0,
+    n_contender_clips INTEGER DEFAULT 0,
+    veio_episodes_found INTEGER DEFAULT 0,
+    contender_episodes_found INTEGER DEFAULT 0,
+    veio_missed_episodes_count INTEGER DEFAULT 0,
+    veio_recall_vs_contender REAL,
+    local_farol_mean REAL,
+    contender_farol_mean REAL,
+    farol_delta REAL,
+    local_p3k_mean REAL,
+    contender_p3k_mean REAL,
+    local_studio_fyp_mean REAL,
+    contender_studio_fyp_mean REAL,
+    local_boundary_mean REAL,
+    contender_boundary_mean REAL,
+    boundary_delta REAL,
+    local_ge60_share REAL,
+    contender_ge60_share REAL,
+    episode_win_rate REAL,
+    backlog_saved_count INTEGER DEFAULT 0,
+    verdict TEXT,
+    details_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS scout_miss_log (
+    miss_id TEXT PRIMARY KEY,
+    audit_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL DEFAULT 'primary',
+    miss_type TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    video_title TEXT,
+    source_channel TEXT,
+    start_sec REAL,
+    end_sec REAL,
+    duration_sec REAL,
+    contender_farol_score REAL,
+    local_best_farol_score REAL,
+    farol_gap REAL,
+    root_cause TEXT,
+    suggested_action TEXT,
+    backlog_id TEXT,
+    resolved INTEGER NOT NULL DEFAULT 0,
+    created_at_utc TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_clip_backlog_channel_status ON clip_backlog(channel_id, status, farol_score_0_100 DESC);
+CREATE INDEX IF NOT EXISTS idx_clip_backlog_video ON clip_backlog(video_id);
+CREATE INDEX IF NOT EXISTS idx_scout_audit_channel_time ON scout_audit_runs(channel_id, audited_at_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_scout_miss_channel_type ON scout_miss_log(channel_id, miss_type, resolved);
 CREATE INDEX IF NOT EXISTS idx_judge_items_task ON judge_items(task_type, status);
 CREATE INDEX IF NOT EXISTS idx_judgments_item ON human_judgments(item_id);
 CREATE INDEX IF NOT EXISTS idx_judgments_task_time ON human_judgments(task_type, created_at_utc);

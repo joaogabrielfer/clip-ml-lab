@@ -118,7 +118,7 @@ fn cmd_status(root: &Path) -> i32 {
     }
     println!("  GPU Venv  : {}", if venv_ok { "ready (.venv/bin/python)" } else { "missing" });
     println!("  Web UI    : {}", if web_built { "built (run `./lume web`)" } else { "not built" });
-    println!("  MCP Server: `./lume mcp` (6 typed tools over stdio JSON-RPC 2.0)");
+    println!("  MCP Server: `./lume mcp` (8 typed tools over stdio JSON-RPC 2.0)");
     println!("============================================================");
     0
 }
@@ -494,8 +494,11 @@ USAGE:
   ./lume <command> [args...]
 
 UNIFIED ORCHESTRATOR (Single Front Door for Agents & Humans):
-  mcp                    Start native Rust stdio MCP server (6 typed workflow tools)
+  mcp                    Start native Rust stdio MCP server (8 typed workflow tools)
   plan       [args...]   Start daily run: warm GPU worker -> Veio discovery + Farol mining -> Vault
+  propose    [args...]   100% local scout & clip proposer: sentence-snapped Bateia -> Farol 3.1 -> Lapida 1.2 -> Backlog
+  backlog    [args...]   Inspect/claim Farol-ranked reusable video backlog (SQLite + staging JSON)
+  scout-audit [args...]  Weekly Sonnet Low head-to-head benchmark & miss-audit logger (saves winners to Backlog)
   package    [args...]   Pre-render gate: Farol 3.1 + Bateia 1.3 + optional Lapida 1.2 + MANDATORY DB log
   inspect    [args...]   Post-render QA: Talhe 1.1 + Stage-2 Fusion + prosody_json + DB log + auto-archive .mp4
   publish    [args...]   Close loop: link remote_id + inherit Vault state + log Veio selected feedback
@@ -522,7 +525,7 @@ DIRECT MODEL TOOLS:
   reply      [args...]   Lume Faisca 1.0   — Grounded PT-BR comment replies & Target Scorer queue
 
 BENCHMARKING, CLOUD & CI:
-  bench        [args...] Evaluation suite  — 6-track zero-leakage benchmark & 8 promotion gates
+  bench        [args...] Evaluation suite  — 7-track zero-leakage benchmark & 9 promotion gates
   cloud        [args...] Modal GPU Teacher — Extract 8B/35B embeddings on free $30/mo Modal tier
   cloud-eval   [args...] Cloud Bake-Off    — Zero-leakage multi-teacher distillation evaluator
   disagreement [args...] PMDC sampler      — Highest-disagreement pairs (Farol vs Bateia)
@@ -548,6 +551,34 @@ fn dispatch(root: &Path, args: &[String]) -> i32 {
         // Unified Orchestrator & MCP Server
         "mcp" => mcp::run_stdio_server(root),
         "plan" => cmd_plan(root, rest),
+        "propose" => {
+            if !rest.iter().any(|a| a == "--no-gpu") {
+                let orch = Orchestrator::new(root);
+                let _ = orch.hub.worker().ensure_running(root, orch.policy.worker_idle_timeout_sec);
+            }
+            let mut full = vec!["--mode".into(), "propose".into()];
+            full.extend_from_slice(rest);
+            run_py(root, false, "lume_propose.py", &full)
+        }
+        "backlog" => {
+            let mut full = vec!["--mode".into(), "backlog".into()];
+            full.extend_from_slice(rest);
+            run_py(root, false, "lume_propose.py", &full)
+        }
+        "scout-audit" => {
+            let is_history = rest.iter().any(|a| a == "--history");
+            if !is_history && !rest.iter().any(|a| a == "--no-gpu") {
+                let orch = Orchestrator::new(root);
+                let _ = orch.hub.worker().ensure_running(root, orch.policy.worker_idle_timeout_sec);
+            }
+            let mut full = vec!["--mode".into(), if is_history { "audit-history" } else { "audit" }.into()];
+            for a in rest {
+                if a != "--history" {
+                    full.push(a.clone());
+                }
+            }
+            run_py(root, false, "lume_propose.py", &full)
+        }
         "package" => cmd_package(root, rest),
         "inspect" => cmd_inspect(root, rest),
         "publish" => cmd_publish(root, rest),
@@ -734,8 +765,10 @@ mod tests {
         let list = mcp::handle_message(&root, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
             .expect("tools/list replies");
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 8);
         assert!(tools.iter().any(|t| t["name"] == "lume_package_clip"));
+        assert!(tools.iter().any(|t| t["name"] == "lume_propose_clips"));
+        assert!(tools.iter().any(|t| t["name"] == "lume_backlog"));
 
         let call = mcp::handle_message(
             &root,

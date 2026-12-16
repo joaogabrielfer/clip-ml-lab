@@ -12,7 +12,10 @@ Read this document first before running commands. All local paths (`CLIP_ML_ARCH
 
 | Unified Tool (MCP / CLI) | What the Rust Harness Orchestrates Automatically |
 | :--- | :--- |
-| `lume_plan_day` / `./lume plan` | Ensures warm GPU worker → runs `Lume Veio` (`50+` videos + buzz) + `Bateia`/`Farol` peak mining → starts Vault session (`run-YYYY-MM-DD`). |
+| `lume_plan_day` / `./lume plan` | Ensures warm GPU worker → runs `Lume Veio 1.1` (`50+` videos + buzz + real dates + 24h deferral + Whisper fallback) + `Bateia`/`Farol` peak mining → starts Vault session (`run-YYYY-MM-DD`). |
+| `lume_propose_clips` / `./lume propose` | **100% local clip proposer** (replaces daily proprietary scouts): 4-scale exhaustive `Bateia 1.3` scan → PT-BR sentence/pause boundary snapper → warm `Farol 3.1` rerank → warm `Lapida 1.2` grounded titles → auto-saves all Tier A/B ideas to SQLite `clip_backlog`. |
+| `lume_backlog` / `./lume backlog` | Lists or claims unused `Farol 3.1`-ranked clip ideas from the persistent SQLite `clip_backlog` (fed by daily `./lume propose` + weekly `./lume scout-audit`). |
+| `./lume scout-audit` | **1×/week contender (Sonnet Low) miss-audit & bake-off:** compares local `Veio` + `Propose` vs. a weekly Sonnet Low run on identical episodes, logs missed episodes/moments to `scout_miss_log` + `scout_audit_runs`, and saves all Tier A/B winners to `clip_backlog`. |
 | `lume_package_clip` / `./lume package` | Scores with `Lume Farol 3.1` (`0–100`, channel-conditioned `primary` / `cross_creator` profiles, TikTok Studio FYP Gate `saves+retention`, `4-Beat Arc`, `5-Dim Rubric`, Tail-Weighted `P>=3k`) + native Rust `Bateia 1.3` (`47 µs`) + optional `Lapida 1.2` warm `Qwen3-4B` titles → **mandatorily** logs predictions to SQLite + Vault → blocks Tier C cuts before render. |
 | `lume_inspect_render` / `./lume inspect` | Auto-releases GPU worker VRAM if `--vision` → runs `Lume Talhe 1.1` + opening-5s prosody + native Rust **Stage-2 Multimodal Fusion** (`70/30` `Farol` + `Talhe 1.1`) → **mandatorily** logs `edit_metrics` → auto-archives `PASS`/`WARN` `.mp4` to `$CLIP_ML_MEDIA_ARCHIVE_DIR` outside repo. |
 | `lume_record_publish` / `./lume publish` | Links `remote_id` in SQLite → inherits Vault metadata (`title`, `duration_sec`, `video_id`, `source_lane`) → logs `Veio --feedback selected` automatically. |

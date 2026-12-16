@@ -94,3 +94,16 @@ Before onboarding the new channels into production, `clip-ml-lab` needs a clean,
    - Channel filter dropdown in Benchmarks, Logs, Curves, and Human Judging so performance, retention curves, and calibration can be inspected per channel or pooled.
 5. **External Agent Integration Templates:**
    - Standardized per-channel agent workspace contract (pointing each channel's agent at the same `./lume` harness with its own `--channel <id>` and isolated `USED-WINDOWS.txt`).
+
+---
+
+## 6. Local-First SLM Autonomy Roadmap (Minimizing Proprietary Model Spend)
+
+Long-term architecture goal: run **100% of editorial judgment, discovery, clip proposing, scoring, title writing, and post-render QA locally on `Lume` SLMs**, restricting proprietary frontier models strictly to browser computer-use and thin exception supervision — while **beating** frontier zero-shot baselines on real-world channel outcomes.
+
+| Gap | Deliverable | Status | Scope & Design |
+| :--- | :--- | :---: | :--- |
+| **Gap 1 — Retire Daily Proprietary Scouts** | `./lume propose` + `./lume backlog` + weekly `./lume scout-audit` (`scripts/lume_propose.py`) | **Shipped (v1.0)** | Exhaustive 4-scale CPU scan (`Bateia 1.3`) + PT-BR sentence/pause boundary snapping + warm `Farol 3.1` reranking + warm `Lapida 1.2` grounded titles + persistent SQLite `clip_backlog`. Includes a **1×/week Contender (Sonnet Low) Miss-Audit** logging missed videos & missed clip moments into `scout_miss_log` / `scout_audit_runs` while saving every Tier A/B winner into `clip_backlog`. |
+| **Gap 2 — Deterministic `Talhe`-Native Renderer** | `./lume render` (Roadmap) | **Planned** | Eliminate per-batch LLM FFmpeg scripting tokens and prevent pacing regressions structurally: local MediaPipe/OpenCV speaker-centered crop, automatic `6–8s` punch-in cadence (guaranteeing `<12s` static shots and `>=8–10` cuts/min), Whisper word-level `.ass` captions inside the mobile safe zone, and real-frame cover extraction. |
+| **Gap 3 — Semi-Deterministic Browser Supervisor** | Playwright/CDP Uploader & Studio JSON Interceptor (Roadmap) | **Planned** | Keep proprietary computer-use strictly as an exception handler when TikTok Studio changes DOM/modals, executing routine uploads, scheduling, and Studio analytics pulls via deterministic local browser automation. |
+

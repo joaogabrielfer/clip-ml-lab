@@ -14,7 +14,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "lume_plan_day",
-            "description": "Start or resume a daily Lume production run: ensures warm GPU worker, runs Lume Veio 1.1 adaptive discovery (channels + catalog + PT-BR search + buzz + real publish/live-end timestamps + automatic <24h next-day deferral queue), mines deduplicated <60s & >=60s peaks (captions first, ephemeral local Whisper ASR fallback when missing) with Bateia 1.3 + Farol 3.0 silver labels, and logs to The Vault.",
+            "description": "Start or resume a daily Lume production run: ensures warm GPU worker, runs Lume Veio 1.1 adaptive discovery (channels + catalog + PT-BR search + buzz + real publish/live-end timestamps + automatic <24h next-day deferral queue), mines deduplicated <60s & >=60s peaks (captions first, ephemeral local Whisper ASR fallback when missing) with Bateia 1.3 + Farol 3.1 silver labels, and logs to The Vault.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -93,6 +93,34 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "channel_id": { "type": "string", "description": "Target channel_id (default: primary)" },
                     "generate": { "type": "boolean", "description": "Generate natural PT-BR draft replies via local Ollama gemma2:9b (default: false)" }
+                }
+            }
+        },
+        {
+            "name": "lume_propose_clips",
+            "description": "100% local zero-token clip proposer replacing proprietary scouts: runs Veio 1.1 discovery (or explicit video_ids), exhaustively scans full transcripts across 4 scales with Bateia 1.3, snaps clip boundaries to clean PT-BR sentences/pauses, ranks with warm Champion Lume Farol 3.1 (channel-conditioned), drafts grounded titles with Lapida 1.2, and saves all Tier A/B ideas to the reusable SQLite clip_backlog.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "channel_id": { "type": "string", "description": "Target channel_id (default: primary)" },
+                    "count": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Number of balanced clips to propose (default: 9)" },
+                    "mine_top": { "type": "integer", "minimum": 1, "maximum": 10, "description": "Top Veio episodes to scan (default: 4)" },
+                    "video_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit YouTube video IDs to mine instead of full Veio discovery" },
+                    "rewrite_titles": { "type": "boolean", "description": "Generate grounded PT-BR titles via warm Lapida 1.2 (default: true)" }
+                }
+            }
+        },
+        {
+            "name": "lume_backlog",
+            "description": "Read or claim Farol 3.1-ranked unused clip ideas from the persistent SQLite clip_backlog (populated by local Lume Propose runs and weekly Sonnet Low audits).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "channel_id": { "type": "string", "description": "Target channel_id (default: primary)" },
+                    "bucket": { "type": "string", "enum": ["lt60", "ge60"], "description": "Optional duration bucket filter" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Max items to return (default: 20)" },
+                    "claim_backlog_id": { "type": "string", "description": "Optional backlog_id to mark claimed" },
+                    "clip_id": { "type": "string", "description": "Canonical clip_id when claiming a backlog item" }
                 }
             }
         },
@@ -195,6 +223,58 @@ fn dispatch_tool(orch: &Orchestrator, name: &str, args: Value) -> crate::error::
         "lume_engage_queue" => {
             let input: EngageInput = serde_json::from_value(args)?;
             orch.engage_queue(input)
+        }
+        "lume_propose_clips" => {
+            let _ = orch.hub.worker().ensure_running(&orch.root, orch.policy.worker_idle_timeout_sec);
+            let mut cli = vec!["--mode".to_string(), "propose".to_string()];
+            if let Some(ch) = args.get("channel_id").and_then(|v| v.as_str()) {
+                cli.push("--channel".into());
+                cli.push(ch.into());
+            }
+            if let Some(c) = args.get("count").and_then(|v| v.as_u64()) {
+                cli.push("--count".into());
+                cli.push(c.to_string());
+            }
+            if let Some(m) = args.get("mine_top").and_then(|v| v.as_u64()) {
+                cli.push("--mine-top".into());
+                cli.push(m.to_string());
+            }
+            if let Some(arr) = args.get("video_ids").and_then(|v| v.as_array()) {
+                for v in arr {
+                    if let Some(s) = v.as_str() {
+                        cli.push("--video-id".into());
+                        cli.push(s.into());
+                    }
+                }
+            }
+            if args.get("rewrite_titles").and_then(|v| v.as_bool()) == Some(false) {
+                cli.push("--no-titles".into());
+            }
+            orch.hub.run_json_script(false, "lume_propose.py", &cli)
+        }
+        "lume_backlog" => {
+            let mut cli = vec!["--mode".to_string(), "backlog".to_string()];
+            if let Some(ch) = args.get("channel_id").and_then(|v| v.as_str()) {
+                cli.push("--channel".into());
+                cli.push(ch.into());
+            }
+            if let Some(b) = args.get("bucket").and_then(|v| v.as_str()) {
+                cli.push("--bucket".into());
+                cli.push(b.into());
+            }
+            if let Some(l) = args.get("limit").and_then(|v| v.as_u64()) {
+                cli.push("--limit".into());
+                cli.push(l.to_string());
+            }
+            if let Some(bid) = args.get("claim_backlog_id").and_then(|v| v.as_str()) {
+                cli.push("--claim".into());
+                cli.push(bid.into());
+                if let Some(cid) = args.get("clip_id").and_then(|v| v.as_str()) {
+                    cli.push("--clip-id".into());
+                    cli.push(cid.into());
+                }
+            }
+            orch.hub.run_json_script(false, "lume_propose.py", &cli)
         }
         "lume_vault_trace" => {
             let clip_id = args.get("clip_id").and_then(|v| v.as_str());

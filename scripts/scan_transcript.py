@@ -207,8 +207,10 @@ def scan_episode(
             "window": f"{sec_to_hms(t)}-{sec_to_hms(w_end)}",
             "start_sec": round(t, 1),
             "end_sec": round(w_end, 1),
+            "duration_sec": round(window_sec, 1),
             "opening_5s": f5_str[:180],
             "excerpt_preview": full_text[:260],
+            "full_transcript": full_text,
         })
         scored_windows.append(sc)
         t += step_sec
