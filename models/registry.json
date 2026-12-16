@@ -269,12 +269,12 @@
       }
     },
     {
-      "display_name": "Lume Veio 1.0",
-      "id": "lume-veio-1.0",
+      "display_name": "Lume Veio 1.1",
+      "id": "lume-veio-1.1",
       "archetype": "Veio",
-      "version": "1.0",
-      "symbolism": "Mineral vein — adaptive video discovery (channels, deep catalog, date-sorted search, public social buzz radar) & caption moment miner",
-      "architecture": "Zero-download yt-dlp sweep + public Google News/Bluesky buzz radar + UCB1 lane bandit + ephemeral auto-caption Bateia miner",
+      "version": "1.1",
+      "symbolism": "Mineral vein — adaptive video discovery with real publish/live-end timestamps, automatic <24h next-day deferral queue & ephemeral local Whisper ASR fallback",
+      "architecture": "PT-BR yt-dlp sweep + parallel SQLite-cached metadata hydration (real publish/live-end & +24h release time) + auto-promoting veio_defer_queue + public Google News/Bluesky buzz radar + UCB1 lane bandit + captions-first / ephemeral faster-whisper peak miner",
       "artifact": null,
       "eval_artifact": null,
       "cli": "./lume scout",

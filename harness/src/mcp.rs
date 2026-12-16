@@ -14,15 +14,17 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "lume_plan_day",
-            "description": "Start or resume a daily Lume production run: ensures warm GPU worker, runs Lume Veio adaptive discovery (channels + catalog + search + Google News/Bluesky buzz), mines deduplicated <60s & >=60s peaks with Bateia 1.3 + Farol 3.0 silver labels, and logs to The Vault.",
+            "description": "Start or resume a daily Lume production run: ensures warm GPU worker, runs Lume Veio 1.1 adaptive discovery (channels + catalog + PT-BR search + buzz + real publish/live-end timestamps + automatic <24h next-day deferral queue), mines deduplicated <60s & >=60s peaks (captions first, ephemeral local Whisper ASR fallback when missing) with Bateia 1.3 + Farol 3.0 silver labels, and logs to The Vault.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "channel_id": { "type": "string", "description": "Target channel_id (default: primary; e.g. multi_voice_hub, everyday_econ_lab)" },
                     "run_id": { "type": "string", "description": "Optional session ID (default: run-YYYY-MM-DD[-channel_id])" },
-                    "mine_top": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Number of top episodes to mine captions for (default: 3)" },
+                    "mine_top": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Number of top ready episodes to mine peaks for (default: 3)" },
                     "warm_worker": { "type": "boolean", "description": "Ensure warm GPU worker is loaded before mining (default: true)" },
-                    "no_buzz": { "type": "boolean", "description": "Disable public social buzz radar (default: false)" }
+                    "no_buzz": { "type": "boolean", "description": "Disable public social buzz radar (default: false)" },
+                    "embargo_hours": { "type": "number", "minimum": 0, "description": "Minimum hours after publish/live-end before cutting; younger episodes auto-queue for tomorrow (default: 24)" },
+                    "whisper_fallback": { "type": "boolean", "description": "Transcribe top captionless episodes/lives locally via ephemeral faster-whisper (default: true)" }
                 }
             }
         },

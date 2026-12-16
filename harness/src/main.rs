@@ -191,6 +191,8 @@ fn cmd_plan(root: &Path, args: &[String]) -> i32 {
     let mut mine_top = None;
     let mut warm_worker = true;
     let mut no_buzz = false;
+    let mut embargo_hours = None;
+    let mut whisper_fallback = true;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -206,12 +208,20 @@ fn cmd_plan(root: &Path, args: &[String]) -> i32 {
                 mine_top = args[i + 1].parse::<usize>().ok();
                 i += 2;
             }
+            "--embargo-hours" if i + 1 < args.len() => {
+                embargo_hours = args[i + 1].parse::<f64>().ok();
+                i += 2;
+            }
             "--no-worker" => {
                 warm_worker = false;
                 i += 1;
             }
             "--no-buzz" => {
                 no_buzz = true;
+                i += 1;
+            }
+            "--no-whisper-fallback" => {
+                whisper_fallback = false;
                 i += 1;
             }
             _ => i += 1,
@@ -224,6 +234,8 @@ fn cmd_plan(root: &Path, args: &[String]) -> i32 {
         mine_top,
         warm_worker,
         no_buzz,
+        embargo_hours,
+        whisper_fallback,
     }))
 }
 
@@ -496,7 +508,7 @@ HUB & OVERVIEW:
   channels [--channel]   List or inspect configured multi-channel profiles (data/channels.json)
 
 DIRECT MODEL TOOLS:
-  scout      [args...]   Lume Veio 1.0     — Adaptive channels + search + social buzz + caption mining
+  scout      [args...]   Lume Veio 1.1     — Adaptive discovery, real dates, 24h queue & Whisper fallback
   scan       [args...]   Lume Bateia Scan  — <0.2s sliding-window scanner on long transcripts
   fast-score [args...]   Lume Bateia Rust  — <0.1ms native Rust scorer (zero Python startup!)
   sieve      [args...]   Lume Bateia 1.3   — Teacher-distilled CPU filter (proposals, SRT, A/B)

@@ -1,0 +1,233 @@
+"""Unit tests for Lume Veio 1.1: real publish/live-end dates, next-day deferral queue & Whisper fallback."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import lume_veio as lv  # noqa: E402
+import whisper_transcribe as wt  # noqa: E402
+
+
+def _ts(iso: str) -> float:
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
+def test_resolve_publish_timestamp_vod_live_and_unknown():
+    # Regular VOD with exact timestamp
+    vod_ts = _ts("2026-12-15T15:00:00Z")
+    ts, src, live_st = lv.resolve_publish_timestamp({"timestamp": vod_ts, "live_status": "not_live"})
+    assert ts == vod_ts and src == "yt_timestamp" and live_st == "not_live"
+
+    # Finished live: prefers stream-end timestamp over release_timestamp (start)
+    start_ts = _ts("2026-12-15T18:00:00Z")
+    end_ts = _ts("2026-12-15T21:10:00Z")
+    ts2, src2, live_st2 = lv.resolve_publish_timestamp(
+        {"was_live": True, "live_status": "was_live", "release_timestamp": start_ts, "timestamp": end_ts, "duration": 11400}
+    )
+    assert ts2 == end_ts and src2 == "live_end_timestamp" and live_st2 == "was_live"
+
+    # Finished live with only start + duration -> estimates live end as start + duration
+    ts3, src3, _ = lv.resolve_publish_timestamp(
+        {"was_live": True, "live_status": "was_live", "release_timestamp": start_ts, "duration": 7200}
+    )
+    assert ts3 == start_ts + 7200 and src3 == "live_start_plus_duration"
+
+    # Ongoing live -> never treated as ready
+    ts4, src4, live_st4 = lv.resolve_publish_timestamp({"live_status": "is_live", "is_live": True})
+    assert ts4 is None and src4 == "live_ongoing" and live_st4 == "is_live"
+
+    # Missing date -> never fabricates fake 7.0 age
+    ts5, src5, _ = lv.resolve_publish_timestamp({"title": "No date metadata"})
+    assert ts5 is None and src5 == "unknown"
+
+
+def test_embargo_fields_never_fake_7_days():
+    now = _ts("2026-12-16T12:00:00Z")
+    # 10 hours old -> embargoed with exact +24h release timestamp
+    pub10 = _ts("2026-12-16T02:00:00Z")
+    emb = lv.compute_embargo_fields(pub10, "live_end_timestamp", "was_live", now, embargo_hours=24.0)
+    assert emb["ready_to_cut"] is False
+    assert emb["embargo_status"] == "embargoed_lt24h"
+    assert emb["age_hours"] == 10.0
+    assert emb["hours_until_release"] == 14.0
+    assert emb["published_at_utc"] == "2026-12-16T02:00:00+00:00"
+    assert emb["release_at_utc"] == "2026-12-17T02:00:00+00:00"
+    assert emb["release_at_local"] == "2026-12-16T23:00:00-03:00"
+    assert emb["age_is_estimated"] is False
+
+    # Unknown date -> age_days is None & age_is_estimated is True (never fake 7.0)
+    unk = lv.compute_embargo_fields(None, "unknown", "not_live", now, embargo_hours=24.0)
+    assert unk["age_days"] is None
+    assert unk["age_hours"] is None
+    assert unk["age_is_estimated"] is True
+    assert unk["embargo_status"] == "unknown_date"
+
+
+def test_defer_queue_auto_enqueue_and_next_day_promotion(tmp_path: Path):
+    db_path = tmp_path / "telemetry.db"
+    conn = sqlite3.connect(str(db_path))
+    lv.ensure_veio_table(conn)
+    conn.commit()
+    conn.close()
+
+    day1 = _ts("2026-12-16T12:00:00Z")
+    # One mature video (48h old) and one brand-new live (6h after live end -> embargoed)
+    flat_items = [
+        {"id": "matureVid01", "title": "Debate antigo mas forte", "view_count": 40000, "duration": 2400, "channel": "Canal A"},
+        {"id": "freshLive02", "title": "Live urgente sobre escala 6x1", "view_count": 90000, "duration": 5400, "channel": "Canal A"},
+    ]
+    meta_by_id = {
+        "matureVid01": {
+            "id": "matureVid01",
+            "title": "Debate antigo mas forte",
+            "channel": "Canal A",
+            "duration": 2400,
+            "view_count": 40000,
+            "timestamp": _ts("2026-12-14T12:00:00Z"),
+            "live_status": "not_live",
+        },
+        "freshLive02": {
+            "id": "freshLive02",
+            "title": "Live urgente sobre escala 6x1",
+            "channel": "Canal A",
+            "duration": 5400,
+            "view_count": 90000,
+            "release_timestamp": _ts("2026-12-16T04:00:00Z"),
+            "timestamp": _ts("2026-12-16T06:00:00Z"),
+            "was_live": True,
+            "live_status": "was_live",
+        },
+    }
+
+    def fake_playlist(target: str, start: int = 1, end: int = 20, timeout_sec: int = 45):
+        return flat_items if start == 1 else []
+
+    def fake_meta(url: str):
+        for vid, m in meta_by_id.items():
+            if vid in url:
+                return dict(m)
+        return None
+
+    # Day 1 run: freshLive02 is <24h -> excluded from top_episodes and auto-queued for Day 2
+    r1 = lv.run_discovery(
+        channels=["https://youtube.com/@canal_a"],
+        search_queries=[],
+        catalog_sample=0,
+        use_buzz=False,
+        db_path=db_path,
+        channel_id="primary",
+        now_ts=day1,
+        playlist_fetcher=fake_playlist,
+        meta_fetcher=fake_meta,
+    )
+    assert r1["model_version"] == "lume-veio-1.1"
+    assert [e["video_id"] for e in r1["top_episodes"]] == ["matureVid01"]
+    assert r1["top_episodes"][0]["age_hours"] == 48.0
+    assert r1["top_episodes"][0]["age_days"] == 2.0
+    assert r1["n_deferred_lt24h"] == 1
+    assert r1["deferred_queue"][0]["video_id"] == "freshLive02"
+    assert r1["deferred_queue"][0]["release_at_utc"] == "2026-12-17T06:00:00+00:00"
+
+    # Another channel does NOT see primary's deferred queue
+    snap_other = lv.get_defer_queue_snapshot(db_path, "everyday_econ_lab", now_ts=day1)
+    assert snap_other["n_pending"] == 0
+
+    # Day 2 run (after 2026-12-17T06:00Z): even if YouTube playlist no longer lists freshLive02,
+    # Lume Veio automatically promotes it from veio_defer_queue!
+    day2 = _ts("2026-12-17T10:00:00Z")
+    r2 = lv.run_discovery(
+        channels=["https://youtube.com/@canal_a"],
+        search_queries=[],
+        catalog_sample=0,
+        use_buzz=False,
+        db_path=db_path,
+        channel_id="primary",
+        now_ts=day2,
+        playlist_fetcher=lambda *a, **k: [],  # empty feed today!
+        meta_fetcher=fake_meta,
+    )
+    assert "freshLive02" in r2["promoted_from_queue"]
+    assert [e["video_id"] for e in r2["top_episodes"]] == ["freshLive02"]
+    assert r2["top_episodes"][0]["from_defer_queue"] is True
+    assert r2["top_episodes"][0]["ready_to_cut"] is True
+    assert r2["top_episodes"][0]["age_hours"] == 28.0
+
+
+def test_whisper_fallback_mines_captionless_episode_and_caches_vtt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Mock yt-dlp caption call to produce zero subtitle files
+    class DummyProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    monkeypatch.setattr(lv.subprocess, "run", lambda *a, **k: DummyProc())
+
+    # Build a synthetic multi-cue WEBVTT (>90s of PT-BR speech) via fake Whisper runner
+    sample_sentences = [
+        "Vocês acham normal trabalhar seis dias na semana para ganhar salário mínimo e não conseguir pagar o mercado?",
+        "Olha o absurdo que aconteceu ontem no Congresso quando votaram contra a redução da jornada de trabalho.",
+        "Enquanto o trabalhador acorda cinco da manhã e pega ônibus lotado, o banco bate recorde de lucro bilionário.",
+        "Mas aí vem o comentarista milionário na televisão dizer que se acabar a escala seis por um o país quebra.",
+        "Quebra nada! Quebrou quando criaram férias? Quebrou quando criaram o décimo terceiro salário? Nunca quebrou!",
+        "A verdade é simples: quem produz toda a riqueza desse país é quem bate ponto todo dia e não quem especula.",
+    ]
+
+    def fake_whisper(video_url: str, work_dir: Path, duration_sec=None, whisper_model="small", whisper_max_sec=2700):
+        vtt = work_dir / "whisper_fallback.vtt"
+        lines = ["WEBVTT", ""]
+        t = 22.0
+        for idx in range(18):
+            s = sample_sentences[idx % len(sample_sentences)]
+            lines.append(f"{wt.fmt_vtt_ts(t)} --> {wt.fmt_vtt_ts(t + 6.5)}")
+            lines.append(s)
+            lines.append("")
+            t += 7.0
+        vtt.write_text("\n".join(lines), encoding="utf-8")
+        return vtt, {"ok": True, "model": whisper_model, "device": "cpu", "segments": 18, "audio_duration_sec": 150.0, "offset_sec": 0.0, "elapsed_sec": 1.2}
+
+    cache_dir = tmp_path / "vtt_cache"
+    res = lv.fetch_ephemeral_captions_and_mine(
+        video_url="https://www.youtube.com/watch?v=noCapsVid99",
+        top_k=2,
+        video_id="noCapsVid99",
+        duration_sec=180.0,
+        whisper_fallback=True,
+        cache_transcripts=True,
+        transcript_cache_dir=cache_dir,
+        whisper_runner=fake_whisper,
+    )
+    assert res["captions_available"] is False
+    assert res["transcript_available"] is True
+    assert res["transcript_source"] == "whisper_asr_fallback"
+    assert res["whisper_fallback_used"] is True
+    assert len(res["windows_lt60"]) >= 1
+    assert len(res["windows_ge60"]) >= 1
+    assert (cache_dir / "noCapsVid99.vtt").exists()
+
+    # Second call hits cached VTT without re-running Whisper
+    res2 = lv.fetch_ephemeral_captions_and_mine(
+        video_url="https://www.youtube.com/watch?v=noCapsVid99",
+        top_k=2,
+        video_id="noCapsVid99",
+        whisper_fallback=True,
+        cache_transcripts=True,
+        transcript_cache_dir=cache_dir,
+        whisper_runner=lambda **k: (_ for _ in ()).throw(AssertionError("should have used cache")),
+    )
+    assert res2["transcript_source"] == "cached_vtt"
+    assert len(res2["windows_lt60"]) >= 1
+
+
+def test_whisper_vtt_formatter():
+    assert wt.fmt_vtt_ts(0.0) == "00:00:00.000"
+    assert wt.fmt_vtt_ts(65.25) == "00:01:05.250"
+    assert wt.fmt_vtt_ts(3661.5) == "01:01:01.500"

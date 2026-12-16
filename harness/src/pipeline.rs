@@ -20,6 +20,9 @@ pub struct PlanInput {
     pub warm_worker: bool,
     #[serde(default)]
     pub no_buzz: bool,
+    pub embargo_hours: Option<f64>,
+    #[serde(default = "default_true")]
+    pub whisper_fallback: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,11 +201,21 @@ impl Orchestrator {
         if input.no_buzz {
             args.push("--no-buzz".to_string());
         }
+        if let Some(eh) = input.embargo_hours {
+            args.extend(["--embargo-hours".to_string(), format!("{eh:.1}")]);
+        }
+        if !input.whisper_fallback {
+            args.push("--no-whisper-fallback".to_string());
+        }
         let scout = self.hub.run_json_script(false, "lume_veio.py", &args)?;
 
         let summary = json!({
             "channel_id": channel_id,
             "n_candidates_found": scout.get("n_candidates_found"),
+            "n_metadata_hydrated": scout.get("n_metadata_hydrated"),
+            "n_deferred_lt24h": scout.get("n_deferred_lt24h"),
+            "promoted_from_queue": scout.get("promoted_from_queue"),
+            "n_whisper_fallbacks_used": scout.get("n_whisper_fallbacks_used"),
             "n_used_filtered": scout.get("n_used_filtered"),
             "out_file": out_file.to_string_lossy(),
         });

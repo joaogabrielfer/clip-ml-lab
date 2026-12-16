@@ -1,49 +1,67 @@
 #!/usr/bin/env python3
-"""Lume Veio 1.0 — Adaptive Multi-Surface Video Discovery, Social Buzz Radar & Moment Miner.
+"""Lume Veio 1.1 — Adaptive Multi-Surface Video Discovery, Deferral Queue & Moment Miner.
 
 Replaces static/manual video searching with an adaptive, zero-cookie discovery engine:
-  1. Main Channel Focus (recent uploads + deep catalog sampling from `.env` CLIP_ML_SOURCE_CHANNELS).
+  1. Main Channel Focus (recent uploads + deep catalog sampling from channel config / `.env`).
   2. Adaptive Multi-Angle YouTube Search (recent date-sorted `ytsearchdate`, podcasts/interviews/debates,
-     and buzz-triggered queries so breaking interviews on NEW channels are never missed).
+     and buzz-triggered queries with `--extractor-args youtube:lang=pt` for original PT-BR titles).
   3. Public Social & News Buzz Radar (Google News PT-BR RSS + Bluesky public search API — zero cookies,
-     zero auth) extracts trending topics/quotes being discussed right now and automatically hunts the
-     original YouTube clip behind each viral talking point.
-  4. Empirical UCB1 Source-Lane Bandit + Channel Novelty Tracking in SQLite (`veio_discoveries`).
-  5. Optional Zero-Download Auto-Caption Mining (`--mine-top K`) using Lume Bateia sliding windows
-     (`<60s` & `>=60s`) inside an auto-deleted `/tmp` directory.
+     zero auth) extracts trending topics/quotes being discussed right now and hunts the original clip.
+  4. Real Publish / Live-End Timestamp Hydration & 24h Embargo Gate:
+     Hydrates exact per-video metadata (`timestamp`, `release_timestamp`, `live_status`, `upload_date`)
+     in parallel with SQLite caching (`veio_video_meta`), computing true `published_at_utc`, `age_hours`,
+     `age_days`, `release_at_utc` (`+24h` post-publish/live-end), and `ready_to_cut` instead of a static fallback.
+  5. Automatic Next-Day Deferral Queue (`veio_defer_queue` in SQLite):
+     High-ranked episodes `<24h` old (or ongoing livestreams) are automatically queued with their exact
+     release timestamp and auto-promoted into the next day's discovery pool once the embargo lifts.
+  6. Peak Mining (`--mine-top K`) with Ephemeral Local Whisper Fallback:
+     Tries zero-download YouTube captions first; when top episodes/recent lives lack auto-captions,
+     downloads lowest-bitrate audio into an auto-deleted `/tmp` directory, transcribes locally with
+     `faster-whisper` (VRAM-safe auto CUDA/CPU int8), deletes the audio immediately, and mines `<60s`
+     & `>=60s` peaks with Lume Bateia 1.3 + warm Lume Farol 3.0 silver labels.
 
 Privacy & safety invariants:
-  - Zero cookies, zero anti-bot bypasses, zero video/audio downloads.
-  - All channel URLs & speaker queries live exclusively in local gitignored `.env` (or CLI flags).
+  - Zero cookies, zero anti-bot bypasses, zero retained video/audio files (strictly ephemeral `/tmp`).
+  - All channel URLs & speaker queries live exclusively in local gitignored `data/channels.json` / `.env`.
 """
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import math
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from channels_config import DEFAULT_CHANNEL_ID, get_channel_config, normalize_channel_id
 from scan_transcript import scan_episode
 from score_candidates import load_model
-from channels_config import DEFAULT_CHANNEL_ID, get_channel_config, normalize_channel_id
 from storage_guard import PROJECT_ROOT, managed_tmp_dir
 from stylometry import extract_stylometry
 from telemetry_db import DB_PATH
 
 ENV_PATH = PROJECT_ROOT / ".env"
 BATEIA_MODEL_PATH = PROJECT_ROOT / "models" / "ranker_v2.json"
+TRANSCRIPT_CACHE_DIR = PROJECT_ROOT / "data" / "staging" / "veio_transcripts"
+BRT_TZ = timezone(timedelta(hours=-3))
+DEFAULT_EMBARGO_HOURS = 24.0
+DEFAULT_WHISPER_MODEL = "small"
+DEFAULT_WHISPER_MAX_SEC = 2700  # 45 min cap for long captionless lives
+DEFAULT_WHISPER_MAX_EPISODES = 2
+YT_LANG_ARGS = ["--extractor-args", "youtube:lang=pt"]
 YT_ID_RE = re.compile(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})")
 WORD_RE = re.compile(r"[a-zà-ÿ0-9]{4,}", re.I)
 
@@ -59,6 +77,46 @@ PT_STOPWORDS = {
     "tenho", "tinha", "eles", "elas", "você", "vocês", "nosso", "nossa", "dele", "dela",
     "https", "http", "com", "www", "globo", "folha", "estadao", "poder360", "metropoles",
 }
+
+
+def _to_float(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _iso_utc(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat(timespec="seconds")
+
+
+def _iso_brt(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=BRT_TZ).isoformat(timespec="seconds")
+
+
+def _parse_iso_ts(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _sec_to_hms(sec: int) -> str:
+    s = max(0, int(sec))
+    return f"{s // 3600:02d}:{(s % 3600) // 60:02d}:{s % 60:02d}"
+
+
+def _venv_python() -> str:
+    vp = PROJECT_ROOT / ".venv" / "bin" / "python"
+    return str(vp) if vp.exists() else sys.executable
 
 
 def load_dotenv_vars(path: Path = ENV_PATH) -> dict[str, str]:
@@ -84,7 +142,7 @@ def load_dotenv_vars(path: Path = ENV_PATH) -> dict[str, str]:
 def _http_get_text(url: str, timeout: int = 12) -> str:
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "LumeVeio/1.0 (+local-research; public-feeds-only)"},
+        headers={"User-Agent": "LumeVeio/1.1 (+local-research; public-feeds-only)"},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="ignore")
@@ -110,7 +168,6 @@ def fetch_social_buzz(speaker_query: str, max_keywords: int = 5) -> dict[str, An
             title = (item.findtext("title") or "").strip()
             pub = (item.findtext("pubDate") or "").strip()
             if title:
-                # Strip trailing " - Publisher"
                 clean = title.rsplit(" - ", 1)[0].strip()
                 items.append({"source": "google_news", "text": clean, "published": pub, "weight": 2.0})
     except Exception:
@@ -140,7 +197,6 @@ def fetch_social_buzz(speaker_query: str, max_keywords: int = 5) -> dict[str, An
     except Exception:
         pass
 
-    # Extract weighted trending topic keywords (excluding stopwords & speaker tokens)
     kw_scores: Counter[str] = Counter()
     for it in items:
         toks = set(w.lower() for w in WORD_RE.findall(it["text"]))
@@ -233,10 +289,7 @@ def ensure_veio_table(conn: sqlite3.Connection) -> None:
     )
     existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(veio_discoveries)").fetchall()}
     for col, col_def in (
-        (
-            "channel_id",
-            "TEXT NOT NULL DEFAULT 'primary'",
-        ),
+        ("channel_id", "TEXT NOT NULL DEFAULT 'primary'"),
         ("features_json", "TEXT"),
         ("editor_decision", "TEXT"),
         ("reject_reason", "TEXT"),
@@ -245,6 +298,548 @@ def ensure_veio_table(conn: sqlite3.Connection) -> None:
     ):
         if col not in existing_cols:
             conn.execute(f"ALTER TABLE veio_discoveries ADD COLUMN {col} {col_def}")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS veio_video_meta (
+            video_id TEXT PRIMARY KEY,
+            fetched_at_utc TEXT NOT NULL,
+            title TEXT,
+            channel TEXT,
+            duration_sec INTEGER,
+            views INTEGER,
+            live_status TEXT,
+            was_live INTEGER DEFAULT 0,
+            published_at_ts REAL,
+            published_at_utc TEXT,
+            published_at_source TEXT,
+            raw_release_ts REAL,
+            raw_upload_date TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS veio_defer_queue (
+            channel_id TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            url TEXT,
+            channel TEXT,
+            title TEXT,
+            source_lane TEXT,
+            discovery_surface TEXT,
+            veio_score REAL,
+            views INTEGER,
+            duration_sec INTEGER,
+            live_status TEXT,
+            published_at_utc TEXT,
+            release_at_utc TEXT NOT NULL,
+            queued_at_utc TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            promoted_at_utc TEXT,
+            notes TEXT,
+            PRIMARY KEY (channel_id, video_id)
+        )
+        """
+    )
+
+
+def resolve_publish_timestamp(entry: dict[str, Any]) -> tuple[float | None, str, str]:
+    """Extracts the exact publish or livestream-end UNIX timestamp from yt-dlp metadata.
+
+    Never fabricates a synthetic age; returns `(None, 'unknown', live_status)` if unavailable.
+    """
+    live_status = str(entry.get("live_status") or "").strip().lower()
+    is_live = bool(entry.get("is_live")) or live_status in ("is_live", "is_upcoming")
+    was_live = bool(entry.get("was_live")) or live_status in ("was_live", "post_live")
+
+    if is_live:
+        return None, "live_ongoing", (live_status or "is_live")
+
+    ts = _to_float(entry.get("timestamp"))
+    rel_ts = _to_float(entry.get("release_timestamp"))
+    dur = _to_float(entry.get("duration")) or _to_float(entry.get("duration_sec"))
+    ud = str(entry.get("upload_date") or "").strip()
+
+    if was_live:
+        # For completed YouTube lives, `timestamp` records VOD publish / stream-end epoch
+        # while `release_timestamp` records when the stream started.
+        if ts is not None and (rel_ts is None or ts >= rel_ts):
+            return ts, "live_end_timestamp", (live_status or "was_live")
+        if rel_ts is not None and dur is not None and dur > 0:
+            return rel_ts + dur, "live_start_plus_duration", (live_status or "was_live")
+        if rel_ts is not None:
+            return rel_ts, "live_release_timestamp", (live_status or "was_live")
+        if ts is not None:
+            return ts, "live_end_timestamp", (live_status or "was_live")
+
+    if ts is not None:
+        return ts, "yt_timestamp", (live_status or "not_live")
+    if rel_ts is not None:
+        return rel_ts, "release_timestamp", (live_status or "not_live")
+    if len(ud) == 8 and ud.isdigit():
+        try:
+            dt = datetime.strptime(ud, "%Y%m%d").replace(tzinfo=timezone.utc)
+            return dt.timestamp(), "upload_date", (live_status or ("was_live" if was_live else "not_live"))
+        except ValueError:
+            pass
+    return None, "unknown", (live_status or ("was_live" if was_live else "not_live"))
+
+
+def compute_embargo_fields(
+    pub_ts: float | None,
+    pub_source: str,
+    live_status: str,
+    now_ts: float,
+    embargo_hours: float = DEFAULT_EMBARGO_HOURS,
+) -> dict[str, Any]:
+    """Computes real publish date, age, 24h embargo release time (UTC + BRT), and cut readiness."""
+    eh = max(0.0, float(embargo_hours))
+    if pub_source == "live_ongoing":
+        est_release = now_ts + eh * 3600.0
+        return {
+            "live_status": live_status,
+            "published_at_ts": None,
+            "published_at_utc": None,
+            "published_at_local": None,
+            "published_at_source": "live_ongoing",
+            "age_hours": 0.0,
+            "age_days": 0.0,
+            "age_is_estimated": False,
+            "embargo_hours": eh,
+            "embargo_status": "live_ongoing",
+            "ready_to_cut": False,
+            "release_at_utc": _iso_utc(est_release),
+            "release_at_local": _iso_brt(est_release),
+            "hours_until_release": round(eh, 2),
+        }
+
+    if pub_ts is not None:
+        age_hours = max(0.0, (now_ts - pub_ts) / 3600.0)
+        age_days = age_hours / 24.0
+        rel_ts = pub_ts + eh * 3600.0
+        hours_left = max(0.0, (rel_ts - now_ts) / 3600.0)
+        ready = age_hours >= eh
+        return {
+            "live_status": live_status,
+            "published_at_ts": round(pub_ts, 1),
+            "published_at_utc": _iso_utc(pub_ts),
+            "published_at_local": _iso_brt(pub_ts),
+            "published_at_source": pub_source,
+            "age_hours": round(age_hours, 2),
+            "age_days": round(age_days, 2),
+            "age_is_estimated": False,
+            "embargo_hours": eh,
+            "embargo_status": "ready" if ready else "embargoed_lt24h",
+            "ready_to_cut": ready,
+            "release_at_utc": _iso_utc(rel_ts),
+            "release_at_local": _iso_brt(rel_ts),
+            "hours_until_release": round(hours_left, 2),
+        }
+
+    return {
+        "live_status": live_status,
+        "published_at_ts": None,
+        "published_at_utc": None,
+        "published_at_local": None,
+        "published_at_source": "unknown",
+        "age_hours": None,
+        "age_days": None,
+        "age_is_estimated": True,
+        "embargo_hours": eh,
+        "embargo_status": "unknown_date",
+        "ready_to_cut": True,
+        "release_at_utc": None,
+        "release_at_local": None,
+        "hours_until_release": None,
+    }
+
+
+def _load_cached_video_meta(
+    video_ids: list[str],
+    db_path: Path,
+    now_ts: float,
+) -> dict[str, dict[str, Any]]:
+    if not video_ids or not db_path.exists():
+        return {}
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    out: dict[str, dict[str, Any]] = {}
+    try:
+        ensure_veio_table(conn)
+        placeholders = ",".join("?" for _ in video_ids)
+        rows = conn.execute(
+            f"SELECT * FROM veio_video_meta WHERE video_id IN ({placeholders})",
+            video_ids,
+        ).fetchall()
+        for r in rows:
+            fetched_ts = _parse_iso_ts(r["fetched_at_utc"]) or 0.0
+            cache_age = now_ts - fetched_ts
+            pub_ts = _to_float(r["published_at_ts"])
+            live_st = str(r["live_status"] or "")
+            is_fresh_or_live = (
+                live_st in ("is_live", "is_upcoming")
+                or pub_ts is None
+                or (now_ts - pub_ts) < 48 * 3600.0
+            )
+            ttl = 3600.0 if is_fresh_or_live else 86400.0
+            if cache_age <= ttl:
+                out[str(r["video_id"])] = {
+                    "id": str(r["video_id"]),
+                    "title": r["title"],
+                    "channel": r["channel"],
+                    "duration": r["duration_sec"],
+                    "view_count": r["views"],
+                    "live_status": live_st,
+                    "was_live": bool(r["was_live"]),
+                    "timestamp": pub_ts,
+                    "release_timestamp": _to_float(r["raw_release_ts"]),
+                    "upload_date": r["raw_upload_date"],
+                    "_cached_pub_ts": pub_ts,
+                    "_cached_pub_source": r["published_at_source"],
+                }
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+    return out
+
+
+def _save_video_meta_cache(metas: list[dict[str, Any]], db_path: Path, now_ts: float) -> None:
+    if not metas or not db_path.exists():
+        return
+    now_iso = _iso_utc(now_ts)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        ensure_veio_table(conn)
+        for m in metas:
+            vid = str(m.get("id") or "").strip()
+            if not vid:
+                continue
+            pub_ts, pub_src, live_st = resolve_publish_timestamp(m)
+            conn.execute(
+                """
+                INSERT INTO veio_video_meta
+                (video_id, fetched_at_utc, title, channel, duration_sec, views, live_status, was_live,
+                 published_at_ts, published_at_utc, published_at_source, raw_release_ts, raw_upload_date)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(video_id) DO UPDATE SET
+                    fetched_at_utc = excluded.fetched_at_utc,
+                    title = COALESCE(excluded.title, veio_video_meta.title),
+                    channel = COALESCE(excluded.channel, veio_video_meta.channel),
+                    duration_sec = COALESCE(excluded.duration_sec, veio_video_meta.duration_sec),
+                    views = COALESCE(excluded.views, veio_video_meta.views),
+                    live_status = excluded.live_status,
+                    was_live = excluded.was_live,
+                    published_at_ts = excluded.published_at_ts,
+                    published_at_utc = excluded.published_at_utc,
+                    published_at_source = excluded.published_at_source,
+                    raw_release_ts = excluded.raw_release_ts,
+                    raw_upload_date = excluded.raw_upload_date
+                """,
+                (
+                    vid,
+                    now_iso,
+                    m.get("title"),
+                    m.get("channel") or m.get("uploader"),
+                    int(m["duration"]) if _to_float(m.get("duration")) else None,
+                    int(m["view_count"]) if _to_float(m.get("view_count")) is not None else None,
+                    live_st,
+                    1 if (m.get("was_live") or live_st in ("was_live", "post_live")) else 0,
+                    pub_ts,
+                    _iso_utc(pub_ts) if pub_ts is not None else None,
+                    pub_src,
+                    _to_float(m.get("release_timestamp")),
+                    str(m.get("upload_date") or "") or None,
+                ),
+            )
+        conn.commit()
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()
+
+
+def fetch_video_metadata(video_url: str, timeout_sec: int = 20) -> dict[str, Any] | None:
+    """Fetches exact single-video metadata (zero download, PT-BR titles, real timestamps)."""
+    cmd = [
+        "yt-dlp",
+        "--skip-download",
+        "--no-warnings",
+        "--no-playlist",
+        *YT_LANG_ARGS,
+        "-J",
+        video_url,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data
+
+
+def hydrate_entries_metadata(
+    raw_entries: dict[str, dict[str, Any]],
+    video_ids: list[str],
+    db_path: Path,
+    now_ts: float,
+    max_workers: int = 6,
+    force_refresh_ids: set[str] | None = None,
+    meta_fetcher: Any | None = None,
+) -> int:
+    """Hydrates real publish dates, live status, and PT-BR titles for selected candidate IDs."""
+    if not video_ids:
+        return 0
+    force = force_refresh_ids or set()
+    cached = _load_cached_video_meta([v for v in video_ids if v not in force], db_path, now_ts)
+    to_fetch: list[tuple[str, str]] = []
+    hydrated = 0
+
+    for vid in video_ids:
+        base = raw_entries.get(vid)
+        if not base:
+            continue
+        if vid in cached:
+            base.update({k: v for k, v in cached[vid].items() if v is not None})
+            hydrated += 1
+            continue
+        # Already has exact timestamp? Skip redundant network call unless forced.
+        if vid not in force and (_to_float(base.get("timestamp")) is not None or _to_float(base.get("release_timestamp")) is not None):
+            hydrated += 1
+            continue
+        url = base.get("webpage_url") or base.get("url") or f"https://www.youtube.com/watch?v={vid}"
+        to_fetch.append((vid, str(url)))
+
+    if not to_fetch:
+        return hydrated
+
+    fetcher = meta_fetcher or fetch_video_metadata
+    fresh_metas: list[dict[str, Any]] = []
+    workers = max(1, min(max_workers, len(to_fetch)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        fut_map = {pool.submit(fetcher, url): vid for vid, url in to_fetch}
+        for fut in concurrent.futures.as_completed(fut_map):
+            vid = fut_map[fut]
+            try:
+                meta = fut.result()
+            except Exception:
+                meta = None
+            if not meta:
+                continue
+            meta.setdefault("id", vid)
+            fresh_metas.append(meta)
+            base = raw_entries.get(vid)
+            if base is not None:
+                for k in (
+                    "title", "channel", "uploader", "duration", "view_count",
+                    "timestamp", "release_timestamp", "upload_date",
+                    "live_status", "was_live", "is_live", "webpage_url",
+                ):
+                    if meta.get(k) is not None:
+                        base[k] = meta[k]
+                hydrated += 1
+
+    if fresh_metas:
+        _save_video_meta_cache(fresh_metas, db_path, now_ts)
+    return hydrated
+
+
+def load_and_advance_defer_queue(
+    db_path: Path,
+    channel_id: str,
+    used_ids: set[str],
+    now_ts: float,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Loads pending deferred episodes for this channel and identifies those now due for promotion."""
+    if not db_path.exists():
+        return [], []
+    cid = normalize_channel_id(channel_id)
+    now_iso = _iso_utc(now_ts)
+    expire_cutoff_ts = now_ts - 14.0 * 86400.0
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    due: list[dict[str, Any]] = []
+    still_pending: list[dict[str, Any]] = []
+    try:
+        ensure_veio_table(conn)
+        rows = conn.execute(
+            "SELECT * FROM veio_defer_queue WHERE channel_id = ? AND status = 'pending' ORDER BY release_at_utc ASC",
+            (cid,),
+        ).fetchall()
+        changed = False
+        for r in rows:
+            vid = str(r["video_id"])
+            if vid in used_ids:
+                conn.execute(
+                    "UPDATE veio_defer_queue SET status = 'consumed', notes = 'already_used' WHERE channel_id = ? AND video_id = ?",
+                    (cid, vid),
+                )
+                changed = True
+                continue
+            q_ts = _parse_iso_ts(r["queued_at_utc"]) or now_ts
+            if q_ts < expire_cutoff_ts:
+                conn.execute(
+                    "UPDATE veio_defer_queue SET status = 'expired' WHERE channel_id = ? AND video_id = ?",
+                    (cid, vid),
+                )
+                changed = True
+                continue
+            item = dict(r)
+            rel_ts = _parse_iso_ts(r["release_at_utc"])
+            is_live_recheck = (
+                str(r["live_status"] or "") in ("is_live", "is_upcoming")
+                and (now_ts - q_ts) >= 7200.0
+            )
+            if (rel_ts is not None and rel_ts <= now_ts) or is_live_recheck:
+                due.append(item)
+            else:
+                if rel_ts is not None:
+                    item["hours_until_release"] = round(max(0.0, (rel_ts - now_ts) / 3600.0), 2)
+                    item["release_at_local"] = _iso_brt(rel_ts)
+                still_pending.append(item)
+        if changed:
+            conn.commit()
+    except sqlite3.Error:
+        return [], []
+    finally:
+        conn.close()
+    return due, still_pending
+
+
+def upsert_defer_queue_items(
+    episodes: list[dict[str, Any]],
+    db_path: Path,
+    channel_id: str,
+    now_ts: float,
+) -> None:
+    if not episodes or not db_path.exists():
+        return
+    cid = normalize_channel_id(channel_id)
+    now_iso = _iso_utc(now_ts)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        ensure_veio_table(conn)
+        for ep in episodes:
+            vid = str(ep.get("video_id") or "").strip()
+            rel_utc = str(ep.get("release_at_utc") or "").strip()
+            if not vid or not rel_utc:
+                continue
+            conn.execute(
+                """
+                INSERT INTO veio_defer_queue
+                (channel_id, video_id, url, channel, title, source_lane, discovery_surface,
+                 veio_score, views, duration_sec, live_status, published_at_utc, release_at_utc,
+                 queued_at_utc, status, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+                ON CONFLICT(channel_id, video_id) DO UPDATE SET
+                    title = excluded.title,
+                    veio_score = MAX(COALESCE(veio_defer_queue.veio_score, 0), excluded.veio_score),
+                    views = COALESCE(excluded.views, veio_defer_queue.views),
+                    duration_sec = COALESCE(excluded.duration_sec, veio_defer_queue.duration_sec),
+                    live_status = excluded.live_status,
+                    published_at_utc = COALESCE(excluded.published_at_utc, veio_defer_queue.published_at_utc),
+                    release_at_utc = excluded.release_at_utc,
+                    status = CASE WHEN veio_defer_queue.status = 'consumed' THEN 'consumed' ELSE 'pending' END,
+                    notes = excluded.notes
+                """,
+                (
+                    cid,
+                    vid,
+                    ep.get("url"),
+                    ep.get("channel"),
+                    ep.get("title"),
+                    ep.get("source_lane"),
+                    ep.get("discovery_surface"),
+                    float(ep.get("veio_score") or 0.0),
+                    ep.get("views"),
+                    ep.get("duration_sec"),
+                    ep.get("live_status"),
+                    ep.get("published_at_utc"),
+                    rel_utc,
+                    now_iso,
+                    ep.get("embargo_status"),
+                ),
+            )
+        conn.commit()
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()
+
+
+def mark_defer_queue_promoted(
+    video_ids: list[str],
+    db_path: Path,
+    channel_id: str,
+    now_ts: float,
+) -> None:
+    if not video_ids or not db_path.exists():
+        return
+    cid = normalize_channel_id(channel_id)
+    now_iso = _iso_utc(now_ts)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        ensure_veio_table(conn)
+        for vid in video_ids:
+            conn.execute(
+                """
+                UPDATE veio_defer_queue
+                SET status = 'promoted', promoted_at_utc = ?
+                WHERE channel_id = ? AND video_id = ? AND status = 'pending'
+                """,
+                (now_iso, cid, vid),
+            )
+        conn.commit()
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()
+
+
+def get_defer_queue_snapshot(db_path: Path, channel_id: str, now_ts: float | None = None) -> dict[str, Any]:
+    now = now_ts if now_ts is not None else time.time()
+    cid = normalize_channel_id(channel_id)
+    if not db_path.exists():
+        return {"channel_id": cid, "pending": [], "recently_promoted": []}
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        ensure_veio_table(conn)
+        pend_rows = conn.execute(
+            "SELECT * FROM veio_defer_queue WHERE channel_id = ? AND status = 'pending' ORDER BY release_at_utc ASC",
+            (cid,),
+        ).fetchall()
+        prom_rows = conn.execute(
+            "SELECT * FROM veio_defer_queue WHERE channel_id = ? AND status = 'promoted' ORDER BY promoted_at_utc DESC LIMIT 10",
+            (cid,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    pending = []
+    for r in pend_rows:
+        d = dict(r)
+        rel_ts = _parse_iso_ts(d.get("release_at_utc"))
+        if rel_ts is not None:
+            d["release_at_local"] = _iso_brt(rel_ts)
+            d["hours_until_release"] = round(max(0.0, (rel_ts - now) / 3600.0), 2)
+            d["ready_now"] = rel_ts <= now
+        pending.append(d)
+    return {
+        "channel_id": cid,
+        "generated_at_utc": _iso_utc(now),
+        "n_pending": len(pending),
+        "pending": pending,
+        "recently_promoted": [dict(r) for r in prom_rows],
+    }
 
 
 def log_discoveries_to_db(
@@ -271,7 +866,15 @@ def log_discoveries_to_db(
             p3k_vals = [float(w["p_breakout_3k"]) for w in all_wins if w.get("p_breakout_3k") is not None]
             features = {
                 "channel_id": cid,
+                "published_at_utc": ep.get("published_at_utc"),
+                "published_at_source": ep.get("published_at_source"),
+                "release_at_utc": ep.get("release_at_utc"),
+                "embargo_status": ep.get("embargo_status"),
+                "live_status": ep.get("live_status"),
+                "age_hours": ep.get("age_hours"),
                 "age_days": ep.get("age_days"),
+                "age_is_estimated": bool(ep.get("age_is_estimated")),
+                "from_defer_queue": bool(ep.get("from_defer_queue")),
                 "views_per_day": ep.get("views_per_day"),
                 "duration_sec": ep.get("duration_sec"),
                 "title_spark": ep.get("title_spark"),
@@ -279,6 +882,9 @@ def log_discoveries_to_db(
                 "buzz_match_count": len(ep.get("buzz_matches") or []),
                 "lane_ucb_bonus": ep.get("lane_ucb_bonus"),
                 "captions_available": mp.get("captions_available") if isinstance(mp, dict) else None,
+                "transcript_available": mp.get("transcript_available") if isinstance(mp, dict) else None,
+                "transcript_source": mp.get("transcript_source") if isinstance(mp, dict) else None,
+                "whisper_fallback_used": mp.get("whisper_fallback_used") if isinstance(mp, dict) else None,
                 "best_peak_bateia": round(best_bateia, 1) if best_bateia is not None else None,
                 "best_peak_farol": round(max(farol_vals), 1) if farol_vals else None,
                 "best_p_breakout_3k": round(max(p3k_vals), 4) if p3k_vals else None,
@@ -331,6 +937,11 @@ def record_discovery_feedback(
             """,
             (dec, reason, video_id.strip()),
         )
+        if dec == "selected":
+            conn.execute(
+                "UPDATE veio_defer_queue SET status = 'consumed' WHERE video_id = ?",
+                (video_id.strip(),),
+            )
         conn.commit()
         return {"ok": True, "video_id": video_id.strip(), "editor_decision": dec, "reject_reason": reason, "rows_updated": cur.rowcount}
     finally:
@@ -435,74 +1046,95 @@ def score_episode_candidate(
     buzz_keywords: list[str] | None = None,
     discovery_surface: str = "recent",
     known_channels: set[str] | None = None,
+    embargo_hours: float = DEFAULT_EMBARGO_HOURS,
+    from_defer_queue: bool = False,
 ) -> dict[str, Any]:
-    """Deterministic pre-watch episode quality score combining velocity, comment-spark, social buzz & lane bandit."""
+    """Deterministic pre-watch episode quality score combining real age/velocity, spark, buzz & lane bandit."""
     now = now_ts if now_ts is not None else time.time()
     title = str(entry.get("title") or "").strip()
     title_l = title.lower()
     views = float(entry.get("view_count") or 0.0)
-    duration = float(entry.get("duration") or 0.0)
+    duration = float(entry.get("duration") or entry.get("duration_sec") or 0.0)
 
-    age_days = 7.0
-    ud = str(entry.get("upload_date") or "").strip()
-    if len(ud) == 8 and ud.isdigit():
-        try:
-            dt = datetime.strptime(ud, "%Y%m%d").replace(tzinfo=timezone.utc)
-            age_days = max(0.25, (now - dt.timestamp()) / 86400.0)
-        except ValueError:
-            pass
-    elif entry.get("timestamp"):
-        age_days = max(0.25, (now - float(entry["timestamp"])) / 86400.0)
+    pub_ts = _to_float(entry.get("_cached_pub_ts"))
+    pub_src = str(entry.get("_cached_pub_source") or "")
+    if pub_ts is None and not pub_src:
+        pub_ts, pub_src, live_status = resolve_publish_timestamp(entry)
+    else:
+        live_status = str(entry.get("live_status") or ("was_live" if entry.get("was_live") else "not_live"))
 
-    views_per_day = views / max(age_days, 0.25)
+    emb = compute_embargo_fields(pub_ts, pub_src, live_status, now, embargo_hours=embargo_hours)
+    real_age_days = emb["age_days"]
+    # Internal scoring age: never grant freshness bonus to unhydrated/unknown dates
+    scoring_age = max(0.25, float(real_age_days)) if real_age_days is not None else 7.0
+
+    views_per_day = views / scoring_age
     vel_score = math.log1p(views_per_day) if views > 0 else 2.0
     dur_bonus = 0.35 if 300 <= duration <= 14400 else (-0.45 if 0 < duration < 120 else 0.0)
-    fresh_bonus = 0.50 if age_days <= 3.0 else (0.25 if age_days <= 14.0 else 0.0)
+    if real_age_days is None:
+        fresh_bonus = 0.0
+    else:
+        fresh_bonus = 0.50 if real_age_days <= 3.0 else (0.25 if real_age_days <= 14.0 else 0.0)
 
     sty = extract_stylometry(title=title, caption="", transcript=title, duration_sec=60.0)
     spark = float(sty.get("comment_spark_proxy") or 0.0)
     lane_bonus = float((bandit.get(lane) or {}).get("ucb_bonus") or 0.0)
 
     buzz_matches = [kw for kw in (buzz_keywords or []) if kw and kw in title_l]
-    # Apply recency decay to buzz bonus so fresh 2026 clips beat multi-year-old keyword matches
-    buzz_decay = 1.0 if age_days <= 45.0 else (0.55 if age_days <= 180.0 else 0.15)
+    if real_age_days is None:
+        buzz_decay = 0.60
+    else:
+        buzz_decay = 1.0 if real_age_days <= 45.0 else (0.55 if real_age_days <= 180.0 else 0.15)
     buzz_bonus = min(1.20, 0.45 * len(buzz_matches)) * buzz_decay
 
     ch_name = str(entry.get("channel") or entry.get("uploader") or "").strip()
     is_new_channel = bool(known_channels and ch_name and ch_name.lower() not in known_channels)
     novelty_bonus = 0.20 if is_new_channel and discovery_surface != "recent" else 0.0
+    defer_promote_bonus = 0.35 if (from_defer_queue and emb["ready_to_cut"]) else 0.0
 
-    # Downrank third-party commentary/attack/react videos where the target speaker is only talked about
     third_party_penalty = 0.0
     is_primary_ch = bool(known_channels and ch_name and ch_name.lower() in known_channels)
     attack_markers = (
         "destroys", "destrói", "destroi", "humilha", "refuta", "refutado", "detona",
         "exposto", "desmascar", "react", "reagindo", "defending", "defendendo", "loses his patience",
     )
-    interview_markers = ("podcast", "entrevista", "debate", "ft.", "feat.", "zona de fogo", "20 minutos", "flow", "irmãos", "broxada", "inteligência")
+    interview_markers = (
+        "podcast", "entrevista", "debate", "ft.", "feat.", "zona de fogo",
+        "20 minutos", "flow", "irmãos", "broxada", "inteligência",
+    )
     if not is_primary_ch and any(m in title_l for m in attack_markers) and not any(m in title_l for m in interview_markers):
         third_party_penalty = -2.20
 
     total = round(
-        0.50 * vel_score + 0.30 * spark + dur_bonus + fresh_bonus + lane_bonus + buzz_bonus + novelty_bonus + third_party_penalty,
+        0.50 * vel_score
+        + 0.30 * spark
+        + dur_bonus
+        + fresh_bonus
+        + lane_bonus
+        + buzz_bonus
+        + novelty_bonus
+        + defer_promote_bonus
+        + third_party_penalty,
         4,
     )
+    vid = str(entry.get("id") or "")
     return {
-        "video_id": str(entry.get("id") or ""),
-        "url": entry.get("webpage_url") or entry.get("url") or (f"https://www.youtube.com/watch?v={entry.get('id')}" if entry.get("id") else ""),
+        "video_id": vid,
+        "url": entry.get("webpage_url") or entry.get("url") or (f"https://www.youtube.com/watch?v={vid}" if vid else ""),
         "title": title,
         "channel": ch_name,
         "is_new_channel": is_new_channel,
         "duration_sec": int(duration) if duration else None,
         "views": int(views) if views else None,
-        "age_days": round(age_days, 2),
         "views_per_day": round(views_per_day, 1) if views else None,
         "source_lane": lane,
         "discovery_surface": discovery_surface,
+        "from_defer_queue": from_defer_queue,
         "title_spark": round(spark, 3),
         "buzz_matches": buzz_matches,
         "lane_ucb_bonus": lane_bonus,
         "veio_score": total,
+        **emb,
     }
 
 
@@ -512,6 +1144,7 @@ def fetch_flat_playlist(target: str, start: int = 1, end: int = 20, timeout_sec:
         "--flat-playlist",
         "--skip-download",
         "--no-warnings",
+        *YT_LANG_ARGS,
         "--playlist-start", str(start),
         "--playlist-end", str(end),
         "-J",
@@ -530,8 +1163,184 @@ def fetch_flat_playlist(target: str, start: int = 1, end: int = 20, timeout_sec:
     return list(data.get("entries") or [])
 
 
-def fetch_ephemeral_captions_and_mine(video_url: str, top_k: int = 3, timeout_sec: int = 45) -> dict[str, Any]:
-    """Downloads ONLY public auto-captions into an ephemeral /tmp dir, mines <60s & >=60s peaks, then deletes."""
+def _attach_farol_silver_labels(windows: list[dict[str, Any]]) -> None:
+    """Opportunistically attaches Champion Lume Farol 3.0 silver labels if warm GPU worker is running."""
+    worker_up = True
+    for win in windows:
+        if not worker_up:
+            break
+        tr = str(win.get("excerpt_preview") or win.get("opening_5s") or "").strip()
+        if not tr:
+            continue
+        try:
+            payload = json.dumps({
+                "clip_id": str(win.get("clip_id") or "veio_peak"),
+                "title": str(win.get("title") or ""),
+                "transcript": tr,
+                "duration_sec": float(win.get("duration_sec") or 60.0),
+                "lang": "pt",
+                "log_prediction": False,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "http://127.0.0.1:8766/score",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                if resp.status == 200:
+                    fs = json.loads(resp.read().decode("utf-8"))
+                    win["farol_score"] = fs.get("viral_score_0_100")
+                    win["farol_tier"] = fs.get("tier")
+                    if fs.get("model_version"):
+                        win["farol_model_version"] = fs.get("model_version")
+                    if fs.get("p_breakout_3k") is not None:
+                        win["p_breakout_3k"] = fs.get("p_breakout_3k")
+        except Exception:
+            worker_up = False
+
+
+def _download_ephemeral_audio_and_whisper(
+    video_url: str,
+    work_dir: Path,
+    duration_sec: float | None = None,
+    whisper_model: str = DEFAULT_WHISPER_MODEL,
+    whisper_max_sec: int = DEFAULT_WHISPER_MAX_SEC,
+    lang: str = "pt",
+    timeout_sec: int = 420,
+) -> tuple[Path | None, dict[str, Any]]:
+    """Downloads lowest-bitrate audio inside ephemeral /tmp, runs faster-whisper -> VTT, deletes audio immediately."""
+    audio_dir = work_dir / "asr_audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    out_vtt = work_dir / "whisper_fallback.vtt"
+
+    offset_sec = 0.0
+    dl_cmd = [
+        "yt-dlp",
+        "-f", "worstaudio[ext=m4a]/worstaudio/bestaudio",
+        "--no-playlist",
+        "--no-warnings",
+        "-o", str(audio_dir / "audio.%(ext)s"),
+    ]
+    if whisper_max_sec > 0 and duration_sec is not None and duration_sec > whisper_max_sec + 60:
+        # Skip intro countdown/music on long livestreams and cap transcription budget cleanly
+        start_s = 60
+        end_s = min(int(duration_sec), start_s + int(whisper_max_sec))
+        offset_sec = float(start_s)
+        dl_cmd.extend(["--download-sections", f"*{_sec_to_hms(start_s)}-{_sec_to_hms(end_s)}"])
+    dl_cmd.append(video_url)
+
+    try:
+        proc = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=min(180, timeout_sec))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        shutil.rmtree(audio_dir, ignore_errors=True)
+        return None, {"ok": False, "error": f"audio_download_failed: {exc}"}
+
+    audio_files = sorted(p for p in audio_dir.glob("audio.*") if not p.name.endswith((".part", ".ytdl")))
+    if not audio_files and offset_sec > 0:
+        # Retry without --download-sections if stream refused range requests
+        offset_sec = 0.0
+        retry_cmd = [
+            "yt-dlp",
+            "-f", "worstaudio[ext=m4a]/worstaudio/bestaudio",
+            "--no-playlist",
+            "--no-warnings",
+            "-o", str(audio_dir / "audio.%(ext)s"),
+            video_url,
+        ]
+        try:
+            subprocess.run(retry_cmd, capture_output=True, text=True, timeout=180)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        audio_files = sorted(p for p in audio_dir.glob("audio.*") if not p.name.endswith((".part", ".ytdl")))
+
+    if not audio_files:
+        shutil.rmtree(audio_dir, ignore_errors=True)
+        return None, {"ok": False, "error": "no_audio_downloaded", "stderr": (proc.stderr or "")[-200:]}
+
+    audio_path = audio_files[0]
+    # If full audio was downloaded on a very long video, trim via ffmpeg before Whisper
+    if whisper_max_sec > 0 and offset_sec == 0.0 and duration_sec is not None and duration_sec > whisper_max_sec + 60:
+        trimmed = audio_dir / "trimmed.m4a"
+        try:
+            tr_proc = subprocess.run(
+                ["ffmpeg", "-y", "-ss", "60", "-t", str(whisper_max_sec), "-i", str(audio_path), "-vn", "-c:a", "copy", str(trimmed)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if tr_proc.returncode == 0 and trimmed.exists() and trimmed.stat().st_size > 1024:
+                audio_path.unlink(missing_ok=True)
+                audio_path = trimmed
+                offset_sec = 60.0
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    transcriber = PROJECT_ROOT / "scripts" / "whisper_transcribe.py"
+    w_cmd = [
+        _venv_python(),
+        str(transcriber),
+        "--audio", str(audio_path),
+        "--out-vtt", str(out_vtt),
+        "--model", whisper_model,
+        "--lang", lang,
+        "--device", "auto",
+        "--offset-sec", str(offset_sec),
+    ]
+    meta: dict[str, Any] = {"ok": False}
+    try:
+        w_proc = subprocess.run(w_cmd, capture_output=True, text=True, timeout=timeout_sec)
+        if w_proc.stdout.strip():
+            last_line = w_proc.stdout.strip().splitlines()[-1]
+            meta = json.loads(last_line)
+        else:
+            meta = {"ok": False, "error": (w_proc.stderr or "whisper_empty_output")[-240:]}
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+        meta = {"ok": False, "error": f"whisper_failed: {exc}"}
+    finally:
+        # Strictly delete temporary audio immediately after transcription
+        shutil.rmtree(audio_dir, ignore_errors=True)
+
+    if meta.get("ok") and out_vtt.exists() and int(meta.get("segments") or 0) > 0:
+        return out_vtt, meta
+    return None, meta
+
+
+def fetch_ephemeral_captions_and_mine(
+    video_url: str,
+    top_k: int = 3,
+    timeout_sec: int = 45,
+    video_id: str = "",
+    duration_sec: float | None = None,
+    whisper_fallback: bool = True,
+    whisper_model: str = DEFAULT_WHISPER_MODEL,
+    whisper_max_sec: int = DEFAULT_WHISPER_MAX_SEC,
+    cache_transcripts: bool = True,
+    transcript_cache_dir: Path = TRANSCRIPT_CACHE_DIR,
+    whisper_runner: Any | None = None,
+) -> dict[str, Any]:
+    """Mines <60s & >=60s peaks from YouTube captions, falling back to ephemeral local Whisper ASR when missing."""
+    vid = video_id.strip()
+    if not vid:
+        m = YT_ID_RE.search(video_url)
+        vid = m.group(1) if m else ""
+
+    cached_vtt = (transcript_cache_dir / f"{vid}.vtt") if (cache_transcripts and vid) else None
+    if cached_vtt and cached_vtt.exists() and cached_vtt.stat().st_size > 80:
+        model = load_model(BATEIA_MODEL_PATH)
+        lt60 = scan_episode(cached_vtt, model, window_sec=40.0, step_sec=15.0, top_k=top_k, skip_intro_sec=20.0)
+        ge60 = scan_episode(cached_vtt, model, window_sec=70.0, step_sec=20.0, top_k=top_k, skip_intro_sec=20.0)
+        _attach_farol_silver_labels(lt60 + ge60)
+        return {
+            "captions_available": True,
+            "transcript_available": True,
+            "transcript_source": "cached_vtt",
+            "transcript_vtt_path": str(cached_vtt),
+            "whisper_fallback_used": False,
+            "windows_lt60": lt60,
+            "windows_ge60": ge60,
+        }
+
     with managed_tmp_dir(prefix="veio_sub") as work:
         cmd = [
             "yt-dlp",
@@ -547,52 +1356,77 @@ def fetch_ephemeral_captions_and_mine(video_url: str, top_k: int = 3, timeout_se
         try:
             subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
         except (OSError, subprocess.TimeoutExpired):
-            return {"captions_available": False, "windows_lt60": [], "windows_ge60": []}
+            pass
+
         sub_files = sorted(list(work.glob("*.vtt")) + list(work.glob("*.srt")))
-        if not sub_files:
-            return {"captions_available": False, "windows_lt60": [], "windows_ge60": []}
-        model = load_model(BATEIA_MODEL_PATH)
-        lt60 = scan_episode(sub_files[0], model, window_sec=40.0, step_sec=15.0, top_k=top_k, skip_intro_sec=20.0)
-        ge60 = scan_episode(sub_files[0], model, window_sec=70.0, step_sec=20.0, top_k=top_k, skip_intro_sec=20.0)
-        # Opportunistically attach Champion Lume Farol 3.0 silver labels if warm GPU worker is running
-        worker_up = True
-        for win in lt60 + ge60:
-            if not worker_up:
-                break
-            tr = str(win.get("excerpt_preview") or win.get("opening_5s") or "").strip()
-            if not tr:
-                continue
+        captions_ok = bool(sub_files)
+        transcript_path: Path | None = sub_files[0] if sub_files else None
+        transcript_source = "youtube_captions" if captions_ok else "none"
+        whisper_used = False
+        whisper_meta: dict[str, Any] | None = None
+
+        if transcript_path is None and whisper_fallback:
+            runner = whisper_runner or _download_ephemeral_audio_and_whisper
+            w_vtt, w_meta = runner(
+                video_url=video_url,
+                work_dir=work,
+                duration_sec=duration_sec,
+                whisper_model=whisper_model,
+                whisper_max_sec=whisper_max_sec,
+            )
+            whisper_meta = w_meta
+            if w_vtt is not None and w_vtt.exists():
+                transcript_path = w_vtt
+                transcript_source = "whisper_asr_fallback"
+                whisper_used = True
+
+        if transcript_path is None:
+            out: dict[str, Any] = {
+                "captions_available": False,
+                "transcript_available": False,
+                "transcript_source": "none",
+                "whisper_fallback_used": False,
+                "windows_lt60": [],
+                "windows_ge60": [],
+            }
+            if whisper_meta is not None:
+                out["whisper_error"] = whisper_meta.get("error")
+            return out
+
+        saved_vtt_path: str | None = None
+        if cached_vtt is not None and transcript_path.suffix.lower() == ".vtt":
             try:
-                payload = json.dumps({
-                    "clip_id": str(win.get("clip_id") or "veio_peak"),
-                    "title": str(win.get("title") or ""),
-                    "transcript": tr,
-                    "duration_sec": float(win.get("duration_sec") or 60.0),
-                    "lang": "pt",
-                    "log_prediction": False,
-                }).encode("utf-8")
-                req = urllib.request.Request(
-                    "http://127.0.0.1:8766/score",
-                    data=payload,
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=5) as resp:
-                    if resp.status == 200:
-                        fs = json.loads(resp.read().decode("utf-8"))
-                        win["farol_score"] = fs.get("viral_score_0_100")
-                        win["farol_tier"] = fs.get("tier")
-                        if fs.get("model_version"):
-                            win["farol_model_version"] = fs.get("model_version")
-                        if fs.get("p_breakout_3k") is not None:
-                            win["p_breakout_3k"] = fs.get("p_breakout_3k")
-            except Exception:
-                worker_up = False
-        return {
-            "captions_available": True,
+                cached_vtt.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(transcript_path, cached_vtt)
+                saved_vtt_path = str(cached_vtt)
+            except OSError:
+                saved_vtt_path = None
+
+        model = load_model(BATEIA_MODEL_PATH)
+        lt60 = scan_episode(transcript_path, model, window_sec=40.0, step_sec=15.0, top_k=top_k, skip_intro_sec=20.0)
+        ge60 = scan_episode(transcript_path, model, window_sec=70.0, step_sec=20.0, top_k=top_k, skip_intro_sec=20.0)
+        _attach_farol_silver_labels(lt60 + ge60)
+
+        res: dict[str, Any] = {
+            "captions_available": captions_ok,
+            "transcript_available": True,
+            "transcript_source": transcript_source,
+            "whisper_fallback_used": whisper_used,
             "windows_lt60": lt60,
             "windows_ge60": ge60,
         }
+        if saved_vtt_path:
+            res["transcript_vtt_path"] = saved_vtt_path
+        if whisper_meta and whisper_used:
+            res["whisper_meta"] = {
+                "model": whisper_meta.get("model"),
+                "device": whisper_meta.get("device"),
+                "segments": whisper_meta.get("segments"),
+                "audio_duration_sec": whisper_meta.get("audio_duration_sec"),
+                "offset_sec": whisper_meta.get("offset_sec"),
+                "elapsed_sec": whisper_meta.get("elapsed_sec"),
+            }
+        return res
 
 
 def run_discovery(
@@ -608,13 +1442,52 @@ def run_discovery(
     used_windows_path: Path | None = None,
     log_db: bool = True,
     channel_id: str = DEFAULT_CHANNEL_ID,
+    embargo_hours: float = DEFAULT_EMBARGO_HOURS,
+    hydrate_top: int = 24,
+    include_embargoed: bool = False,
+    whisper_fallback: bool = True,
+    whisper_model: str = DEFAULT_WHISPER_MODEL,
+    whisper_max_sec: int = DEFAULT_WHISPER_MAX_SEC,
+    whisper_max_episodes: int = DEFAULT_WHISPER_MAX_EPISODES,
+    now_ts: float | None = None,
+    playlist_fetcher: Any | None = None,
+    meta_fetcher: Any | None = None,
+    mine_runner: Any | None = None,
 ) -> dict[str, Any]:
+    now = now_ts if now_ts is not None else time.time()
+    cid = normalize_channel_id(channel_id)
     bandit = compute_lane_bandit_priors(db_path)
     used_ids = load_used_video_ids(db_path, used_windows_path)
-    seen: dict[str, dict[str, Any]] = {}
+    p_fetch = playlist_fetcher or fetch_flat_playlist
+
+    raw_entries: dict[str, dict[str, Any]] = {}
+    entry_meta_ctx: dict[str, tuple[str, str, bool]] = {}  # vid -> (lane, surface, from_defer_queue)
     known_channels: set[str] = set()
 
-    # 1. Social & Web Buzz Radar (discovers trending topics around the speaker TODAY)
+    # 0. Automatically advance & inject ready items from the next-day deferral queue
+    due_queue, still_pending_queue = load_and_advance_defer_queue(db_path, cid, used_ids, now)
+    due_ids: set[str] = set()
+    for qitem in due_queue:
+        vid = str(qitem.get("video_id") or "").strip()
+        if not vid or vid in used_ids:
+            continue
+        due_ids.add(vid)
+        raw_entries[vid] = {
+            "id": vid,
+            "webpage_url": qitem.get("url") or f"https://www.youtube.com/watch?v={vid}",
+            "title": qitem.get("title") or "",
+            "channel": qitem.get("channel") or "",
+            "duration": qitem.get("duration_sec"),
+            "view_count": qitem.get("views"),
+            "live_status": qitem.get("live_status"),
+        }
+        entry_meta_ctx[vid] = (
+            str(qitem.get("source_lane") or "timely_news"),
+            "deferred_queue_ready",
+            True,
+        )
+
+    # 1. Social & Web Buzz Radar
     primary_query = search_queries[0] if search_queries else ""
     buzz = fetch_social_buzz(primary_query) if (use_buzz and primary_query) else {"sources_checked": [], "n_mentions": 0, "top_keywords": []}
     buzz_kws = [x["keyword"] for x in buzz.get("top_keywords") or []]
@@ -623,27 +1496,23 @@ def run_discovery(
     for ch in channels:
         if not ch.strip():
             continue
-        for ent in fetch_flat_playlist(ch.strip(), start=1, end=recent_per_channel):
+        for ent in p_fetch(ch.strip(), start=1, end=recent_per_channel):
             vid = str(ent.get("id") or "")
             if ent.get("channel") or ent.get("uploader"):
                 known_channels.add(str(ent.get("channel") or ent.get("uploader")).lower())
-            if not vid or vid in used_ids or vid in seen:
+            if not vid or vid in used_ids or vid in raw_entries:
                 continue
-            lane = infer_lane(ent, "recent")
-            seen[vid] = score_episode_candidate(
-                ent, lane, bandit, buzz_keywords=buzz_kws, discovery_surface="channel_recent", known_channels=known_channels
-            )
+            raw_entries[vid] = dict(ent)
+            entry_meta_ctx[vid] = (infer_lane(ent, "recent"), "channel_recent", False)
         if catalog_sample > 0:
-            for ent in fetch_flat_playlist(ch.strip(), start=recent_per_channel + 15, end=recent_per_channel + 15 + catalog_sample):
+            for ent in p_fetch(ch.strip(), start=recent_per_channel + 15, end=recent_per_channel + 15 + catalog_sample):
                 vid = str(ent.get("id") or "")
-                if not vid or vid in used_ids or vid in seen:
+                if not vid or vid in used_ids or vid in raw_entries:
                     continue
-                lane = infer_lane(ent, "catalog")
-                seen[vid] = score_episode_candidate(
-                    ent, lane, bandit, buzz_keywords=buzz_kws, discovery_surface="channel_catalog", known_channels=known_channels
-                )
+                raw_entries[vid] = dict(ent)
+                entry_meta_ctx[vid] = (infer_lane(ent, "catalog"), "channel_catalog", False)
 
-    # 3. Adaptive Multi-Angle YouTube Search (relevance + date-sorted breaking interviews + buzz queries)
+    # 3. Adaptive Multi-Angle YouTube Search
     adaptive_targets: list[tuple[str, str]] = []
     for q in search_queries:
         qs = q.strip()
@@ -656,57 +1525,207 @@ def run_discovery(
             adaptive_targets.append((f"ytsearchdate8:{primary_query} {kw}", "buzz_search"))
 
     for target, surface in adaptive_targets:
-        for ent in fetch_flat_playlist(target, start=1, end=search_limit):
+        for ent in p_fetch(target, start=1, end=search_limit):
             vid = str(ent.get("id") or "")
-            if not vid or vid in used_ids or vid in seen:
+            if not vid or vid in used_ids or vid in raw_entries:
                 continue
-            lane = infer_lane(ent, surface)
-            seen[vid] = score_episode_candidate(
-                ent, lane, bandit, buzz_keywords=buzz_kws, discovery_surface=surface, known_channels=known_channels
+            raw_entries[vid] = dict(ent)
+            entry_meta_ctx[vid] = (infer_lane(ent, surface), surface, False)
+
+    # 4. Preliminary score -> Hydrate real publish/live-end dates & PT-BR titles on top candidates + due queue
+    prelim = []
+    for vid, ent in raw_entries.items():
+        lane, surface, from_q = entry_meta_ctx[vid]
+        prelim.append(
+            score_episode_candidate(
+                ent,
+                lane,
+                bandit,
+                now_ts=now,
+                buzz_keywords=buzz_kws,
+                discovery_surface=surface,
+                known_channels=known_channels,
+                embargo_hours=embargo_hours,
+                from_defer_queue=from_q,
             )
+        )
+    prelim.sort(key=lambda r: -r["veio_score"])
 
-    ranked = sorted(seen.values(), key=lambda r: -r["veio_score"])[:top_episodes]
+    # Always hydrate due queue items + recent channel uploads + top preliminary candidates
+    hydrate_ids: list[str] = []
+    for vid in due_ids:
+        if vid not in hydrate_ids:
+            hydrate_ids.append(vid)
+    for rec in prelim:
+        if len(hydrate_ids) >= max(hydrate_top, top_episodes * 2):
+            break
+        if rec["video_id"] not in hydrate_ids:
+            hydrate_ids.append(rec["video_id"])
+    # Also ensure top 5 channel_recent uploads are hydrated so fresh <24h lives are always caught & queued!
+    recent_added = 0
+    for vid, (_, surface, _) in entry_meta_ctx.items():
+        if surface == "channel_recent" and vid not in hydrate_ids and recent_added < 5:
+            hydrate_ids.append(vid)
+            recent_added += 1
 
+    n_hydrated = hydrate_entries_metadata(
+        raw_entries,
+        hydrate_ids,
+        db_path=db_path,
+        now_ts=now,
+        force_refresh_ids=due_ids,
+        meta_fetcher=meta_fetcher,
+    )
+
+    # 5. Final scoring with real publish dates, true velocity, buzz decay & 24h embargo status
+    scored_all: list[dict[str, Any]] = []
+    for vid, ent in raw_entries.items():
+        lane, surface, from_q = entry_meta_ctx[vid]
+        scored_all.append(
+            score_episode_candidate(
+                ent,
+                lane,
+                bandit,
+                now_ts=now,
+                buzz_keywords=buzz_kws,
+                discovery_surface=surface,
+                known_channels=known_channels,
+                embargo_hours=embargo_hours,
+                from_defer_queue=from_q,
+            )
+        )
+    scored_all.sort(key=lambda r: -r["veio_score"])
+
+    # Partition ready episodes vs <24h / ongoing-live episodes for the automatic next-day queue
+    newly_deferred = [
+        ep
+        for ep in scored_all
+        if ep.get("embargo_status") in ("embargoed_lt24h", "live_ongoing")
+        and (ep.get("duration_sec") is None or ep["duration_sec"] >= 120 or ep.get("embargo_status") == "live_ongoing")
+    ][:12]
+    promoted_ids = [ep["video_id"] for ep in scored_all if ep.get("from_defer_queue") and ep.get("ready_to_cut")]
+
+    if log_db:
+        if promoted_ids:
+            mark_defer_queue_promoted(promoted_ids, db_path, cid, now)
+        if newly_deferred:
+            upsert_defer_queue_items(newly_deferred, db_path, cid, now)
+
+    if include_embargoed:
+        ranked = scored_all[:top_episodes]
+    else:
+        ranked = [ep for ep in scored_all if ep.get("ready_to_cut")][:top_episodes]
+
+    # Combine newly deferred + still-waiting items from SQLite (deduped by video_id, earliest release first)
+    deferred_map: dict[str, dict[str, Any]] = {}
+    for item in still_pending_queue:
+        vid = str(item.get("video_id") or "")
+        if vid and vid not in promoted_ids:
+            deferred_map[vid] = {
+                "video_id": vid,
+                "url": item.get("url"),
+                "title": item.get("title"),
+                "channel": item.get("channel"),
+                "source_lane": item.get("source_lane"),
+                "veio_score": item.get("veio_score"),
+                "live_status": item.get("live_status"),
+                "published_at_utc": item.get("published_at_utc"),
+                "release_at_utc": item.get("release_at_utc"),
+                "release_at_local": item.get("release_at_local"),
+                "hours_until_release": item.get("hours_until_release"),
+                "queued_status": "waiting_from_prior_run",
+            }
+    for ep in newly_deferred:
+        deferred_map[ep["video_id"]] = {
+            "video_id": ep["video_id"],
+            "url": ep.get("url"),
+            "title": ep.get("title"),
+            "channel": ep.get("channel"),
+            "source_lane": ep.get("source_lane"),
+            "veio_score": ep.get("veio_score"),
+            "live_status": ep.get("live_status"),
+            "embargo_status": ep.get("embargo_status"),
+            "published_at_utc": ep.get("published_at_utc"),
+            "published_at_local": ep.get("published_at_local"),
+            "release_at_utc": ep.get("release_at_utc"),
+            "release_at_local": ep.get("release_at_local"),
+            "hours_until_release": ep.get("hours_until_release"),
+            "queued_status": "queued_today",
+        }
+    deferred_list = sorted(deferred_map.values(), key=lambda x: str(x.get("release_at_utc") or "9999"))
+
+    # 6. Peak mining on top ready episodes (captions first, ephemeral Whisper fallback when missing)
+    whisper_used_count = 0
     if mine_top > 0:
         mined_ok = 0
+        miner = mine_runner or fetch_ephemeral_captions_and_mine
         for ep in ranked[: max(mine_top * 3, mine_top)]:
             if mined_ok >= mine_top:
                 break
-            if ep.get("url"):
-                peaks = fetch_ephemeral_captions_and_mine(ep["url"], top_k=3)
-                ep["mined_peaks"] = peaks
-                if peaks.get("captions_available"):
-                    mined_ok += 1
+            if not ep.get("url"):
+                continue
+            allow_whisper = bool(whisper_fallback and whisper_used_count < whisper_max_episodes)
+            peaks = miner(
+                ep["url"],
+                top_k=3,
+                video_id=ep.get("video_id", ""),
+                duration_sec=ep.get("duration_sec"),
+                whisper_fallback=allow_whisper,
+                whisper_model=whisper_model,
+                whisper_max_sec=whisper_max_sec,
+            )
+            ep["mined_peaks"] = peaks
+            if peaks.get("whisper_fallback_used"):
+                whisper_used_count += 1
+            if peaks.get("transcript_available") or peaks.get("captions_available"):
+                mined_ok += 1
 
     if log_db:
-        log_discoveries_to_db(ranked, db_path=db_path, channel_id=channel_id)
+        log_discoveries_to_db(ranked, db_path=db_path, channel_id=cid)
 
     return {
-        "model_version": "lume-veio-1.0",
-        "channel_id": normalize_channel_id(channel_id),
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "model_version": "lume-veio-1.1",
+        "channel_id": cid,
+        "generated_at_utc": _iso_utc(now),
+        "generated_at_local": _iso_brt(now),
+        "embargo_hours": embargo_hours,
         "social_buzz": buzz,
         "lane_bandit": bandit,
         "n_used_filtered": len(used_ids),
-        "n_candidates_found": len(seen),
+        "n_candidates_found": len(raw_entries),
+        "n_metadata_hydrated": n_hydrated,
         "n_new_channels_found": sum(1 for r in ranked if r.get("is_new_channel")),
+        "n_whisper_fallbacks_used": whisper_used_count,
+        "promoted_from_queue": promoted_ids,
+        "n_deferred_lt24h": len(deferred_list),
+        "deferred_queue": deferred_list,
         "top_episodes": ranked,
     }
 
 
 def main() -> int:
-    env = load_dotenv_vars()
-    p = argparse.ArgumentParser(description="Lume Veio 1.0 — Adaptive Multi-Surface Video Discovery & Moment Miner.")
+    load_dotenv_vars()
+    p = argparse.ArgumentParser(
+        description="Lume Veio 1.1 — Adaptive Video Discovery, Real Timestamps, Next-Day Deferral Queue & Whisper Fallback."
+    )
     p.add_argument("--channel", type=str, default=DEFAULT_CHANNEL_ID, help="Target Lume channel_id (default: primary)")
     p.add_argument("--channels", type=str, default=None, help="Comma-separated source YouTube channel URLs (overrides channel config)")
     p.add_argument("--query", type=str, default=None, help="Comma-separated YouTube search queries (overrides channel config)")
     p.add_argument("--recent", type=int, default=10, help="Recent videos per channel")
     p.add_argument("--catalog", type=int, default=10, help="Older catalog videos per channel")
     p.add_argument("--search-limit", type=int, default=12, help="Results per YouTube search query")
-    p.add_argument("--mine-top", type=int, default=0, help="Pull ephemeral auto-captions and mine peak timestamps on top K episodes")
-    p.add_argument("--top", type=int, default=12, help="Number of ranked episodes to return")
+    p.add_argument("--mine-top", type=int, default=0, help="Mine peak timestamps on top K ready episodes (captions + Whisper fallback)")
+    p.add_argument("--top", type=int, default=12, help="Number of ranked ready episodes to return")
+    p.add_argument("--hydrate-top", type=int, default=24, help="Max top candidates to hydrate exact publish/live timestamps for")
+    p.add_argument("--embargo-hours", type=float, default=DEFAULT_EMBARGO_HOURS, help="Minimum hours after publish/live-end before cutting (default: 24)")
+    p.add_argument("--include-embargoed", action="store_true", help="Include <24h embargoed episodes inside top_episodes instead of deferring only")
+    p.add_argument("--no-whisper-fallback", action="store_true", help="Disable ephemeral local Whisper ASR fallback when auto-captions are missing")
+    p.add_argument("--whisper-model", type=str, default=DEFAULT_WHISPER_MODEL, help="faster-whisper model for captionless fallback (default: small)")
+    p.add_argument("--whisper-max-sec", type=int, default=DEFAULT_WHISPER_MAX_SEC, help="Max audio seconds to transcribe per captionless live (default: 2700)")
+    p.add_argument("--whisper-max-episodes", type=int, default=DEFAULT_WHISPER_MAX_EPISODES, help="Max captionless episodes to transcribe with Whisper per run (default: 2)")
+    p.add_argument("--queue", action="store_true", help="Print pending next-day deferred episodes for this channel and exit")
     p.add_argument("--no-buzz", action="store_true", help="Disable public Google News / Bluesky buzz radar")
-    p.add_argument("--no-log-db", action="store_true", help="Skip logging discoveries to SQLite")
+    p.add_argument("--no-log-db", action="store_true", help="Skip logging discoveries and deferral queue updates to SQLite")
     p.add_argument("--out", type=Path, default=None, help="Optional JSON output file (gitignored data/staging/...)")
     p.add_argument("--feedback", action="store_true", help="Log editor selected/rejected feedback for Lume Veio 2.0 training")
     p.add_argument("--video-id", type=str, default="", help="YouTube video_id for --feedback")
@@ -725,6 +1744,10 @@ def main() -> int:
         return 0
 
     cid = normalize_channel_id(args.channel)
+    if args.queue:
+        print(json.dumps(get_defer_queue_snapshot(DB_PATH, cid), indent=2, ensure_ascii=False))
+        return 0
+
     ch_cfg = get_channel_config(cid)
     if args.channels is not None:
         channels = [c.strip() for c in args.channels.split(",") if c.strip()]
@@ -759,6 +1782,13 @@ def main() -> int:
         used_windows_path=used_path,
         log_db=not args.no_log_db,
         channel_id=cid,
+        embargo_hours=args.embargo_hours,
+        hydrate_top=args.hydrate_top,
+        include_embargoed=args.include_embargoed,
+        whisper_fallback=not args.no_whisper_fallback,
+        whisper_model=args.whisper_model,
+        whisper_max_sec=args.whisper_max_sec,
+        whisper_max_episodes=args.whisper_max_episodes,
     )
     txt = json.dumps(res, indent=2, ensure_ascii=False)
     if args.out:
