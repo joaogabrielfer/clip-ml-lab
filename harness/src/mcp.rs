@@ -30,7 +30,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "lume_package_clip",
-            "description": "Pre-render quality gate & packaging: scores a candidate clip with Champion Lume Farol 3.0 (0-100, Tier A/B/C, 4-Beat Arc, 5-Dim Rubric, calibrated P>=3k breakout) and native Rust Lume Bateia 1.3, optionally rewrites titles via Lume Lapida 1.2 (reusing warm Qwen3-4B worker), MANDATORILY logs predictions to SQLite + The Vault, and blocks Tier C cuts before rendering.",
+            "description": "Pre-render quality gate & packaging: scores a candidate clip with Champion Lume Farol 3.1 (7-branch channel-conditioned primary/cross-creator profiles, 0-100, Tier A/B/C, 4-Beat Arc, 5-Dim Rubric, TikTok Studio FYP Gate, calibrated P>=3k breakout) and native Rust Lume Bateia 1.3, optionally rewrites titles via Lume Lapida 1.2 (reusing warm Qwen3-4B worker), MANDATORILY logs predictions to SQLite + The Vault, and blocks Tier C cuts before rendering.",
             "inputSchema": {
                 "type": "object",
                 "required": ["clip_id", "title", "transcript", "duration_sec"],

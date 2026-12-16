@@ -35,6 +35,7 @@ TikTok's recommender does **not** evaluate clips with a single flat regression s
 4. **Loop / Rewatch Ending Mechanics:** Measure whether clips that end sharply on a punchline/twist or seamlessly bridge back into the opening claim earn higher `completion_pct` and `avg_watch_sec > duration_sec` (>100% rewatch!).
 5. **Length-Conditioned Thresholds (`<30s`, `30–59s`, `60–90s`, `90s+`):** TikTok benchmarks completion rate relative to duration peers, while `>=60s` clips compete on total watch seconds and Creator Rewards retention. Test explicit duration-conditioned calibration curves and gate thresholds per stratum.
 6. **Comment-Spark vs. View-Only Tradeoff Analysis:** Analyze empirically when high comment velocity lifts FYP distribution vs. when purely entertaining/relatable clips break out via high completion + shares with lower comment density.
+7. **Title-Casing Invariance (`Farol 3.2`/`4.0`):** Normalize ALL-CAPS cover titles to sentence case before LLM embedding (retaining capitalization ratio strictly as an explicit optional stylometry feature if validated) so identical copy never gets penalized purely for on-screen ALL-CAPS formatting.
 
 ---
 

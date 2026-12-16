@@ -585,6 +585,140 @@ def link_post(
     return row
 
 
+def grade_sqlite_predictions(db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Grades ungraded 1d (>=24h) & 1w (>=168h) predictions across ALL channels directly in SQLite."""
+    if not db_path.exists():
+        return {"ok": False, "newly_graded_d1": 0, "newly_graded_w1": 0}
+    conn = connect_db(db_path)
+    clips_by_key: dict[str, dict[str, Any]] = {}
+    obs_by_clip: dict[str, list[tuple[float, int, int]]] = {}  # clip_id -> [(age_h, views, comments)]
+
+    for r in conn.execute("SELECT clip_id, channel_id, folder, duration_bucket FROM clips"):
+        cid = str(r["clip_id"])
+        rec = {
+            "clip_id": cid,
+            "channel_id": str(r["channel_id"] or DEFAULT_CHANNEL_ID),
+            "folder": str(r["folder"] or cid),
+            "duration_bucket": str(r["duration_bucket"] or "unknown"),
+        }
+        clips_by_key[cid] = rec
+        if rec["folder"]:
+            clips_by_key.setdefault(rec["folder"], rec)
+
+    # Gather observations from daily_metrics & intraday_metrics
+    for r in conn.execute(
+        "SELECT clip_id, age_hours, views, comments FROM daily_metrics WHERE views IS NOT NULL AND age_hours IS NOT NULL"
+    ):
+        obs_by_clip.setdefault(str(r["clip_id"]), []).append(
+            (float(r["age_hours"]), int(r["views"]), int(r["comments"] or 0))
+        )
+    for r in conn.execute(
+        "SELECT clip_id, age_hours, views, comments FROM intraday_metrics WHERE views IS NOT NULL AND age_hours IS NOT NULL"
+    ):
+        obs_by_clip.setdefault(str(r["clip_id"]), []).append(
+            (float(r["age_hours"]), int(r["views"]), int(r["comments"] or 0))
+        )
+
+    # Supplement with latest studio_analytics views when clip already has >=24h age
+    studio_max: dict[str, tuple[int, int]] = {}
+    for r in conn.execute(
+        "SELECT clip_id, MAX(views) mv, MAX(COALESCE(comments, 0)) mc FROM studio_analytics WHERE views IS NOT NULL GROUP BY clip_id"
+    ):
+        studio_max[str(r["clip_id"])] = (int(r["mv"]), int(r["mc"] or 0))
+
+    # Build per-(channel, bucket) & per-channel mature view distributions for percentile grading
+    dist_cb: dict[tuple[str, str], list[int]] = {}
+    dist_c: dict[str, list[int]] = {}
+    for cid, pts in obs_by_clip.items():
+        cinfo = clips_by_key.get(cid)
+        if not cinfo:
+            continue
+        mature_pts = [p for p in pts if p[0] >= 24.0]
+        if not mature_pts:
+            continue
+        best_v = max(p[1] for p in mature_pts)
+        if cid in studio_max:
+            best_v = max(best_v, studio_max[cid][0])
+        ch = cinfo["channel_id"]
+        dist_cb.setdefault((ch, cinfo["duration_bucket"]), []).append(best_v)
+        dist_c.setdefault(ch, []).append(best_v)
+
+    def _pct(ch: str, bucket: str, views: int) -> float:
+        arr = dist_cb.get((ch, bucket))
+        if not arr or len(arr) < 5:
+            arr = dist_c.get(ch) or [v for vs in dist_c.values() for v in vs]
+        if not arr:
+            return 50.0
+        return round(100.0 * sum(1 for v in arr if v <= views) / len(arr), 2)
+
+    newly_d1 = 0
+    newly_w1 = 0
+    by_channel_d1: dict[str, int] = {}
+    with conn:
+        preds = conn.execute(
+            "SELECT clip_id, model_version, predicted_score_0_100, d1_views, w1_views FROM predictions"
+        ).fetchall()
+        for p in preds:
+            p_cid = str(p["clip_id"])
+            cinfo = clips_by_key.get(p_cid)
+            if not cinfo:
+                continue
+            canon_cid = cinfo["clip_id"]
+            pts = sorted(obs_by_clip.get(canon_cid) or [], key=lambda x: x[0])
+            if not pts:
+                continue
+            pred_score = float(p["predicted_score_0_100"] or 50.0)
+            ch = cinfo["channel_id"]
+            bkt = cinfo["duration_bucket"]
+
+            d1_views = p["d1_views"]
+            if d1_views is None:
+                ge24 = [pt for pt in pts if pt[0] >= 24.0]
+                if ge24:
+                    # Pick observation closest to 24h (earliest >=24h)
+                    _, v1, c1 = ge24[0]
+                    pct1 = _pct(ch, bkt, v1)
+                    err1 = round(pct1 - pred_score, 2)
+                    conn.execute(
+                        """
+                        UPDATE predictions
+                        SET d1_views = ?, d1_comments = ?, d1_actual_pct = ?, d1_error_pct = ?
+                        WHERE clip_id = ? AND model_version = ?
+                        """,
+                        (v1, c1, pct1, err1, p_cid, p["model_version"]),
+                    )
+                    d1_views = v1
+                    newly_d1 += 1
+                    by_channel_d1[ch] = by_channel_d1.get(ch, 0) + 1
+
+            if p["w1_views"] is None:
+                ge168 = [pt for pt in pts if pt[0] >= 168.0]
+                if ge168:
+                    _, vw, cw = ge168[0]
+                    if canon_cid in studio_max and studio_max[canon_cid][0] > vw:
+                        vw = studio_max[canon_cid][0]
+                        cw = max(cw, studio_max[canon_cid][1])
+                    pctw = _pct(ch, bkt, vw)
+                    errw = round(pctw - pred_score, 2)
+                    growth = round(vw / max(int(d1_views), 1), 3) if d1_views is not None else None
+                    conn.execute(
+                        """
+                        UPDATE predictions
+                        SET w1_views = ?, w1_comments = ?, w1_actual_pct = ?, w1_error_pct = ?, growth_1d_to_1w = ?
+                        WHERE clip_id = ? AND model_version = ?
+                        """,
+                        (vw, cw, pctw, errw, growth, p_cid, p["model_version"]),
+                    )
+                    newly_w1 += 1
+    conn.close()
+    return {
+        "ok": True,
+        "newly_graded_d1": newly_d1,
+        "newly_graded_w1": newly_w1,
+        "newly_graded_d1_by_channel": by_channel_d1,
+    }
+
+
 def run_daily_snapshot(db_path: Path = DB_PATH) -> dict[str, Any]:
     """Runs read-only archive ingest + public TikTok metric refresh + 1d/1w grading + SQLite sync."""
     py = sys.executable
@@ -597,6 +731,7 @@ def run_daily_snapshot(db_path: Path = DB_PATH) -> dict[str, Any]:
         proc = subprocess.run(cmd, cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=240)
         steps[name] = proc.returncode
     summary = sync_from_jsonl(db_path)
+    summary["sqlite_multichannel_grade"] = grade_sqlite_predictions(db_path)
     summary["step_rcs"] = steps
     return summary
 

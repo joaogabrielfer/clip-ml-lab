@@ -44,6 +44,7 @@
 
   function friendlyModel(id) {
     const map = {
+      "lume-farol-3.1": "Lume Farol 3.1",
       "lume-farol-3.0": "Lume Farol 3.0",
       "lume-farol-2.3": "Lume Farol 2.3",
       "lume-farol-2.2": "Lume Farol 2.2",
@@ -105,6 +106,7 @@
   const gatesPassed = $derived(gateEntries.filter(([, ok]) => ok).length);
 
   const rankingOrder = [
+    "lume-farol-3.1",
     "lume-farol-3.0",
     "lume-farol-2.3",
     "lume-farol-2.2",

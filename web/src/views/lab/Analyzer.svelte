@@ -174,7 +174,7 @@
       {:else}
         <p class="ok">Sem avisos: abertura limpa, ritmo legível e título ancorado na fala.</p>
       {/if}
-      <p class="fine">Para a nota do campeão Lume Farol 3.0 (GPU, via worker): <code>./lume score --title "…" --transcript-file corte.txt --duration {Math.round(lab.duration)}</code></p>
+      <p class="fine">Para a nota do campeão Lume Farol 3.1 (GPU, via worker): <code>./lume score --title "…" --transcript-file corte.txt --duration {Math.round(lab.duration)}</code></p>
     {/if}
   </section>
 </div>

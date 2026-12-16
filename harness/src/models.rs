@@ -53,6 +53,8 @@ pub struct LeaderboardSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PromotionGates {
     pub all_passed: bool,
+    #[serde(default)]
+    pub gates: std::collections::BTreeMap<String, bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +71,7 @@ pub struct BateiaScore {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FarolRequest {
     pub clip_id: String,
+    pub channel_id: String,
     pub title: String,
     pub transcript: String,
     pub duration_sec: f64,
@@ -79,6 +82,10 @@ pub struct FarolRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FarolScore {
     pub clip_id: String,
+    #[serde(default)]
+    pub channel_id: Option<String>,
+    #[serde(default)]
+    pub scoring_profile: Option<String>,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
@@ -91,6 +98,14 @@ pub struct FarolScore {
     pub comment_spark_proxy: Option<f64>,
     #[serde(default)]
     pub hook_body_tension: Option<f64>,
+    #[serde(default)]
+    pub studio_fyp_z: Option<f64>,
+    #[serde(default)]
+    pub predicted_save_z: Option<f64>,
+    #[serde(default)]
+    pub predicted_retention_z: Option<f64>,
+    #[serde(default)]
+    pub br_generalist_z: Option<f64>,
     #[serde(default)]
     pub p_breakout_3k: Option<f64>,
     #[serde(default)]
@@ -445,6 +460,8 @@ impl ModelHub {
             .arg("--cold")
             .arg("--clip-id")
             .arg(&req.clip_id)
+            .arg("--channel")
+            .arg(&req.channel_id)
             .arg("--title")
             .arg(&req.title)
             .arg("--transcript")

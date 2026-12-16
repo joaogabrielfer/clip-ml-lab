@@ -82,6 +82,7 @@ class WorkerState:
             raise ValueError("transcript is required")
         dur = float(payload.get("duration_sec") or payload.get("duration") or 60.0)
         clip_id = str(payload.get("clip_id") or "candidate")
+        channel_id = str(payload.get("channel_id") or "primary")
         lang = str(payload.get("lang") or "pt")
 
         f3 = " ".join(tr.split()[:10])
@@ -96,6 +97,7 @@ class WorkerState:
         )
         rec = {
             "clip_id": clip_id,
+            "channel_id": channel_id,
             "duration_sec": dur,
             "duration_bucket": duration_bucket(dur),
             "text": {"title": title, "transcript": tr, "first_5s_text": f5, "language": lang},

@@ -24,15 +24,19 @@ from prediction_tracker import log_prediction
 from storage_guard import PROJECT_ROOT
 from stylometry import duration_bucket, extract_stylometry
 
+DEFAULT_3_1 = PROJECT_ROOT / "models" / "lume_farol_3_1.json"
 DEFAULT_3_0 = PROJECT_ROOT / "models" / "lume_farol_3_0.json"
 DEFAULT_2_3 = PROJECT_ROOT / "models" / "lume_farol_2_3.json"
 DEFAULT_2_2 = PROJECT_ROOT / "models" / "lume_farol_2_2.json"
 DEFAULT_2_1 = PROJECT_ROOT / "models" / "lume_farol_2_1.json"
 PROBE_PATH = (
-    DEFAULT_3_0 if DEFAULT_3_0.exists()
+    DEFAULT_3_1 if DEFAULT_3_1.exists()
     else (
-        DEFAULT_2_3 if DEFAULT_2_3.exists()
-        else (DEFAULT_2_2 if DEFAULT_2_2.exists() else (DEFAULT_2_1 if DEFAULT_2_1.exists() else (PROJECT_ROOT / "models" / "v2_0_probe.json")))
+        DEFAULT_3_0 if DEFAULT_3_0.exists()
+        else (
+            DEFAULT_2_3 if DEFAULT_2_3.exists()
+            else (DEFAULT_2_2 if DEFAULT_2_2.exists() else (DEFAULT_2_1 if DEFAULT_2_1.exists() else (PROJECT_ROOT / "models" / "v2_0_probe.json")))
+        )
     )
 )
 
@@ -180,15 +184,18 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
     means = np.array(artifact["feat_means"], dtype=np.float64)
     stds = np.array(artifact["feat_stds"], dtype=np.float64)
     z = (x - means) / np.where(stds < 1e-8, 1.0, stds)
+    xb_base = z.copy()
 
     # Lume Farol 2.2+: append Opening-5s Hook-Body Semantic Tension + Hook PCA-6
     hook_b = artifact.get("hook_branch")
     hook_tension = None
+    t_z_scalar = 0.0
     hvec = None
     if hook_b:
         hvec = _encode_vec(backbone, tokenizer, _hook_prompt(rec), max_length=128)
         hook_tension = 1.0 - float(np.dot(vec, hvec))
         t_z = (hook_tension - float(hook_b["tension_mean"])) / max(float(hook_b["tension_std"]), 1e-6)
+        t_z_scalar = float(t_z)
         h_mean = np.array(hook_b["hook_emb_mean"], dtype=np.float64)
         h_comps = np.array(hook_b["hook_pca_components"], dtype=np.float64)
         hp = (hvec - h_mean) @ h_comps.T
@@ -227,16 +234,32 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
     w = np.array(artifact["weights"], dtype=np.float64)
     probe_raw = float(z @ w)
 
-    # Support Farol 2.1 (2-branch), 2.2/2.3 (3-branch), and 3.0 (5-branch: +arc_payoff +rubric)
+    # Support Farol 2.1 (2-branch), 2.2/2.3 (3-branch), 3.0 (5-branch), and 3.1 (7-branch channel-conditioned)
     bateia = artifact.get("bateia_branch")
     pure_q = artifact.get("pure_pca16_branch")
     rubric_b = artifact.get("rubric_branch")
+    studio_b = artifact.get("studio_fyp_branch")
+    br_b = artifact.get("br_left_generalist_branch")
     rubric_scores: dict[str, float] | None = None
-    zp = zq = zb = za = zr = 0.0
+    r_logits: np.ndarray | None = None
+    rz_vec: np.ndarray | None = None
+    zp = zq = zb = za = zr = zs = zbr = 0.0
+    pred_save_z: float | None = None
+    pred_ret_z: float | None = None
+
+    ch_id = str(rec.get("channel_id") or "primary").strip().lower()
+    cc_profile = artifact.get("cross_creator_profile")
+    use_cc = (ch_id != "primary") and isinstance(cc_profile, dict)
+    scoring_profile = "cross_creator" if use_cc else "primary"
+    blend = (
+        (cc_profile.get("blend_weights") or artifact.get("blend_weights"))
+        if use_cc
+        else (artifact.get("blend_weights") or {"probe": 0.60, "bateia": 0.40})
+    )
+    cal = (cc_profile.get("calibration") or artifact["calibration"]) if use_cc else artifact["calibration"]
 
     if bateia:
         pn = artifact["probe_norm"]
-        blend = artifact.get("blend_weights") or {"probe": 0.60, "bateia": 0.40}
         zp = (probe_raw - float(pn["mean"])) / max(float(pn["std"]), 1e-6)
         raw_score = float(blend.get("probe", 0.60)) * zp
 
@@ -282,7 +305,7 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
             za = (a_raw - float(an["mean"])) / max(float(an["std"]), 1e-6)
             raw_score += float(blend["arc_payoff"]) * za
 
-        if rubric_b and blend.get("rubric", 0.0) > 0.0:
+        if rubric_b and (blend.get("rubric", 0.0) > 0.0 or studio_b or br_b):
             full_lm = getattr(backbone, "_full_causal_lm", None)
             r_keys = list(rubric_b["keys"])
             if full_lm is not None:
@@ -293,21 +316,57 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
                 ], dtype=np.float64)
                 rm = np.array(rubric_b["means"], dtype=np.float64)
                 rs = np.array(rubric_b["stds"], dtype=np.float64)
-                rz = (r_logits - rm) / np.where(rs < 1e-8, 1.0, rs)
-                r_raw = float(rz @ np.array(rubric_b["weights"], dtype=np.float64))
+                rz_vec = (r_logits - rm) / np.where(rs < 1e-8, 1.0, rs)
+                r_raw = float(rz_vec @ np.array(rubric_b["weights"], dtype=np.float64))
                 rn = artifact["rubric_norm"]
                 zr = (r_raw - float(rn["mean"])) / max(float(rn["std"]), 1e-6)
-                raw_score += float(blend["rubric"]) * zr
+                raw_score += float(blend.get("rubric", 0.0)) * zr
+
+        if studio_b:
+            k_st = int(studio_b["pca_k"])
+            rz_in = rz_vec if rz_vec is not None else np.zeros(5, dtype=np.float64)
+            x_st = np.concatenate([xb_base[: len(sty_feats) + k_st], np.array([t_z_scalar], dtype=np.float64), rz_in])
+            s_raw = float(x_st @ np.array(studio_b["weights"], dtype=np.float64)) + float(studio_b["intercept"])
+            sn = studio_b["norm"]
+            zs = (s_raw - float(sn["mean"])) / max(float(sn["std"]), 1e-6)
+            raw_score += float(blend.get("studio", 0.0)) * zs
+            if "save_weights" in studio_b:
+                sv_raw = float(x_st @ np.array(studio_b["save_weights"], dtype=np.float64)) + float(studio_b["save_intercept"])
+                svn = studio_b["save_norm"]
+                pred_save_z = round((sv_raw - float(svn["mean"])) / max(float(svn["std"]), 1e-6), 3)
+            if "retention_weights" in studio_b:
+                rt_raw = float(x_st @ np.array(studio_b["retention_weights"], dtype=np.float64)) + float(studio_b["retention_intercept"])
+                rtn = studio_b["retention_norm"]
+                pred_ret_z = round((rt_raw - float(rtn["mean"])) / max(float(rtn["std"]), 1e-6), 3)
+
+        if br_b:
+            st_dict = rec.get("stylometry") or {}
+            s_br = np.array([
+                br_b["sty_medians"][i] if st_dict.get(fn) is None else float(st_dict[fn])
+                for i, fn in enumerate(sty_feats)
+            ], dtype=np.float64)
+            dur_br = math.log1p(float(rec.get("duration_sec") or 30.0))
+            ep_br = (vec - np.array(br_b["emb_mean"], dtype=np.float64)) @ np.array(br_b["pca_components"], dtype=np.float64).T
+            t_br = float(hook_tension) if hook_tension is not None else float(br_b["tension_default"])
+            rub_br = r_logits if r_logits is not None else np.array(br_b["rubric_defaults"], dtype=np.float64)
+            x_br_raw = np.concatenate([s_br, np.array([dur_br], dtype=np.float64), ep_br, np.array([t_br], dtype=np.float64), rub_br])
+            x_br_sd = np.array(br_b["x_stds"], dtype=np.float64)
+            x_br = (x_br_raw - np.array(br_b["x_means"], dtype=np.float64)) / np.where(x_br_sd < 1e-8, 1.0, x_br_sd)
+            br_raw = float(x_br @ np.array(br_b["weights"], dtype=np.float64))
+            brn = br_b["norm"]
+            zbr = (br_raw - float(brn["mean"])) / max(float(brn["std"]), 1e-6)
+            raw_score += float(blend.get("br_gen", 0.0)) * zbr
     else:
         raw_score = probe_raw
 
     model_ver = str(artifact.get("model_version") or "lume-farol-2.0")
-    cal = artifact["calibration"]
     oof_sorted = cal["oof_sorted_scores"]
     pct = 100.0 * bisect.bisect_right(oof_sorted, raw_score) / max(len(oof_sorted), 1)
     tier = "A" if raw_score >= cal["tier_a_min_raw"] else ("B" if raw_score >= cal["tier_b_min_raw"] else "C")
     out = {
         "clip_id": rec.get("clip_id", "candidate"),
+        "channel_id": ch_id,
+        "scoring_profile": scoring_profile,
         "title": (rec.get("text") or {}).get("title", ""),
         "duration_sec": float(rec.get("duration_sec") or 0.0),
         "duration_bucket": rec.get("duration_bucket") or duration_bucket(float(rec.get("duration_sec") or 0.0)),
@@ -328,24 +387,37 @@ def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[s
         }
     if rubric_scores is not None:
         out["rubric_scores"] = rubric_scores
+    if studio_b:
+        out["studio_fyp_z"] = round(float(zs), 3)
+        if pred_save_z is not None:
+            out["predicted_save_z"] = pred_save_z
+        if pred_ret_z is not None:
+            out["predicted_retention_z"] = pred_ret_z
+    if br_b:
+        out["br_generalist_z"] = round(float(zbr), 3)
     bcal = artifact.get("breakout_calibration") or {}
     if "ge_3k" in bcal:
+        t6 = bcal["ge_3k"].get("tail_6branch_head")
         t5 = bcal["ge_3k"].get("tail_5branch_head")
-        if t5 and bateia:
+        if t6 and bateia and studio_b:
+            bv = np.array([zp, zq, zb, za, zr, zs], dtype=np.float64)
+            z3 = float(bv @ np.array(t6["weights"], dtype=np.float64)) + float(t6["intercept"])
+        elif t5 and bateia:
             bv = np.array([zp, zq, zb, za, zr], dtype=np.float64)
             z3 = float(bv @ np.array(t5["weights"], dtype=np.float64)) + float(t5["intercept"])
         else:
             z3 = float(bcal["ge_3k"]["slope"]) * raw_score + float(bcal["ge_3k"]["intercept"])
-        out["p_breakout_3k"] = round(float(1.0 / (1.0 + np.exp(-np.clip(z3, -25.0, 25.0)))), 4)
+        out["p_breakout_3k"] = round(float(1.0 / (1.0 + math.exp(-float(np.clip(z3, -25.0, 25.0))))), 4)
     if "ge_750" in bcal:
         z7 = float(bcal["ge_750"]["slope"]) * raw_score + float(bcal["ge_750"]["intercept"])
-        out["p_top10_750"] = round(float(1.0 / (1.0 + np.exp(-np.clip(z7, -25.0, 25.0)))), 4)
+        out["p_top10_750"] = round(float(1.0 / (1.0 + math.exp(-float(np.clip(z7, -25.0, 25.0))))), 4)
     return out
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Score candidate clip(s) with the v2.0 Fused Qwen3-4B Probe.")
+    parser = argparse.ArgumentParser(description="Score candidate clip(s) with Lume Farol Champion.")
     parser.add_argument("--clip-id", type=str, default="candidate")
+    parser.add_argument("--channel", type=str, default="primary", help="Target channel_id (primary uses primary profile; others use cross_creator profile)")
     parser.add_argument("--title", type=str, default="")
     parser.add_argument("--transcript", type=str, default="")
     parser.add_argument("--transcript-file", type=Path, default=None)
@@ -369,6 +441,7 @@ def main() -> int:
         try:
             payload = json.dumps({
                 "clip_id": args.clip_id,
+                "channel_id": args.channel,
                 "title": args.title,
                 "transcript": tr,
                 "duration_sec": args.duration,
@@ -400,6 +473,7 @@ def main() -> int:
     )
     rec = {
         "clip_id": args.clip_id,
+        "channel_id": args.channel,
         "duration_sec": args.duration,
         "duration_bucket": duration_bucket(args.duration),
         "text": {"title": args.title, "transcript": tr, "first_5s_text": f5, "language": args.lang},

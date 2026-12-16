@@ -1,7 +1,7 @@
 {
   "schema_version": "3.1",
   "family": "Lume",
-  "updated_at_utc": "2026-12-11T17:45:00+00:00",
+  "updated_at_utc": "2026-12-16T18:35:00+00:00",
   "naming_convention": "Lume <Archetype> <MAJOR>.<MINOR> (machine id: lume-<archetype>-<MAJOR>.<MINOR>, no 'v' prefix). Only ML models carry archetypes; infrastructure tools use plain functional names under the ./lume Rust harness.",
   "harness": {
     "name": "Lume",
@@ -11,16 +11,45 @@
   },
   "models": [
     {
+      "display_name": "Lume Farol 3.1",
+      "id": "lume-farol-3.1",
+      "archetype": "Farol",
+      "version": "3.1",
+      "symbolism": "Lighthouse — flagship 7-branch channel-conditioned local 4B viral predictor with noise-robust TikTok Studio FYP Gate (saves+completion+watch) & in-domain BR Radical Left Cross-Creator Specialist",
+      "architecture": "Multi-Teacher Cloud Committee (Qwen4-35B-A3B + Qwen3-Embedding-8B, alpha=0.15) + noise-robust soft-margin TikTok-denoised target + 7-Branch Local Qwen3-4B (Primary profile: 80% 5-Branch Core + 20% TikTok Studio FYP Gate Head; Cross-Creator profile for multi-channel hubs: 15% Core + 25% Studio FYP Gate + 60% 34-Channel BR Radical Left Specialist) + Tail-Weighted 6-Branch P(>=3k) Breakout Head",
+      "artifact": "models/lume_farol_3_1.json",
+      "eval_artifact": "models/prismbench_leaderboard.json",
+      "cli": "./lume score | ./lume package",
+      "status": "champion",
+      "metrics": {
+        "group_5fold_cv": 0.6908,
+        "group_5fold_cv_ge60": 0.747,
+        "evqa_composite": 0.3985,
+        "spearman_comments_oof": 0.2691,
+        "ece": 0.0217,
+        "brier": 0.2025,
+        "blind_temporal_holdout": 0.6277,
+        "blind_temporal_ge60": 0.8,
+        "unseen_br_left_3x": 0.6156,
+        "unseen_br_left_ge60": 0.6352,
+        "unseen_br_left_10x": 0.6406,
+        "tier_ab_vs_c_view_lift": 21.97,
+        "breakout_3k_oof_roc_auc": 0.8373,
+        "breakout_3k_tail_head_nested_auc": 0.8015,
+        "top10_750_oof_roc_auc": 0.7497
+      }
+    },
+    {
       "display_name": "Lume Farol 3.0",
       "id": "lume-farol-3.0",
       "archetype": "Farol",
       "version": "3.0",
-      "symbolism": "Lighthouse — flagship 5-branch multi-teacher cloud-distilled local 4B viral predictor + 4-Beat Narrative Arc + 5-Dim Zero-Shot Viral Rubric + Tail-Weighted P(>=3k) Breakout Head",
+      "symbolism": "Previous Champion 5-branch multi-teacher cloud-distilled local 4B viral predictor + 4-Beat Narrative Arc + 5-Dim Zero-Shot Viral Rubric + Tail-Weighted P(>=3k) Breakout Head",
       "architecture": "Multi-Teacher Cloud Committee (Qwen4-35B-A3B + Qwen3-Embedding-8B, alpha=0.15) soft-distilled into 5-Branch Local Qwen3-4B (32.8% Main Probe+Hook+Arc+Payoff-PCA4 + 24.6% Pure PCA-16 + 24.6% Core-8 Bateia + 8.0% 4-Beat Arc & Payoff-PCA6 + 10.0% 5-Dim Zero-Shot Viral Rubric) + Tail-Weighted 5-Branch P(>=3k) Breakout Head",
       "artifact": "models/lume_farol_3_0.json",
       "eval_artifact": "models/prismbench_leaderboard.json",
-      "cli": "./lume score | ./lume package",
-      "status": "champion",
+      "cli": ".venv/bin/python scripts/score_v2_0.py --probe models/lume_farol_3_0.json",
+      "status": "previous_champion",
       "metrics": {
         "group_5fold_cv": 0.7242,
         "group_5fold_cv_ge60": 0.7776,
@@ -284,16 +313,10 @@
   ],
   "planned_versions": [
     {
-      "display_name": "Lume Farol 3.1 (In-Domain Diversity & Transfer)",
-      "id": "lume-farol-3.1",
-      "target_window": "In ~3-4 days (after ~530 BR Radical Left clips + Farol 3.0 live 1d outcomes)",
-      "upgrade": "Prevent single-style mode collapse while maximizing own-channel views: replace off-domain transfer with ~530 in-domain BR Radical Left clips across Branches 1/4/5 + add permanent channel-disjoint unseen BR Left generalization gate"
-    },
-    {
       "display_name": "Lume Farol 3.2 (Learned Visual & Prosody Stage-2 Fusion)",
       "id": "lume-farol-3.2",
-      "target_window": "after >=80 archived renders in external media archive (27/80)",
-      "upgrade": "Train learned Stage-2 Multimodal Probe combining Farol 3.1 + opening-5s acoustic prosody + Qwen3.5-4B visual keyframe embeddings + Talhe 1.1 edit metrics once external render archive matures past n>=80"
+      "target_window": "after >=200 matured archived renders across channels (120/200 total, 92 matured)",
+      "upgrade": "Train learned Stage-2 Multimodal Probe combining Farol 3.1 + opening-5s Whisper acoustic embeddings + Qwen3.5-4B visual keyframe embeddings + Talhe 1.1 edit metrics once matured render archive clears n>=200 (n=82 ablation proved Talhe 1.1 heuristic 72.1% still beats small-N learned Stage-2 probes 65.8%)"
     },
     {
       "display_name": "Lume Farol 4.0 (TikTok Cascade & Multi-Channel Multimodal)",

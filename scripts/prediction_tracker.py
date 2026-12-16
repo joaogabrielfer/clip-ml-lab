@@ -260,6 +260,12 @@ def grade_predictions() -> dict[str, Any]:
         "window_1d": _window_stats("d1"),
         "window_1w": _window_stats("w1"),
     }
+    try:
+        from telemetry_db import grade_sqlite_predictions
+
+        summary["sqlite_multichannel_grade"] = grade_sqlite_predictions()
+    except Exception:
+        pass
     SUMMARY_PATH.parent.mkdir(parents=True, exist_ok=True)
     SUMMARY_PATH.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return summary

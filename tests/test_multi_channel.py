@@ -215,3 +215,38 @@ def test_veio_and_faisca_channel_isolation(tmp_path: Path):
         channel_id="everyday_econ_lab",
     )
     assert [it["clip_id"] for it in q["queue"]] == ["e1"]
+
+
+def test_multichannel_sqlite_prediction_grading(tmp_path: Path):
+    db_path = tmp_path / "mc_grade.db"
+    tdb.link_post(clip_id="hub-01", remote_id="9001", title="Hub A", duration_sec=70.0, channel_id="multi_voice_hub", db_path=db_path)
+    tdb.link_post(clip_id="hub-02", remote_id="9002", title="Hub B", duration_sec=65.0, channel_id="multi_voice_hub", db_path=db_path)
+    conn = tdb.connect_db(db_path)
+    with conn:
+        conn.execute(
+            "INSERT INTO predictions (clip_id, model_version, predicted_score_0_100, predicted_tier) VALUES ('hub-01', 'lume-farol-3.0', 78.0, 'A')"
+        )
+        conn.execute(
+            "INSERT INTO predictions (clip_id, model_version, predicted_score_0_100, predicted_tier) VALUES ('hub-02', 'lume-farol-3.0', 45.0, 'B')"
+        )
+        conn.execute(
+            "INSERT INTO intraday_metrics (clip_id, observed_at_utc, slot_key, slot_label, remote_id, age_hours, views, likes, comments, shares, source, channel_id) "
+            "VALUES ('hub-01', '2026-12-16T12:00:00Z', '2026-12-16@10', '10:00', '9001', 30.0, 420, 30, 8, 2, 'test', 'multi_voice_hub')"
+        )
+        conn.execute(
+            "INSERT INTO intraday_metrics (clip_id, observed_at_utc, slot_key, slot_label, remote_id, age_hours, views, likes, comments, shares, source, channel_id) "
+            "VALUES ('hub-02', '2026-12-16T12:00:00Z', '2026-12-16@10', '10:00', '9002', 30.0, 90, 5, 1, 0, 'test', 'multi_voice_hub')"
+        )
+    conn.close()
+
+    res = tdb.grade_sqlite_predictions(db_path=db_path)
+    assert res["ok"] is True
+    assert res["newly_graded_d1"] == 2
+    assert res["newly_graded_d1_by_channel"]["multi_voice_hub"] == 2
+
+    conn = tdb.connect_db(db_path)
+    r1 = conn.execute("SELECT d1_views, d1_actual_pct FROM predictions WHERE clip_id = 'hub-01'").fetchone()
+    r2 = conn.execute("SELECT d1_views, d1_actual_pct FROM predictions WHERE clip_id = 'hub-02'").fetchone()
+    conn.close()
+    assert r1["d1_views"] == 420 and r1["d1_actual_pct"] == 100.0
+    assert r2["d1_views"] == 90 and r2["d1_actual_pct"] == 50.0

@@ -258,9 +258,10 @@ impl Orchestrator {
             .hub
             .bateia_score(&input.title, &input.transcript, input.duration_sec)?;
 
-        // Champion Lume Farol 3.0 (warm GPU worker or cold fallback)
+        // Champion Lume Farol 3.1 (warm GPU worker or cold fallback; channel-conditioned profile)
         let farol_req = FarolRequest {
             clip_id: input.clip_id.clone(),
+            channel_id: channel_id.clone(),
             title: input.title.clone(),
             transcript: input.transcript.clone(),
             duration_sec: input.duration_sec,

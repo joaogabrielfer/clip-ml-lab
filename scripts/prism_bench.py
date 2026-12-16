@@ -781,6 +781,7 @@ def evaluate_promotion_gates(
     blind_champion: dict[str, Any],
     leak_check: dict[str, int],
     ops: dict[str, Any],
+    br_left_champion: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     cv_acc = float(champion["overall"]["pairwise_acc"])
     dur_acc = float(duration_baseline["overall"]["pairwise_acc"])
@@ -799,6 +800,8 @@ def evaluate_promotion_gates(
         "zero_retained_media": ops["forbidden_media_found"] == 0,
         "registry_artifacts_present": len(ops["missing_active_artifacts"]) == 0,
     }
+    if br_left_champion and br_left_champion.get("acc_3x") is not None:
+        gates["unseen_br_left_generalization"] = float(br_left_champion["acc_3x"]) >= 0.58
     return {
         "all_passed": all(gates.values()),
         "gates": gates,
@@ -826,10 +829,14 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
     cv_map = lb["tracks"]["own_5fold_cv"]["models"]
     bt_map = lb["tracks"]["own_blind_temporal"]["models"]
     order = [
+        "lume-farol-3.1",
+        "lume-farol-3.0",
+        "lume-farol-2.3",
         "lume-farol-2.2",
         "lume-farol-2.1",
         "lume-farol-2.0",
         "lume-farol-2.0-pca16",
+        "lume-bateia-1.3",
         "lume-bateia-1.2",
         "lume-bateia-1.0",
         "baseline-duration-only",
@@ -1266,20 +1273,55 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
                     )
 
                     t_maps = {s: (_load_npz(fp), _load_npz(hp)) for s, (fp, hp) in zip(t_slugs, t_paths)}
-                    if all(all(str(r["clip_id"]) in e and str(r["clip_id"]) in h for e, h in t_maps.values()) for r in own_emb):
+                    br_left_models: dict[str, Any] = {}
+                    n_br_left_channels = 0
+                    # Cloud teacher maps work even when newer matured clips arrive after cloud extraction
+                    has_min_cloud = sum(
+                        1 for r in own_emb if all(str(r["clip_id"]) in e and str(r["clip_id"]) in h for e, h in t_maps.values())
+                    ) >= 60
+                    if has_min_cloud:
+                        import train_lume_farol_3_0 as tf30
+                        from train_lume_farol_3_1 import (
+                            DEFAULT_ALPHA as ALPHA_3_1,
+                            DEFAULT_MARGIN_TEMP as MARGIN_TEMP_3_1,
+                            build_br_within_channel_pairs,
+                            eval_br_channel_disjoint,
+                            fast_pca_top_k_rsvd,
+                            fit_farol_3_1_state,
+                            load_br_left_corpus,
+                            load_studio_signals,
+                            make_channel_kfolds,
+                            predict_farol_3_1_branches,
+                        )
+                        tf30.fast_pca_top_k = fast_pca_top_k_rsvd
+
                         t_ext: dict[str, tuple[list[dict[str, Any]], list[tuple[int, int, float]]]] = {}
                         for s, (e, _) in t_maps.items():
                             et = [r for r in ext_train if str(r["clip_id"]) in e]
                             t_ext[s] = (et, _build_ext_pairs(et, min_ratio=10.0, max_per_ch=25, seed=seed))
 
+                        def _comm_for(tr_recs: list[dict[str, Any]]) -> tuple[np.ndarray, dict[str, float]]:
+                            tr_c = [
+                                r for r in tr_recs
+                                if all(str(r["clip_id"]) in e and str(r["clip_id"]) in h for e, h in t_maps.values())
+                            ]
+                            if len(tr_c) < 30:
+                                return np.zeros(len(tr_recs), dtype=np.float64), {}
+                            sc = committee_teacher_scores_fast(tr_c, t_maps, t_ext)
+                            cmap = {str(r["clip_id"]): float(v) for r, v in zip(tr_c, sc)}
+                            arr = np.array([cmap.get(str(r["clip_id"]), 0.0) for r in tr_recs], dtype=np.float64)
+                            return arr, cmap
+
                         comm_folds: list[np.ndarray] = []
+                        comm_fold_maps: list[dict[str, float]] = []
                         oof_23 = np.zeros(len(own_emb), dtype=np.float64)
                         for val_idx in folds_emb:
                             vset = set(val_idx)
                             tr = [own_emb[i] for i in range(len(own_emb)) if i not in vset]
                             va = [own_emb[i] for i in val_idx]
-                            comm_tr = committee_teacher_scores_fast(tr, t_maps, t_ext)
+                            comm_tr, comm_map = _comm_for(tr)
                             comm_folds.append(comm_tr)
+                            comm_fold_maps.append(comm_map)
                             fc = _prepare_local_fold_cache(tr, ext_train_emb, emb_map, hook_map)
                             st_23 = _fit_distilled_local_student(
                                 tr, ext_train_emb, emb_map, hook_map, comm_tr, ext_pairs_10x_emb,
@@ -1288,7 +1330,7 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
                             oof_23[val_idx] = _predict_tri_branch(st_23, va, emb_map, hook_map)
                         cv_models["lume-farol-2.3"] = evaluate_model_scores(own_emb, oof_23, seed=seed)
 
-                        comm_b = committee_teacher_scores_fast(own_emb_train, t_maps, t_ext)
+                        comm_b, comm_b_map = _comm_for(own_emb_train)
                         fc_b = _prepare_local_fold_cache(own_emb_train, ext_train_emb, emb_map, hook_map)
                         st_23_b = _fit_distilled_local_student(
                             own_emb_train, ext_train_emb, emb_map, hook_map, comm_b, ext_pairs_10x_emb,
@@ -1302,7 +1344,7 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
                             str(r["clip_id"]): float(s) for r, s in zip(ext_val_emb, ext_s_23)
                         })
 
-                        # 4e. Lume Farol 3.0 Champion (5-Branch Multi-Teacher Distilled + 4-Beat Arc/Payoff + 5-Dim Rubric)
+                        # 4e. Lume Farol 3.0 & 4f. Lume Farol 3.1 Champion (7-Branch Channel-Conditioned + TikTok Studio FYP Gate)
                         beats_path = DATA_DIR / "qwen3_4b_beats_embeddings.npz"
                         rubric_path = DATA_DIR / "qwen3_4b_rubric_features.json"
                         if beats_path.exists() and rubric_path.exists():
@@ -1341,6 +1383,77 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
                                     str(r["clip_id"]): float(s) for r, s in zip(ext_val_emb, ext_s_30)
                                 })
 
+                                # 4f. Lume Farol 3.1 Champion (Noise-Robust TikTok Studio FYP Gate + BR Radical Left Cross-Creator Specialist)
+                                studio_sig = load_studio_signals()
+                                br_recs, br_full, br_hook, br_mid, br_pay, br_rub = load_br_left_corpus()
+                                if studio_sig and br_recs:
+                                    all_emb = {**emb_map, **br_full}
+                                    all_hook = {**hook_map, **br_hook}
+                                    all_mid = {**mid_map, **br_mid}
+                                    all_pay = {**pay_map, **br_pay}
+                                    all_rub = {**rubric_map, **br_rub}
+                                    br_pairs_full = build_br_within_channel_pairs(br_recs, min_ratio=6.0, max_per_ch=35, seed=seed)
+                                    n_br_left_channels = len({r["_channel"] for r in br_recs})
+
+                                    oof_31 = np.zeros(len(own_emb), dtype=np.float64)
+                                    for k_f, val_idx in enumerate(folds_emb):
+                                        vset = set(val_idx)
+                                        tr = [own_emb[i] for i in range(len(own_emb)) if i not in vset]
+                                        va = [own_emb[i] for i in val_idx]
+                                        st_31 = fit_farol_3_1_state(
+                                            tr, ext_train_emb, ext_pairs_10x_emb, br_recs, br_pairs_full,
+                                            all_emb, all_hook, all_mid, all_pay, all_rub,
+                                            studio_sig, comm_fold_maps[k_f], alpha=ALPHA_3_1, margin_temp=MARGIN_TEMP_3_1,
+                                        )
+                                        oof_31[val_idx], _ = predict_farol_3_1_branches(
+                                            st_31, va, all_emb, all_hook, all_mid, all_pay, all_rub, profile="primary"
+                                        )
+                                    cv_models["lume-farol-3.1"] = evaluate_model_scores(own_emb, oof_31, seed=seed)
+
+                                    st_31_b = fit_farol_3_1_state(
+                                        own_emb_train, ext_train_emb, ext_pairs_10x_emb, br_recs, br_pairs_full,
+                                        all_emb, all_hook, all_mid, all_pay, all_rub,
+                                        studio_sig, comm_b_map, alpha=ALPHA_3_1, margin_temp=MARGIN_TEMP_3_1,
+                                    )
+                                    bt_s_31, _ = predict_farol_3_1_branches(
+                                        st_31_b, own_emb_test, all_emb, all_hook, all_mid, all_pay, all_rub, profile="primary"
+                                    )
+                                    blind_models["lume-farol-3.1"] = evaluate_model_scores(own_emb_test, bt_s_31, seed=seed)
+                                    ext_s_31, _ = predict_farol_3_1_branches(
+                                        st_31_b, ext_val_emb, all_emb, all_hook, profile="cross_creator"
+                                    )
+                                    ext_models["lume-farol-3.1"] = _eval_unseen_ext({
+                                        str(r["clip_id"]): float(s) for r, s in zip(ext_val_emb, ext_s_31)
+                                    })
+
+                                    # Track 3B: Permanent Channel-Disjoint 5-Fold Unseen BR Radical Left Benchmark
+                                    comm_full_arr, comm_full_map = _comm_for(own_emb)
+                                    st_30_full = fit_farol_3_0_state(
+                                        own_emb, ext_train_emb, emb_map, hook_map, mid_map, pay_map, rubric_map,
+                                        comm_full_arr, ext_pairs_10x_emb, alpha=ALPHA_3_0,
+                                    )
+                                    br_s_30, _ = predict_farol_3_0_branches(
+                                        st_30_full, br_recs, all_emb, all_hook, all_mid, all_pay, all_rub
+                                    )
+                                    br_left_models["lume-farol-3.0"] = eval_br_channel_disjoint(br_recs, br_s_30, min_ratio=3.0)
+
+                                    br_folds = make_channel_kfolds(br_recs, k=5)
+                                    br_oof_31 = np.zeros(len(br_recs), dtype=np.float64)
+                                    for b_vi in br_folds:
+                                        b_vs = set(b_vi)
+                                        tr_b = [br_recs[i] for i in range(len(br_recs)) if i not in b_vs]
+                                        va_b = [br_recs[i] for i in b_vi]
+                                        tp_b = build_br_within_channel_pairs(tr_b, min_ratio=6.0, max_per_ch=35, seed=seed)
+                                        st_31_br = fit_farol_3_1_state(
+                                            own_emb, ext_train_emb, ext_pairs_10x_emb, tr_b, tp_b,
+                                            all_emb, all_hook, all_mid, all_pay, all_rub,
+                                            studio_sig, comm_full_map, alpha=ALPHA_3_1, margin_temp=MARGIN_TEMP_3_1,
+                                        )
+                                        br_oof_31[b_vi], _ = predict_farol_3_1_branches(
+                                            st_31_br, va_b, all_emb, all_hook, all_mid, all_pay, all_rub, profile="cross_creator"
+                                        )
+                                    br_left_models["lume-farol-3.1"] = eval_br_channel_disjoint(br_recs, br_oof_31, min_ratio=3.0)
+
     # 5. Historical reference entries from cached LLM evals (Lume Quilate 1.0 & rejected QLoRA)
     p3_eval_path = MODELS_DIR / "phase3_qlora_eval.json"
     if p3_eval_path.exists():
@@ -1364,24 +1477,31 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
     ops = eval_ops_and_safety()
 
     active_champion = (
-        "lume-farol-3.0"
-        if "lume-farol-3.0" in cv_models
+        "lume-farol-3.1"
+        if "lume-farol-3.1" in cv_models
         else (
-            "lume-farol-2.3"
-            if "lume-farol-2.3" in cv_models
+            "lume-farol-3.0"
+            if "lume-farol-3.0" in cv_models
             else (
-                "lume-farol-2.2"
-                if "lume-farol-2.2" in cv_models
-                else ("lume-farol-2.1" if "lume-farol-2.1" in cv_models else "lume-bateia-1.2")
+                "lume-farol-2.3"
+                if "lume-farol-2.3" in cv_models
+                else (
+                    "lume-farol-2.2"
+                    if "lume-farol-2.2" in cv_models
+                    else ("lume-farol-2.1" if "lume-farol-2.1" in cv_models else "lume-bateia-1.2")
+                )
             )
         )
     )
+    br_left_models_final = locals().get("br_left_models") or {}
+    n_br_left_ch_final = int(locals().get("n_br_left_channels") or 0)
     gates = evaluate_promotion_gates(
         cv_models[active_champion],
         cv_models["baseline-duration-only"],
         blind_models[active_champion],
         leak_check,
         ops,
+        br_left_champion=br_left_models_final.get(active_champion),
     )
 
     leaderboard = {
@@ -1396,6 +1516,7 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
             "own_5fold_cv": {"models": cv_models},
             "own_blind_temporal": {"leak_check": leak_check, "models": blind_models},
             "unseen_external_creators": {"n_channels": len(val_channels), "models": ext_models},
+            "unseen_br_left_creators": {"n_channels": n_br_left_ch_final, "models": br_left_models_final},
             "prospective_live": prospective,
             "ecosystem_health": ecosystem,
             "ops_and_safety": ops,

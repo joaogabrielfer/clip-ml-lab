@@ -108,7 +108,9 @@ fn cmd_status(root: &Path) -> i32 {
     if let Some(l) = lb {
         println!("  Benchmark : {} ({})", l.benchmark_version, l.generated_at_utc);
         println!("  Champion  : {}", l.active_champion);
-        println!("  Gates     : {}", if l.promotion_gates.all_passed { "ALL PASSED (8/8)" } else { "CHECK REQUIRED" });
+        let g_tot = l.promotion_gates.gates.len();
+        let g_ok = l.promotion_gates.gates.values().filter(|&&v| v).count();
+        println!("  Gates     : {}", if l.promotion_gates.all_passed { format!("ALL PASSED ({g_ok}/{g_tot})") } else { format!("CHECK REQUIRED ({g_ok}/{g_tot})") });
     }
     match worker {
         Some(h) => println!("  GPU Worker: WARM ({}, {} reqs served)", h.model_version, h.requests_served),
@@ -494,7 +496,7 @@ USAGE:
 UNIFIED ORCHESTRATOR (Single Front Door for Agents & Humans):
   mcp                    Start native Rust stdio MCP server (6 typed workflow tools)
   plan       [args...]   Start daily run: warm GPU worker -> Veio discovery + Farol mining -> Vault
-  package    [args...]   Pre-render gate: Farol 3.0 + Bateia 1.3 + optional Lapida 1.2 + MANDATORY DB log
+  package    [args...]   Pre-render gate: Farol 3.1 + Bateia 1.3 + optional Lapida 1.2 + MANDATORY DB log
   inspect    [args...]   Post-render QA: Talhe 1.1 + Stage-2 Fusion + prosody_json + DB log + auto-archive .mp4
   publish    [args...]   Close loop: link remote_id + inherit Vault state + log Veio selected feedback
   engage     [args...]   Free GPU VRAM -> Lume Faisca daily comment-reply queue (control_holdout safe)
@@ -512,8 +514,8 @@ DIRECT MODEL TOOLS:
   scan       [args...]   Lume Bateia Scan  — <0.2s sliding-window scanner on long transcripts
   fast-score [args...]   Lume Bateia Rust  — <0.1ms native Rust scorer (zero Python startup!)
   sieve      [args...]   Lume Bateia 1.3   — Teacher-distilled CPU filter (proposals, SRT, A/B)
-  score      [args...]   Lume Farol 3.0    — Champion 5-branch GPU predictor + P(>=3k) breakout
-  worker     [--port]    Warm GPU daemon   — Keeps Qwen3-4B loaded in VRAM (Farol 3.0 + Lapida 1.2)
+  score      [args...]   Lume Farol 3.1    — Champion 7-branch channel-conditioned GPU predictor + Studio FYP Gate
+  worker     [--port]    Warm GPU daemon   — Keeps Qwen3-4B loaded in VRAM (Farol 3.1 + Lapida 1.2)
   duel       [args...]   Lume Quilate 1.1  — Head-to-head A/B semantic tie-breaker (GPU)
   hook       [args...]   Lume Lapida 1.2   — Grounded hook/title writer & triage (warm Qwen3-4B worker)
   cut        [args...]   Lume Talhe 1.1    — Data-learned post-edit .mp4 pacing, audio & prosody critic
@@ -652,7 +654,7 @@ mod tests {
         let hub = ModelHub::new(&root, pol);
         let reg = hub.load_registry().expect("registry.json loads cleanly");
         assert_eq!(reg.family, "Lume");
-        assert!(reg.models.iter().any(|m| m.id == "lume-farol-3.0"));
+        assert!(reg.models.iter().any(|m| m.id == "lume-farol-3.1"));
     }
 
     #[test]
