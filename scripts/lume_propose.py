@@ -44,6 +44,7 @@ from lume_veio import (
     TRANSCRIPT_CACHE_DIR,
     fetch_ephemeral_captions_and_mine,
     run_discovery,
+    upsert_seed_source,
 )
 from scan_transcript import (
     load_transcript_cues,
@@ -775,7 +776,7 @@ def select_balanced_slate(
     *,
     count: int = 9,
     min_ge60_ratio: float = 0.45,
-    max_per_video: int = 3,
+    max_per_video: int = 4,
     allow_tier_c: bool = False,
 ) -> list[dict[str, Any]]:
     """Selects top non-overlapping candidates meeting >=60s Creator Rewards balance and per-video cap."""
@@ -1086,9 +1087,11 @@ def run_local_propose(
         episodes = [e for e in ranked if e.get("ready_to_cut", True)][:mine_top]
     else:
         ch_cfg = get_channel_config(ch)
+        q_raw = str(ch_cfg.get("speaker_query") or "").strip()
+        queries = list(ch_cfg.get("search_queries") or []) or [q.strip() for q in q_raw.split(",") if q.strip()]
         veio_out = run_discovery(
             channels=list(ch_cfg.get("source_channels") or []),
-            search_queries=list(ch_cfg.get("search_queries") or []),
+            search_queries=queries,
             mine_top=mine_top,
             use_buzz=not no_buzz,
             db_path=db_path,
@@ -1103,7 +1106,10 @@ def run_local_propose(
             "ready_count": sum(1 for v in ranked_eps if v.get("ready_to_cut", True)),
             "deferred_count": len(deferred_eps),
         }
-        episodes = [v for v in ranked_eps if v.get("ready_to_cut", True)][:mine_top]
+        # Prefer episodes that aren't already saturated in clip_backlog (>=3 unused clips waiting)
+        ready_eps = [v for v in ranked_eps if v.get("ready_to_cut", True)]
+        fresh_eps = [v for v in ready_eps if int(v.get("available_backlog_clips") or 0) < 3]
+        episodes = (fresh_eps + [v for v in ready_eps if v not in fresh_eps])[:mine_top]
 
     # Collect already-claimed/published backlog windows so we never re-propose them
     conn = connect_db(db_path)
@@ -1177,7 +1183,7 @@ def run_local_propose(
         rewrite_titles=rewrite_titles,
         rewrite_top_n=max(count + 4, 12),
     )
-    selected = select_balanced_slate(scored, count=count, min_ge60_ratio=0.45, max_per_video=3)
+    selected = select_balanced_slate(scored, count=count, min_ge60_ratio=0.45, max_per_video=4)
 
     backlog_stats = {"inserted": 0, "updated": 0, "skipped": 0, "saved_ids": []}
     backlog_file: str | None = None
@@ -1268,7 +1274,9 @@ def run_scout_audit(
 
     ch_cfg = get_channel_config(ch)
     tracked_channels = {str(c).lower() for c in (ch_cfg.get("source_channels") or [])}
+    speaker_q = str(ch_cfg.get("speaker_query") or "").split(",")[0].strip()
     veio_missed_eps = 0
+    seeds_absorbed = 0
     for ep in contender_eps:
         vid = str(ep.get("video_id") or "").strip()
         if not vid or not veio_found_ids:
@@ -1276,17 +1284,29 @@ def run_scout_audit(
         if vid in veio_found_ids:
             continue
         veio_missed_eps += 1
-        src_ch = str(ep.get("channel") or "")
-        v_title = str(ep.get("title") or "")
+        src_ch = str(ep.get("channel") or "").strip()
+        src_ch_url = str(ep.get("channel_url") or "").strip()
+        v_title = str(ep.get("title") or "").strip()
         if vid in veio_deferred_ids:
             cause = "embargo_deferred"
             action = "expected_24h_deferral_auto_released_tomorrow"
         elif src_ch and src_ch.lower() not in " ".join(tracked_channels):
             cause = "external_guest_channel_query_gap"
-            action = f"add_guest_channel_or_query: {src_ch}"
+            action = f"auto_absorbed_seed_query: {src_ch}"
+            # Permanently absorb missed guest channel / query into Veio's local seed table!
+            if src_ch_url:
+                if upsert_seed_source(channel_id=ch, seed_type="guest_channel", value=src_ch_url, label=src_ch, added_by=f"audit:{contender_name}", db_path=db_path).get("ok"):
+                    seeds_absorbed += 1
+            elif src_ch:
+                q_val = f"{speaker_q} {src_ch}".strip() if (speaker_q and ch == "primary" and speaker_q.lower() not in src_ch.lower()) else src_ch
+                if upsert_seed_source(channel_id=ch, seed_type="search_query", value=q_val, label=src_ch, added_by=f"audit:{contender_name}", db_path=db_path).get("ok"):
+                    seeds_absorbed += 1
+            # Also seed the missed video itself so Veio can inspect/mine it on future runs if unused
+            upsert_seed_source(channel_id=ch, seed_type="seed_video", value=vid, label=v_title[:90], added_by=f"audit:{contender_name}", db_path=db_path)
         else:
             cause = "query_gap_or_ranking_cutoff"
             action = f"expand_veio_queries_for: {v_title[:55]}"
+            upsert_seed_source(channel_id=ch, seed_type="seed_video", value=vid, label=v_title[:90], added_by=f"audit:{contender_name}", db_path=db_path)
         misses.append({
             "miss_id": f"{audit_id}_ep_{vid}",
             "miss_type": "missed_episode",
@@ -1544,6 +1564,7 @@ def run_scout_audit(
             "contender_episodes_found": len(contender_eps),
             "veio_missed_episodes_count": veio_missed_eps,
             "veio_recall_vs_contender": veio_recall,
+            "seeds_auto_absorbed": seeds_absorbed,
         },
         "clip_bakeoff": {
             "n_shared_episodes": len(shared_ok),

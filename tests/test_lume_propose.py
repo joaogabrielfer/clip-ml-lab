@@ -234,3 +234,35 @@ def test_weekly_scout_audit_logs_misses_and_populates_backlog(tmp_path: Path, mo
     hist = lp.get_audit_history(channel_id="primary", db_path=db)
     assert len(hist["audit_runs"]) == 1
     assert any(m["miss_type"] == "missed_episode" and m["video_id"] == "ep_missed_02" for m in hist["open_misses"])
+    # Verify missed guest channel & video were auto-absorbed into veio_seed_sources!
+    assert res["discovery_audit"]["seeds_auto_absorbed"] >= 1
+    from lume_veio import list_seed_sources
+    seeds = list_seed_sources("primary", db_path=db)
+    assert any(s["seed_type"] == "search_query" and "Canal Novo" in s["value"] for s in seeds)
+    assert any(s["seed_type"] == "seed_video" and s["value"] == "ep_missed_02" for s in seeds)
+
+
+def test_graduated_episode_fatigue_and_backlog_cooldown(tmp_path: Path) -> None:
+    from lume_veio import score_episode_candidate
+    ep_long = {
+        "id": "longdebate1",
+        "title": "Debate completo sobre trabalho",
+        "channel": "Podcast X",
+        "duration": 5400,  # 90 min -> cap 8 clips
+        "view_count": 50000,
+        "timestamp": 1_700_000_000,
+    }
+    now = 1_700_200_000.0
+    fresh = score_episode_candidate(ep_long, "debate_podcast", {}, now_ts=now, usage_stats={"cuts_taken": 0, "available_backlog": 0, "last_shown_hours": None})
+    two_cuts = score_episode_candidate(ep_long, "debate_podcast", {}, now_ts=now, usage_stats={"cuts_taken": 2, "available_backlog": 0, "last_shown_hours": None})
+    backlog_sat = score_episode_candidate(ep_long, "debate_podcast", {}, now_ts=now, usage_stats={"cuts_taken": 0, "available_backlog": 4, "last_shown_hours": 12.0})
+    exhausted = score_episode_candidate(ep_long, "debate_podcast", {}, now_ts=now, usage_stats={"cuts_taken": 8, "available_backlog": 0, "last_shown_hours": None})
+
+    assert fresh["exhausted"] is False
+    assert two_cuts["exhausted"] is False  # 90m debate still eligible after 2 cuts!
+    assert two_cuts["clip_cap"] == 8
+    assert two_cuts["veio_score"] < fresh["veio_score"]
+    # Backlog-saturated + recently-shown episode gets pushed down so daily slates rotate cleanly
+    assert backlog_sat["veio_score"] < fresh["veio_score"] - 1.5
+    assert exhausted["exhausted"] is True
+

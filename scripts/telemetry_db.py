@@ -355,6 +355,20 @@ CREATE TABLE IF NOT EXISTS scout_miss_log (
     created_at_utc TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS veio_seed_sources (
+    seed_id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL DEFAULT 'primary',
+    seed_type TEXT NOT NULL,
+    value TEXT NOT NULL,
+    label TEXT,
+    added_by TEXT NOT NULL DEFAULT 'sonnet-audit',
+    active INTEGER NOT NULL DEFAULT 1,
+    times_used INTEGER NOT NULL DEFAULT 0,
+    created_at_utc TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_veio_seeds_channel_active ON veio_seed_sources(channel_id, active, seed_type);
 CREATE INDEX IF NOT EXISTS idx_clip_backlog_channel_status ON clip_backlog(channel_id, status, farol_score_0_100 DESC);
 CREATE INDEX IF NOT EXISTS idx_clip_backlog_video ON clip_backlog(video_id);
 CREATE INDEX IF NOT EXISTS idx_scout_audit_channel_time ON scout_audit_runs(channel_id, audited_at_utc DESC);

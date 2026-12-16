@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import math
 import os
@@ -1001,6 +1002,168 @@ def grade_veio_outcomes(db_path: Path = DB_PATH) -> dict[str, Any]:
         conn.close()
 
 
+def _ensure_veio_seed_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS veio_seed_sources (
+            seed_id TEXT PRIMARY KEY,
+            channel_id TEXT NOT NULL DEFAULT 'primary',
+            seed_type TEXT NOT NULL,
+            value TEXT NOT NULL,
+            label TEXT,
+            added_by TEXT NOT NULL DEFAULT 'sonnet-audit',
+            active INTEGER NOT NULL DEFAULT 1,
+            times_used INTEGER NOT NULL DEFAULT 0,
+            created_at_utc TEXT NOT NULL,
+            updated_at_utc TEXT NOT NULL
+        )
+        """
+    )
+
+
+def upsert_seed_source(
+    *,
+    channel_id: str,
+    seed_type: str,
+    value: str,
+    label: str = "",
+    added_by: str = "sonnet-audit",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Persists a Sonnet-discovered (or manual) guest channel, search query, or seed video for Veio."""
+    cid = normalize_channel_id(channel_id)
+    st = seed_type.strip().lower()
+    val = value.strip()
+    if st not in ("guest_channel", "search_query", "seed_video") or not val:
+        return {"ok": False, "error": "invalid_seed_type_or_value"}
+    sid = "seed_" + hashlib.sha1(f"{cid}:{st}:{val.lower()}".encode("utf-8")).hexdigest()[:12]
+    now = _iso_utc(time.time())
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        _ensure_veio_seed_table(conn)
+        conn.execute(
+            """
+            INSERT INTO veio_seed_sources (seed_id, channel_id, seed_type, value, label, added_by, active, times_used, created_at_utc, updated_at_utc)
+            VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
+            ON CONFLICT(seed_id) DO UPDATE SET
+                label = CASE WHEN excluded.label != '' THEN excluded.label ELSE veio_seed_sources.label END,
+                active = 1,
+                updated_at_utc = excluded.updated_at_utc
+            """,
+            (sid, cid, st, val, label.strip(), added_by, now, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "seed_id": sid, "channel_id": cid, "seed_type": st, "value": val, "label": label.strip()}
+
+
+def list_seed_sources(
+    channel_id: str = DEFAULT_CHANNEL_ID,
+    *,
+    active_only: bool = True,
+    db_path: Path = DB_PATH,
+) -> list[dict[str, Any]]:
+    cid = normalize_channel_id(channel_id)
+    if not db_path.exists():
+        return []
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        _ensure_veio_seed_table(conn)
+        q = "SELECT * FROM veio_seed_sources WHERE channel_id = ?"
+        params: list[Any] = [cid]
+        if active_only:
+            q += " AND active = 1"
+        q += " ORDER BY updated_at_utc DESC"
+        return [dict(r) for r in conn.execute(q, params).fetchall()]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def load_episode_usage_stats(
+    db_path: Path = DB_PATH,
+    channel_id: str = DEFAULT_CHANNEL_ID,
+    used_windows_path: Path | None = None,
+    now_ts: float | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Counts cuts taken, available backlog clips, and recent discovery age per video_id for smart rotation."""
+    now = now_ts if now_ts is not None else time.time()
+    cid = normalize_channel_id(channel_id)
+    stats: dict[str, dict[str, Any]] = {}
+
+    def _entry(vid: str) -> dict[str, Any]:
+        return stats.setdefault(vid, {"cuts_taken": 0, "available_backlog": 0, "last_shown_hours": None})
+
+    # 1. Count exact timestamp-window lines in USED-WINDOWS.txt (allows multi-clip yield on long videos!)
+    if used_windows_path and used_windows_path.exists():
+        for ln in used_windows_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            m = re.match(r"^\s*([A-Za-z0-9_-]{11})\b", ln)
+            if m:
+                _entry(m.group(1))["cuts_taken"] += 1
+            else:
+                for m2 in YT_ID_RE.finditer(ln):
+                    _entry(m2.group(1))["cuts_taken"] += 1
+
+    # 2. Check SQLite clips, clip_backlog saturation, and recent veio_discoveries rotation
+    if db_path.exists():
+        conn = sqlite3.connect(str(db_path))
+        try:
+            # Clips table counts (take max with USED-WINDOWS so we don't double-count same clip)
+            db_cuts: Counter[str] = Counter()
+            for (sg,) in conn.execute("SELECT source_group FROM clips WHERE source_group IS NOT NULL"):
+                if not sg:
+                    continue
+                m = YT_ID_RE.search(str(sg))
+                vid = m.group(1) if m else (str(sg).strip() if len(str(sg).strip()) == 11 else "")
+                if vid:
+                    db_cuts[vid] += 1
+            for vid, cnt in db_cuts.items():
+                _entry(vid)["cuts_taken"] = max(_entry(vid)["cuts_taken"], int(cnt))
+
+            # Available unused ideas already sitting in clip_backlog (prevents re-mining same video daily!)
+            try:
+                for vid, cnt in conn.execute(
+                    "SELECT video_id, COUNT(*) FROM clip_backlog WHERE channel_id = ? AND status = 'available' GROUP BY video_id",
+                    (cid,),
+                ):
+                    if vid:
+                        _entry(str(vid))["available_backlog"] = int(cnt)
+            except sqlite3.Error:
+                pass
+
+            # Recent veio_discoveries rotation (gentle cooldown if shown recently without being picked)
+            try:
+                for vid, disc_at, dec in conn.execute(
+                    "SELECT video_id, MAX(discovered_at_utc), MAX(COALESCE(decision, '')) FROM veio_discoveries GROUP BY video_id"
+                ):
+                    if not vid or not disc_at:
+                        continue
+                    ts = _parse_iso_ts(str(disc_at))
+                    if ts is not None and not dec:
+                        hrs = max(0.0, (now - ts) / 3600.0)
+                        _entry(str(vid))["last_shown_hours"] = round(hrs, 2)
+            except sqlite3.Error:
+                pass
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+    return stats
+
+
+def _episode_clip_cap(duration_sec: float | None) -> int:
+    """Looser multi-clip lifetime yield cap scaled by episode length (never kill 3h debates after 1 clip)."""
+    if duration_sec is not None and duration_sec >= 3600:
+        return 8
+    if duration_sec is not None and duration_sec >= 1200:
+        return 5
+    return 3
+
+
 def load_used_video_ids(db_path: Path = DB_PATH, used_windows_path: Path | None = None) -> set[str]:
     used: set[str] = set()
     if db_path.exists():
@@ -1048,6 +1211,7 @@ def score_episode_candidate(
     known_channels: set[str] | None = None,
     embargo_hours: float = DEFAULT_EMBARGO_HOURS,
     from_defer_queue: bool = False,
+    usage_stats: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Deterministic pre-watch episode quality score combining real age/velocity, spark, buzz & lane bandit."""
     now = now_ts if now_ts is not None else time.time()
@@ -1105,6 +1269,18 @@ def score_episode_candidate(
     if not is_primary_ch and any(m in title_l for m in attack_markers) and not any(m in title_l for m in interview_markers):
         third_party_penalty = -2.20
 
+    # Graduated anti-repetition: gentle per-cut fatigue + backlog-saturation cooldown + 36h rotation
+    u_st = usage_stats or {}
+    cuts_taken = int(u_st.get("cuts_taken") or 0)
+    avail_bl = int(u_st.get("available_backlog") or 0)
+    last_shown_h = u_st.get("last_shown_hours")
+    clip_cap = _episode_clip_cap(duration if duration > 0 else None)
+    exhausted = cuts_taken >= clip_cap
+
+    fatigue_penalty = -0.35 * cuts_taken
+    backlog_cooldown = -1.40 if avail_bl >= 3 else (-0.50 if avail_bl >= 1 else 0.0)
+    rotation_cooldown = -0.55 if (last_shown_h is not None and float(last_shown_h) <= 36.0 and not from_defer_queue) else 0.0
+
     total = round(
         0.50 * vel_score
         + 0.30 * spark
@@ -1114,7 +1290,10 @@ def score_episode_candidate(
         + buzz_bonus
         + novelty_bonus
         + defer_promote_bonus
-        + third_party_penalty,
+        + third_party_penalty
+        + fatigue_penalty
+        + backlog_cooldown
+        + rotation_cooldown,
         4,
     )
     vid = str(entry.get("id") or "")
@@ -1130,6 +1309,10 @@ def score_episode_candidate(
         "source_lane": lane,
         "discovery_surface": discovery_surface,
         "from_defer_queue": from_defer_queue,
+        "cuts_taken": cuts_taken,
+        "clip_cap": clip_cap,
+        "exhausted": exhausted,
+        "available_backlog_clips": avail_bl,
         "title_spark": round(spark, 3),
         "buzz_matches": buzz_matches,
         "lane_ucb_bonus": lane_bonus,
@@ -1458,19 +1641,28 @@ def run_discovery(
     now = now_ts if now_ts is not None else time.time()
     cid = normalize_channel_id(channel_id)
     bandit = compute_lane_bandit_priors(db_path)
-    used_ids = load_used_video_ids(db_path, used_windows_path)
+    usage_stats = load_episode_usage_stats(db_path, cid, used_windows_path, now_ts=now)
+    # Only hard-exclude videos that are clearly exhausted even at max 8-clip cap before hydration;
+    # exact duration-aware caps (3 / 5 / 8) are enforced right after scoring!
+    hard_exhausted_ids = {vid for vid, st in usage_stats.items() if int(st.get("cuts_taken") or 0) >= 8}
     p_fetch = playlist_fetcher or fetch_flat_playlist
+
+    # Load Sonnet-discovered / manually seeded guest channels, search queries & seed videos
+    seeds = list_seed_sources(cid, active_only=True, db_path=db_path)
+    seed_channels = [s["value"] for s in seeds if s["seed_type"] == "guest_channel"]
+    seed_queries = [s["value"] for s in seeds if s["seed_type"] == "search_query"]
+    seed_videos = [s for s in seeds if s["seed_type"] == "seed_video"]
 
     raw_entries: dict[str, dict[str, Any]] = {}
     entry_meta_ctx: dict[str, tuple[str, str, bool]] = {}  # vid -> (lane, surface, from_defer_queue)
     known_channels: set[str] = set()
 
     # 0. Automatically advance & inject ready items from the next-day deferral queue
-    due_queue, still_pending_queue = load_and_advance_defer_queue(db_path, cid, used_ids, now)
+    due_queue, still_pending_queue = load_and_advance_defer_queue(db_path, cid, hard_exhausted_ids, now)
     due_ids: set[str] = set()
     for qitem in due_queue:
         vid = str(qitem.get("video_id") or "").strip()
-        if not vid or vid in used_ids:
+        if not vid or vid in hard_exhausted_ids:
             continue
         due_ids.add(vid)
         raw_entries[vid] = {
@@ -1488,32 +1680,48 @@ def run_discovery(
             True,
         )
 
+    # 0b. Inject active Sonnet-seeded / manually-seeded videos directly into the candidate pool
+    for sv in seed_videos[:12]:
+        vid = str(sv.get("value") or "").strip()
+        if not vid or len(vid) != 11 or vid in hard_exhausted_ids or vid in raw_entries:
+            continue
+        raw_entries[vid] = {
+            "id": vid,
+            "webpage_url": f"https://www.youtube.com/watch?v={vid}",
+            "title": str(sv.get("label") or vid),
+            "channel": "",
+        }
+        entry_meta_ctx[vid] = ("debate_podcast", "sonnet_seed_video", False)
+
     # 1. Social & Web Buzz Radar
     primary_query = search_queries[0] if search_queries else ""
     buzz = fetch_social_buzz(primary_query) if (use_buzz and primary_query) else {"sources_checked": [], "n_mentions": 0, "top_keywords": []}
     buzz_kws = [x["keyword"] for x in buzz.get("top_keywords") or []]
 
-    # 2. Main channel focus (recent uploads + deep catalog)
-    for ch in channels:
+    # 2. Main channel focus (recent uploads + deep catalog) + Sonnet-discovered guest channels
+    all_channels = list(channels) + [sc for sc in seed_channels if sc not in channels]
+    for ch_idx, ch in enumerate(all_channels):
         if not ch.strip():
             continue
-        for ent in p_fetch(ch.strip(), start=1, end=recent_per_channel):
+        is_seed_ch = ch_idx >= len(channels)
+        for ent in p_fetch(ch.strip(), start=1, end=min(recent_per_channel, 6 if is_seed_ch else recent_per_channel)):
             vid = str(ent.get("id") or "")
             if ent.get("channel") or ent.get("uploader"):
                 known_channels.add(str(ent.get("channel") or ent.get("uploader")).lower())
-            if not vid or vid in used_ids or vid in raw_entries:
+            if not vid or vid in hard_exhausted_ids or vid in raw_entries:
                 continue
             raw_entries[vid] = dict(ent)
-            entry_meta_ctx[vid] = (infer_lane(ent, "recent"), "channel_recent", False)
-        if catalog_sample > 0:
+            surf = "sonnet_seed_channel" if is_seed_ch else "channel_recent"
+            entry_meta_ctx[vid] = (infer_lane(ent, "search" if is_seed_ch else "recent"), surf, False)
+        if catalog_sample > 0 and not is_seed_ch:
             for ent in p_fetch(ch.strip(), start=recent_per_channel + 15, end=recent_per_channel + 15 + catalog_sample):
                 vid = str(ent.get("id") or "")
-                if not vid or vid in used_ids or vid in raw_entries:
+                if not vid or vid in hard_exhausted_ids or vid in raw_entries:
                     continue
                 raw_entries[vid] = dict(ent)
                 entry_meta_ctx[vid] = (infer_lane(ent, "catalog"), "channel_catalog", False)
 
-    # 3. Adaptive Multi-Angle YouTube Search
+    # 3. Adaptive Multi-Angle YouTube Search (+ Sonnet-absorbed guest search queries)
     adaptive_targets: list[tuple[str, str]] = []
     for q in search_queries:
         qs = q.strip()
@@ -1521,6 +1729,10 @@ def run_discovery(
             continue
         adaptive_targets.append((f"ytsearch{search_limit}:{qs}", "search"))
         adaptive_targets.append((f"ytsearchdate{max(8, search_limit // 2)}:{qs} entrevista podcast debate", "search_recent"))
+    for sq in seed_queries[:6]:
+        sqs = sq.strip()
+        if sqs:
+            adaptive_targets.append((f"ytsearch{min(8, search_limit)}:{sqs}", "sonnet_seed_query"))
     for kw in buzz_kws[:2]:
         if primary_query:
             adaptive_targets.append((f"ytsearchdate8:{primary_query} {kw}", "buzz_search"))
@@ -1528,7 +1740,7 @@ def run_discovery(
     for target, surface in adaptive_targets:
         for ent in p_fetch(target, start=1, end=search_limit):
             vid = str(ent.get("id") or "")
-            if not vid or vid in used_ids or vid in raw_entries:
+            if not vid or vid in hard_exhausted_ids or vid in raw_entries:
                 continue
             raw_entries[vid] = dict(ent)
             entry_meta_ctx[vid] = (infer_lane(ent, surface), surface, False)
@@ -1537,19 +1749,20 @@ def run_discovery(
     prelim = []
     for vid, ent in raw_entries.items():
         lane, surface, from_q = entry_meta_ctx[vid]
-        prelim.append(
-            score_episode_candidate(
-                ent,
-                lane,
-                bandit,
-                now_ts=now,
-                buzz_keywords=buzz_kws,
-                discovery_surface=surface,
-                known_channels=known_channels,
-                embargo_hours=embargo_hours,
-                from_defer_queue=from_q,
-            )
+        sc_ep = score_episode_candidate(
+            ent,
+            lane,
+            bandit,
+            now_ts=now,
+            buzz_keywords=buzz_kws,
+            discovery_surface=surface,
+            known_channels=known_channels,
+            embargo_hours=embargo_hours,
+            from_defer_queue=from_q,
+            usage_stats=usage_stats.get(vid),
         )
+        if not sc_ep.get("exhausted"):
+            prelim.append(sc_ep)
     prelim.sort(key=lambda r: -r["veio_score"])
 
     # Always hydrate due queue items + recent channel uploads + top preliminary candidates
@@ -1578,23 +1791,24 @@ def run_discovery(
         meta_fetcher=meta_fetcher,
     )
 
-    # 5. Final scoring with real publish dates, true velocity, buzz decay & 24h embargo status
+    # 5. Final scoring with real publish dates, true velocity, buzz decay, 24h embargo & graduated fatigue
     scored_all: list[dict[str, Any]] = []
     for vid, ent in raw_entries.items():
         lane, surface, from_q = entry_meta_ctx[vid]
-        scored_all.append(
-            score_episode_candidate(
-                ent,
-                lane,
-                bandit,
-                now_ts=now,
-                buzz_keywords=buzz_kws,
-                discovery_surface=surface,
-                known_channels=known_channels,
-                embargo_hours=embargo_hours,
-                from_defer_queue=from_q,
-            )
+        sc_ep = score_episode_candidate(
+            ent,
+            lane,
+            bandit,
+            now_ts=now,
+            buzz_keywords=buzz_kws,
+            discovery_surface=surface,
+            known_channels=known_channels,
+            embargo_hours=embargo_hours,
+            from_defer_queue=from_q,
+            usage_stats=usage_stats.get(vid),
         )
+        if not sc_ep.get("exhausted"):
+            scored_all.append(sc_ep)
     scored_all.sort(key=lambda r: -r["veio_score"])
 
     # Partition ready episodes vs <24h / ongoing-live episodes for the automatic next-day queue
@@ -1692,7 +1906,8 @@ def run_discovery(
         "embargo_hours": embargo_hours,
         "social_buzz": buzz,
         "lane_bandit": bandit,
-        "n_used_filtered": len(used_ids),
+        "n_used_filtered": len(hard_exhausted_ids),
+        "n_seed_sources_active": len(seeds),
         "n_candidates_found": len(raw_entries),
         "n_metadata_hydrated": n_hydrated,
         "n_new_channels_found": sum(1 for r in ranked if r.get("is_new_channel")),
@@ -1733,6 +1948,10 @@ def main() -> int:
     p.add_argument("--decision", type=str, default="", help="selected or rejected (with --feedback)")
     p.add_argument("--reason", type=str, default=None, help="Optional reject reason (not_speaker, attack_channel, stale, low_energy)")
     p.add_argument("--grade-outcomes", action="store_true", help="Backfill real downstream clip yields into veio_discoveries")
+    p.add_argument("--add-seed", type=str, default=None, help="Add a Sonnet-discovered guest channel URL, search query, or video_id to veio_seed_sources")
+    p.add_argument("--seed-type", type=str, default="search_query", choices=["guest_channel", "search_query", "seed_video"], help="Seed type for --add-seed")
+    p.add_argument("--seed-label", type=str, default="", help="Optional human label for --add-seed")
+    p.add_argument("--list-seeds", action="store_true", help="List active hybrid seed sources for this channel and exit")
     args = p.parse_args()
 
     if args.feedback:
@@ -1745,6 +1964,23 @@ def main() -> int:
         return 0
 
     cid = normalize_channel_id(args.channel)
+    if args.add_seed:
+        print(json.dumps(
+            upsert_seed_source(
+                channel_id=cid,
+                seed_type=args.seed_type,
+                value=args.add_seed,
+                label=args.seed_label,
+                added_by="cli",
+            ),
+            indent=2,
+            ensure_ascii=False,
+        ))
+        return 0
+    if args.list_seeds:
+        seeds_out = list_seed_sources(cid, active_only=True)
+        print(json.dumps({"channel_id": cid, "count": len(seeds_out), "seeds": seeds_out}, indent=2, ensure_ascii=False))
+        return 0
     if args.queue:
         print(json.dumps(get_defer_queue_snapshot(DB_PATH, cid), indent=2, ensure_ascii=False))
         return 0
