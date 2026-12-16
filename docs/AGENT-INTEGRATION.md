@@ -24,15 +24,15 @@ All models share the **`Lume`** family (Brazilian *garimpo* / gemstone-craft sem
 
 | Model Name (Machine ID) | Symbolism / Role | Unified CLI / Artifact | Current Verified Status |
 | :--- | :--- | :--- | :--- |
-| **Lume Farol 3.1** (`lume-farol-3.1`) | **Flagship 7-branch channel-conditioned local 4B viral predictor** (`0–100`, noise-robust **TikTok Studio FYP Gate** `saves+completion+watch`, **34-channel BR Radical Left Cross-Creator Specialist**, `4-Beat Arc`, `5-Dim Rubric`, 6-Branch **`P(>=3k)`**) | `./lume score` (`models/lume_farol_3_1.json`) | **Active Champion** (`n=263`: `69.08%` CV, `74.70%` `>=60s`, EVQA `+0.3985`, ECE `0.0217`, **`62.77%`** blind [`+6.57 pp` vs `3.0`], `80.00%` blind `>=60s`, `P>=3k` AUC **`0.8373`**, unseen BR Left **`61.56%`** / **`63.52%`** `>=60s`) |
+| **Lume Farol 3.1** (`lume-farol-3.1`) | **Flagship 7-branch channel-conditioned local 4B viral predictor** (`0–100`, noise-robust **TikTok Studio FYP Gate** `saves+completion+watch`, **34-channel BR Radical Left Cross-Creator Specialist**, `4-Beat Arc`, `5-Dim Rubric`, 6-Branch **`P(>=3k)`**) | `./lume score` (`models/lume_farol_3_1.json`) | **Active Champion** (`n=263`: `69.08%` CV, `74.70%` `>=60s`, EVQA `+0.3985`, ECE `0.0217`, **`62.77%`** blind [`+13.86 pp` vs `3.0`], `80.00%` blind `>=60s`, `P>=3k` AUC **`0.8373`**, unseen BR Left **`61.56%`** / **`63.52%`** `>=60s`) |
 | **Lume Bateia 1.3** (`lume-bateia-1.3`) | Teacher-distilled fast CPU prospector's pan that **sifts out Tier C gravel** in `<0.1 ms` (native Rust) | `./lume fast-score` / `./lume sieve` (`models/ranker_v2.json`) | **Active Fast Filter** (`61.65%` CV, `69.25%` `>=60s`, **`79.3%`** live `1d` prospective) |
 | **Lume Quilate 1.1** (`lume-quilate-1.1`) | Carat weigher — head-to-head **A-vs-B semantic tie-breaker** upgraded to local `Qwen3.5-4B` | `./lume duel` (`scripts/judge_v3.py`) | **Active Tie-Breaker** (`60.0%` blind `>=60s`; `lume-quilate-1.0-qlora` gated off) |
-| **Lume Lapida 1.2** (`lume-lapida-1.2`) | Gem facet-cutter — grounded **hook & title writer** + strict-JSON transcript triage reusing warm `Qwen3-4B` in `./lume worker` (`POST /generate_json`, zero extra VRAM), auto-reranked by `Lume Farol 3.0` | `./lume hook` (`scripts/hook_studio.py`) | **Active Studio** (`91.7%` factual gate, `+8.40` `Farol 3.0` lift, `100%` triage JSON, `4.6s`/clip) |
-| **Lume Talhe 1.1** (`lume-talhe-1.1`) | The cut & bevel — data-learned post-edit **film critic** (`lume-talhe-1.1-n37`) + opening-5s acoustic prosody + Stage-2 Multimodal Fusion in `./lume inspect` | `./lume inspect` / `./lume cut` (`models/edit_policy.json`) | **Active Critic** (`n=37` learned thresholds; **`ρ=+0.378`** cuts/min, **`ρ=-0.354`** static shot, Stage-2 Fusion **`ρ=+0.391`**) |
+| **Lume Lapida 1.2** (`lume-lapida-1.2`) | Gem facet-cutter — grounded **hook & title writer** + strict-JSON transcript triage reusing warm `Qwen3-4B` in `./lume worker` (`POST /generate_json`, zero extra VRAM), auto-reranked by `Lume Farol 3.1` | `./lume hook` (`scripts/hook_studio.py`) | **Active Studio** (`91.7%` factual gate, `+8.40` `Farol` lift, `100%` triage JSON, `4.6s`/clip) |
+| **Lume Talhe 1.1** (`lume-talhe-1.1`) | The cut & bevel — data-learned post-edit **film critic** (`lume-talhe-1.1-n75`) + opening-5s acoustic prosody + Stage-2 Multimodal Fusion in `./lume inspect` | `./lume inspect` / `./lume cut` (`models/edit_policy.json`) | **Active Critic** (`n=75` learned thresholds; `72.12%` pair acc, Stage-2 Fusion **`ρ=+0.391`**) |
 | **Lume Faísca 1.0** (`lume-faisca-1.0`) | Spark — **ultra-natural PT-BR comment replies** + randomized causal holdout | `./lume reply` (`data/comments_telemetry.db`) | **Draft Mode** (Target AUC `0.766`; Ranker owner OOF `63.9%` vs `38.9%` heuristic) |
 | **Lume Veio 1.1** (`lume-veio-1.1`) | Mineral vein — **adaptive video discovery** with real publish/live-end dates, automatic `<24h` next-day deferral queue (`--queue`), PT-BR titles, buzz radar & captions-first / ephemeral local Whisper ASR peak miner | `./lume scout` (`scripts/lume_veio.py`) | **Active Discovery Engine** (zero cookies, zero retained media) |
 | **Local Web Hub & Judging** | Unified local web dashboard (Benchmarks, Models, Logs, Roadmap, Julgar, Números, Bancada) with Beta-shrinkage learned owner trust weights | `./lume web [--lan]` / `./lume judge [--lan]` | **Active Local Hub** — local only, never posts (see §3C) |
-| **Evaluation & CI Suite** | 6-track zero-leakage benchmark + 8 promotion gates + Rust/Python CI + PMDC disagreement sampler | `./lume bench` · `./lume check` · `./lume self-improve` | **Active Governance** (`8/8` gates passing, `.github/workflows/ci.yml`) |
+| **Evaluation & CI Suite** | 7-track zero-leakage benchmark + 9 promotion gates + Rust/Python CI + PMDC disagreement sampler | `./lume bench` · `./lume check` · `./lume self-improve` | **Active Governance** (`9/9` gates passing, `.github/workflows/ci.yml`) |
 
 > **Why `lume-quilate-1.0-qlora` is NOT default:** On blind evaluation ([REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md](../REPORTS/07-phase3-qlora-vs-zeroshot-benchmark.md)), `r=16` LoRA overfit noisy `3.2×` external pairs (`train 81.8%` vs. `val 50.7%`). Do **not** pass `--use-adapter` to `judge_v3.py` in production.
 
@@ -43,14 +43,14 @@ All models share the **`Lume`** family (Brazilian *garimpo* / gemstone-craft sem
 For a multi-agent workflow (one high-reasoning **Editor-in-Chief** agent coordinating two lightweight **Scout** subagents) producing **6–9 clips/day**:
 
 ### Step 0 — Session GPU Worker Lifecycle & Source Discovery (`Lume Veio`)
-**Start of daily production session:** Fire up `./lume worker` **once** in the background (it holds `Qwen3-4B` + `Lume Farol 3.0` + `Lume Lapida 1.2` warm in VRAM so `scout`, `hook`, `package`, and `score` all run fast with zero extra VRAM instead of ~45s cold boot, and auto-exits after 20 min idle as a VRAM safety net):
+**Start of daily production session:** Fire up `./lume worker` **once** in the background (it holds `Qwen3-4B` + `Lume Farol 3.1` + `Lume Lapida 1.2` warm in VRAM so `scout`, `hook`, `package`, and `score` all run fast with zero extra VRAM instead of ~45s cold boot, and auto-exits after 20 min idle as a VRAM safety net):
 
 ```bash
 # 1. Start warm worker once at session start (idempotent: skips if already healthy)
 curl -sf http://127.0.0.1:8766/health >/dev/null || (nohup ./lume worker >/tmp/clip-ml-tmp/lume_worker.log 2>&1 &
   for _ in $(seq 1 45); do curl -sf http://127.0.0.1:8766/health >/dev/null && break; sleep 2; done)
 
-# 2. Run Lume Veio discovery + peak mining (0 LLM tokens, ~35s; attaches Farol 3.0 silver labels while worker is up)
+# 2. Run Lume Veio discovery + peak mining (0 LLM tokens, ~35s; attaches Farol 3.1 silver labels while worker is up)
 ./lume scout --mine-top 3 --out data/staging/daily_scout.json
 
 # 3. Log picked/skipped episodes for Lume Veio 2.0 training (50 ms)
@@ -71,7 +71,7 @@ Do **not** waste LLM tokens or search turns running ad-hoc `yt-dlp` sweeps. Pass
 2. **Personal, Informal & Deep Catalog (~35%):** Q&As, casual livestreams, older high-energy talks, humorous or pop-culture remarks (historically the strongest viral outliers).
 3. **Debates & External Podcast Appearances (~25%):** Guest interviews, panels, and debate exchanges (high conversational energy + visual variety).
 
-Finally, score every finalist with **`./lume package --clip-id <id> ...`** (or **`./lume score --clip-id <id> ... --log-prediction`**, running **`Lume Farol 3.0`** via `./lume worker`, emitting `viral_score_0_100` + calibrated `p_breakout_3k`) before rendering.
+Finally, score every finalist with **`./lume package --clip-id <id> ...`** (or **`./lume score --clip-id <id> ... --log-prediction`**, running **`Lume Farol 3.1`** via `./lume worker`, emitting `viral_score_0_100` + `studio_fyp_z` + calibrated `p_breakout_3k`) before rendering.
 
 ### Step 1 — Specialized Parallel Clip Extraction
 After `scan_transcript.py` pre-scores the chosen sources (`<0.2s` CPU, 0 LLM tokens), specialize the two lightweight scouts:
@@ -86,7 +86,7 @@ Run **Lume Bateia 1.3** (`./lume sieve --scouting-md`) on the scouts' combined `
 ### Step 3 — Editor-in-Chief Final Daily Slate Rules
 * **Daily volume ceiling:** Target **6–9 clips/day** (avoid exceeding 9/day to prevent self-cannibalization in feed distribution and noisy ML labels).
 * **Format & source diversity:** Maintain **~40–50% monetizable `>=60s`** clips; publish at most **2–3 clips from the same source video per day**, staggered across morning, afternoon, and evening.
-* **Mandatory pre-publication logging:** Log every selected clip via **`./lume package`** (which runs `Lume Farol 3.0` + native Rust `Lume Bateia 1.3` and logs atomically to SQLite + The Vault) **before publishing** so the daily/weekly calibration loop tracks `1d` (`24h`) and `1w` (`168h`) real outcomes automatically.
+* **Mandatory pre-publication logging:** Log every selected clip via **`./lume package`** (which runs `Lume Farol 3.1` + native Rust `Lume Bateia 1.3` and logs atomically to SQLite + The Vault) **before publishing** so the daily/weekly calibration loop tracks `1d` (`24h`) and `1w` (`168h`) real outcomes automatically.
 
 ---
 
@@ -132,7 +132,7 @@ When choosing between two strong cuts or two hook/title angles:
   --title "CANDIDATE A TITLE" --transcript "SPOKEN TRANSCRIPT A..." --duration 68 \
   --title-b "CANDIDATE B TITLE" --transcript-b "SPOKEN TRANSCRIPT B..." --duration-b 72
 
-# Grounded title/hook rewrites (Lume Lapida 1.2: warm Qwen3-4B worker + Farol 3.0 reranking + factual gate)
+# Grounded title/hook rewrites (Lume Lapida 1.2: warm Qwen3-4B worker + Farol 3.1 reranking + factual gate)
 ./lume hook --mode rewrite --srt path/to/clip.srt --duration 68
 
 # A/B compare title variants with Lume Bateia 1.3
@@ -146,7 +146,7 @@ To ensure **`Lume Farol 3.1+`** has clean growth trajectories (`1d → 3d → 7d
 
 #### Checkpoint A — Before Publishing Each Selected Clip (Log Pre-Publication Predictions)
 ```bash
-# Preferred (Unified Rust Orchestrator): scores Farol 3.0 + Bateia 1.3 + optional Lapida 1.2, logs SQLite + Vault, blocks Tier C
+# Preferred (Unified Rust Orchestrator): scores Farol 3.1 + Bateia 1.3 + optional Lapida 1.2, logs SQLite + Vault, blocks Tier C
 ./lume package \
   --clip-id "post-210-example-slug" \
   --title "FINAL PUBLISHED TITLE" \
@@ -154,7 +154,7 @@ To ensure **`Lume Farol 3.1+`** has clean growth trajectories (`1d → 3d → 7d
   --duration 68.0 \
   --source-lane "personal_catalog"
 
-# Direct model CLI alternative (auto-resolves Champion Lume Farol 3.0):
+# Direct model CLI alternative (auto-resolves Champion Lume Farol 3.1):
 ./lume score \
   --clip-id "post-210-example-slug" \
   --title "FINAL PUBLISHED TITLE" \
@@ -164,7 +164,7 @@ To ensure **`Lume Farol 3.1+`** has clean growth trajectories (`1d → 3d → 7d
 ```
 
 #### Checkpoint A2 — After Rendering `.mp4` & BEFORE Uploading/Archiving (`Lume Talhe 1.1` Post-Edit QA + Opening-5s Prosody + Stage-2 Fusion!)
-**Run right after rendering the final `.mp4` (and BEFORE upload cleanup)** so the editing agent catches technical/pacing flaws, computes **Stage-2 Multimodal Fusion** (`70%` Vault `Farol 3.0` + `30%` `Talhe 1.1` → `stage2_fused_score_0_100`), logs `edit_metrics` + `prosody_json` permanently into SQLite, and auto-archives `PASS`/`WARN` renders to `$CLIP_ML_MEDIA_ARCHIVE_DIR`:
+**Run right after rendering the final `.mp4` (and BEFORE upload cleanup)** so the editing agent catches technical/pacing flaws, computes **Stage-2 Multimodal Fusion** (`70%` Vault `Farol 3.1` + `30%` `Talhe 1.1` → `stage2_fused_score_0_100`), logs `edit_metrics` + `prosody_json` permanently into SQLite, and auto-archives `PASS`/`WARN` renders to `$CLIP_ML_MEDIA_ARCHIVE_DIR`:
 ```bash
 # Preferred (Unified Rust Orchestrator — Talhe 1.1 + prosody + Stage-2 Fusion + Vault + auto-archive .mp4)
 ./lume inspect path/to/rendered_clip.mp4 --clip-id "post-210-example-slug"
@@ -173,7 +173,7 @@ To ensure **`Lume Farol 3.1+`** has clean growth trajectories (`1d → 3d → 7d
 ./lume inspect path/to/rendered_clip.mp4 --clip-id "post-210-example-slug" --vision
 ```
 * **`edit_status == FAIL` (or high-impact `WARN`):** Apply the machine-readable `edit_actions` (e.g., `trim_opening_silence`, `boost_audio_loudness`, `insert_visual_change` at exact `at_sec`, `raise_captions_above_bottom_ui`), re-render, and re-run `./lume inspect` so the final posted edit's metrics are stored.
-* **Adaptive editing policy (`models/edit_policy.json`):** The editing agent should read `models/edit_policy.json` before cutting/rendering. **`Lume Talhe 1.1`** (`lume-talhe-1.1-n37`) uses data-learned thresholds from real channel views & comments and refreshes weekly via `python3 scripts/analyze_edit.py --learn-policy` (also run automatically in `weekly_harvest.py`).
+* **Adaptive editing policy (`models/edit_policy.json`):** The editing agent should read `models/edit_policy.json` before cutting/rendering. **`Lume Talhe 1.1`** (`lume-talhe-1.1-n75`) uses data-learned thresholds from real channel views & comments and refreshes weekly via `python3 scripts/analyze_edit.py --learn-policy` (also run automatically in `weekly_harvest.py`). Keep visual cuts `>=8–10`/min and longest static shot `<12s` on renders.
 * **External Media Archive (for `Lume Farol 3.1+` Multimodal Training):** Never store `.mp4` files inside this repository. If `CLIP_ML_MEDIA_ARCHIVE_DIR` is configured in `.env` (an external directory strictly *outside* `clip-ml-lab`), `./lume inspect` automatically copies the final `PASS`/`WARN` `.mp4` to `$CLIP_ML_MEDIA_ARCHIVE_DIR/<clip_id>.mp4` — enabling retroactive opening-5s vision/audio extraction for `Lume Farol 3.1+` while keeping this repo 100% zero-media (`./lume doctor`).
 
 #### Checkpoint B — Right After Publishing Each Clip (Tag Source Lane & Remote ID in SQLite)
@@ -459,9 +459,9 @@ Any agent auditing history, baselines, or rejected experiments should read:
 ### Upgrade Milestones (`Lume` Family — authoritative details in `models/registry.json`)
 | Model | Status / Target | Trigger Criteria | Capabilities / Planned Upgrade |
 | :--- | :--- | :--- | :--- |
-| **Lume Farol 3.0** | **Shipped (Champion)** | `8/8` promotion gates passed | 5-branch multi-teacher cloud-distilled local `Qwen3-4B` (`4-Beat Arc` + `5-Dim Rubric` + Tail-Weighted `P>=3k` AUC `0.8735`; `72.42%` CV, `80.11%` blind, `87.23%` blind `>=60s`). |
-| **Lume Talhe 1.1** | **Shipped (Active)** | `n=37` audited mature clips | Data-learned `models/edit_policy.json` (`lume-talhe-1.1-n37`) + opening-5s acoustic prosody + native Rust Stage-2 Multimodal Fusion (`70/30` `Farol` + `Talhe` in `./lume inspect`). |
-| **Lume Lapida 1.2** | **Shipped (Active)** | Warm `Qwen3-4B` worker bake-off | `$0` local hook/title writer & strict-JSON triage reusing warm `Qwen3-4B-Instruct` in `./lume worker` (`POST /generate_json`, zero extra VRAM), `Farol 3.0`-reranked (`91.7%` factual gate, `+8.40` lift). |
-| **Lume Farol 3.1** | **Next (In-Domain + Retention)** | `>=600` in-domain BR Radical Left clips + `>=50` Studio retention & `/storage` `.mp4` clips | Incorporate TikTok Studio private retention (`2s`/`5s`/`completion`), opening-5s multimodal video/audio prosody from `/storage`, and high-contrast in-domain BR Left transfer. |
+| **Lume Farol 3.1** | **Shipped (Champion)** | `9/9` promotion gates passed | 7-branch channel-conditioned local `Qwen3-4B` (`primary` + `cross_creator` profiles): noise-robust **TikTok Studio FYP Gate** (`saves+completion+watch`), isolated 34-channel **BR Radical Left Specialist**, `4-Beat Arc`, `5-Dim Rubric`, 6-Branch `P>=3k` (`69.08%` CV, `62.77%` blind [`+13.86 pp` vs `3.0`], `80.00%` blind `>=60s`, `P>=3k` AUC `0.8373`, unseen BR Left `61.56%` / `63.52% >=60s`). |
+| **Lume Talhe 1.1** | **Shipped (Active)** | `n=75` audited mature clips | Data-learned `models/edit_policy.json` (`lume-talhe-1.1-n75`) + opening-5s acoustic prosody + native Rust Stage-2 Multimodal Fusion (`70/30` `Farol` + `Talhe` in `./lume inspect`, `72.12%` pair acc). |
+| **Lume Lapida 1.2** | **Shipped (Active)** | Warm `Qwen3-4B` worker bake-off | `$0` local hook/title writer & strict-JSON triage reusing warm `Qwen3-4B-Instruct` in `./lume worker` (`POST /generate_json`, zero extra VRAM), `Farol 3.1`-reranked (`91.7%` factual gate, `+8.40` lift). |
+| **Lume Farol 3.2 / 4.0** | **Next (Multimodal + Multi-Channel)** | `>=200` `/storage` `.mp4` renders + `>=100` multi-channel Studio retention clips | Learned Stage-2 multimodal video/audio prosody (`Qwen3-VL-Embedding` / `Whisper` prosody) + full multi-channel cross-niche viral transfer (`docs/FAROL-4-0-RESEARCH-BACKLOG.md`). |
 | **Lume Veio 2.0** | **Planned** | `>=40` selected/rejected episodes with matured `1w` outcomes | Learned episode-level viral yield ranker replacing the UCB1 lane bandit using `veio_discoveries` feedback logs. |
 | **Lume Faísca 1.1** | **Planned** | `~50–100` graded reply interventions | Re-fit Best-of-N Reply Ranker + causal lift estimator (`tau_hat`) from matured `reply_outcomes` + weighted owner judgments. |
