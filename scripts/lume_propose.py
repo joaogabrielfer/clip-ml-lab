@@ -713,7 +713,11 @@ def _attach_farol_and_titles(
 
     if rewrite_titles and gpu_live:
         bateia_model = load_model(BATEIA_MODEL_PATH)
-        for c in candidates[:rewrite_top_n]:
+        passed_so_far = 0
+        max_inspect = min(len(candidates), max(rewrite_top_n * 3, 24))
+        for c in candidates[:max_inspect]:
+            if passed_so_far >= rewrite_top_n:
+                break
             # Stage-1.5 anti-Goodhart triage gate (rejects superchat/host chatter/opponent-only clips)
             tri = triage_candidate_local(c, channel_id=channel_id, use_gpu_worker=True, worker_url=worker_url)
             c["triage_passed"] = tri["triage_passed"]
@@ -725,6 +729,7 @@ def _attach_farol_and_titles(
                 c["farol_tier"] = "C"
                 c["lapida_title_applied"] = False
                 continue
+            passed_so_far += 1
             try:
                 rw = run_rewrite_best_of_n(
                     transcript=c["transcript"],
