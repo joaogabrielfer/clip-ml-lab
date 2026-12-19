@@ -1,6 +1,6 @@
 {
   "model_version": "prism-reply-ranker-1.0",
-  "trained_at_utc": "2026-12-15T20:53:12+00:00",
+  "trained_at_utc": "2026-12-19T14:56:42+00:00",
   "promoted": true,
   "l2_lambda": 15.0,
   "features": [
@@ -96,9 +96,9 @@
     "oof_acc_all": 0.6004,
     "oof_acc_engagement": 0.5981,
     "oof_acc_owner": 0.6863,
-    "baseline_heuristic_all": 0.5883,
-    "baseline_heuristic_engagement": 0.5878,
-    "baseline_heuristic_owner": 0.6078
+    "baseline_heuristic_all": 0.5896,
+    "baseline_heuristic_engagement": 0.5896,
+    "baseline_heuristic_owner": 0.5882
   },
   "top_weights": [
     {

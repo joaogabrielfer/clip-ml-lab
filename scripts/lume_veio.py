@@ -56,6 +56,7 @@ from telemetry_db import DB_PATH
 
 ENV_PATH = PROJECT_ROOT / ".env"
 BATEIA_MODEL_PATH = PROJECT_ROOT / "models" / "ranker_v2.json"
+VEIO_V2_MODEL_PATH = PROJECT_ROOT / "models" / "lume_veio_2_0.json"
 TRANSCRIPT_CACHE_DIR = PROJECT_ROOT / "data" / "staging" / "veio_transcripts"
 BRT_TZ = timezone(timedelta(hours=-3))
 DEFAULT_EMBARGO_HOURS = 24.0
@@ -1201,6 +1202,91 @@ def infer_lane(entry: dict[str, Any], discovery_source: str) -> str:
     return "timely_news"
 
 
+def _load_veio_v2_model(model_path: Path = VEIO_V2_MODEL_PATH) -> dict[str, Any] | None:
+    if not model_path.exists():
+        return None
+    try:
+        return json.loads(model_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _load_live_channel_eb_priors(db_path: Path = DB_PATH) -> tuple[dict[str, float], dict[str, float]]:
+    if not db_path.exists():
+        return {}, {}
+    try:
+        from train_lume_veio_2_0 import _compute_eb_channel_priors, load_labeled_episodes
+        rows = load_labeled_episodes(db_path)
+        return _compute_eb_channel_priors(rows)
+    except Exception:
+        return {}, {}
+
+
+def score_veio_v2_rerank(
+    ep: dict[str, Any],
+    *,
+    model: dict[str, Any] | None,
+    speaker_tokens: list[str] | None = None,
+    known_channels: set[str] | None = None,
+    eb_sel: dict[str, float] | None = None,
+    eb_yld: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Applies trained Lume Veio 2.0 dual-head (P(select) + E[1w yield]) score on top of Veio 1.1 base."""
+    if not model:
+        return ep
+    try:
+        from train_lume_veio_2_0 import extract_veio2_features
+    except Exception:
+        return ep
+
+    ch_l = str(ep.get("channel") or "").strip().lower()
+    feats = extract_veio2_features(
+        title=str(ep.get("title") or ""),
+        channel=str(ep.get("channel") or ""),
+        source_lane=str(ep.get("source_lane") or ""),
+        discovery_surface=str(ep.get("discovery_surface") or ""),
+        views=ep.get("views"),
+        veio_v1_score=float(ep.get("veio_score") or 0.0),
+        buzz_matched=bool(ep.get("buzz_matches")),
+        speaker_tokens=speaker_tokens,
+        known_owned_channels=known_channels,
+        channel_eb_prior=(eb_sel or {}).get(ch_l, 0.0),
+        channel_eb_yield_prior=(eb_yld or {}).get(ch_l, 0.0),
+    )
+    mu = model.get("scaler_mean") or []
+    sd = model.get("scaler_std") or []
+    w = model.get("weights") or []
+    wy = model.get("yield_weights") or []
+    if len(feats) != len(w) or len(feats) != len(mu):
+        return ep
+    z = [(feats[i] - float(mu[i])) / (float(sd[i]) if abs(float(sd[i])) > 1e-6 else 1.0) for i in range(len(feats))]
+    logit_sel = sum(z[i] * float(w[i]) for i in range(len(z))) + float(model.get("bias") or 0.0)
+    p_sel = 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, logit_sel))))
+
+    alpha_y = float(model.get("alpha_yield_head") or 0.25)
+    if len(wy) == len(z):
+        y_raw = sum(z[i] * float(wy[i]) for i in range(len(z))) + float(model.get("yield_bias") or 5.0)
+        y_med = float(model.get("yield_norm_median") or 5.0)
+        y_sd = max(0.3, float(model.get("yield_norm_std") or 1.0))
+        y_norm = 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, (y_raw - y_med) / y_sd))))
+    else:
+        y_norm = p_sel
+
+    v2_prob = (1.0 - alpha_y) * p_sel + alpha_y * y_norm
+    v1_base = float(ep.get("veio_score") or 0.0)
+    # Preserve graduated anti-repetition cooldowns while ranking primarily by learned Veio 2.0 yield!
+    fatigue_adj = -0.35 * int(ep.get("cuts_taken") or 0) - (1.40 if int(ep.get("available_backlog_clips") or 0) >= 3 else 0.0)
+    blended = round(6.0 * v2_prob + 0.25 * v1_base + fatigue_adj, 4)
+
+    out = dict(ep)
+    out["veio_v1_score"] = v1_base
+    out["veio_v2_select_prob"] = round(p_sel, 4)
+    out["veio_v2_yield_prob"] = round(y_norm, 4)
+    out["veio_score"] = blended
+    out["veio_model_version"] = str(model.get("model_id") or "lume-veio-2.0")
+    return out
+
+
 def score_episode_candidate(
     entry: dict[str, Any],
     lane: str,
@@ -1791,7 +1877,11 @@ def run_discovery(
         meta_fetcher=meta_fetcher,
     )
 
-    # 5. Final scoring with real publish dates, true velocity, buzz decay, 24h embargo & graduated fatigue
+    # 5. Final scoring with real publish dates, true velocity, buzz decay, 24h embargo, fatigue & Lume Veio 2.0 ranker
+    veio_v2_model = _load_veio_v2_model()
+    eb_sel_live, eb_yld_live = _load_live_channel_eb_priors(db_path) if veio_v2_model else ({}, {})
+    speaker_toks = [t.strip().lower() for q in search_queries for t in re.split(r"[,\s]+", q) if len(t.strip()) >= 3]
+
     scored_all: list[dict[str, Any]] = []
     for vid, ent in raw_entries.items():
         lane, surface, from_q = entry_meta_ctx[vid]
@@ -1808,6 +1898,15 @@ def run_discovery(
             usage_stats=usage_stats.get(vid),
         )
         if not sc_ep.get("exhausted"):
+            if veio_v2_model is not None:
+                sc_ep = score_veio_v2_rerank(
+                    sc_ep,
+                    model=veio_v2_model,
+                    speaker_tokens=speaker_toks,
+                    known_channels=known_channels,
+                    eb_sel=eb_sel_live,
+                    eb_yld=eb_yld_live,
+                )
             scored_all.append(sc_ep)
     scored_all.sort(key=lambda r: -r["veio_score"])
 
@@ -1899,7 +1998,7 @@ def run_discovery(
         log_discoveries_to_db(ranked, db_path=db_path, channel_id=cid)
 
     return {
-        "model_version": "lume-veio-1.1",
+        "model_version": "lume-veio-2.0" if veio_v2_model is not None else "lume-veio-1.1",
         "channel_id": cid,
         "generated_at_utc": _iso_utc(now),
         "generated_at_local": _iso_brt(now),

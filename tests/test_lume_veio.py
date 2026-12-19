@@ -129,7 +129,7 @@ def test_defer_queue_auto_enqueue_and_next_day_promotion(tmp_path: Path):
         playlist_fetcher=fake_playlist,
         meta_fetcher=fake_meta,
     )
-    assert r1["model_version"] == "lume-veio-1.1"
+    assert r1["model_version"] in ("lume-veio-1.1", "lume-veio-2.0")
     assert [e["video_id"] for e in r1["top_episodes"]] == ["matureVid01"]
     assert r1["top_episodes"][0]["age_hours"] == 48.0
     assert r1["top_episodes"][0]["age_days"] == 2.0
@@ -231,3 +231,40 @@ def test_whisper_vtt_formatter():
     assert wt.fmt_vtt_ts(0.0) == "00:00:00.000"
     assert wt.fmt_vtt_ts(65.25) == "00:01:05.250"
     assert wt.fmt_vtt_ts(3661.5) == "01:01:01.500"
+
+
+def test_veio_2_0_learned_ranker_beats_repost_channels():
+    model = lv._load_veio_v2_model()
+    assert model is not None
+    assert model["model_id"] == "lume-veio-2.0"
+    assert model["metrics_5fold_cv"]["beats_v1_gate"] is True
+
+    good_debate = {
+        "video_id": "deb00000001",
+        "title": "Debate completo sobre economia e trabalho no podcast",
+        "channel": "Podcast Principal",
+        "source_lane": "debate_podcast",
+        "discovery_surface": "search",
+        "views": 250000,
+        "veio_score": 6.5,
+        "buzz_matches": [],
+        "cuts_taken": 0,
+        "available_backlog_clips": 0,
+    }
+    repost_clip = {
+        "video_id": "rep00000002",
+        "title": "MELHORES MOMENTOS react cortes do debate",
+        "channel": "Cortes Aleatorios Oficial",
+        "source_lane": "personal_catalog",
+        "discovery_surface": "channel_catalog",
+        "views": 12000,
+        "veio_score": 6.5,
+        "buzz_matches": [],
+        "cuts_taken": 0,
+        "available_backlog_clips": 0,
+    }
+    s_good = lv.score_veio_v2_rerank(good_debate, model=model, speaker_tokens=["economia"])
+    s_rep = lv.score_veio_v2_rerank(repost_clip, model=model, speaker_tokens=["economia"])
+    assert s_good["veio_model_version"] == "lume-veio-2.0"
+    assert s_good["veio_v2_select_prob"] > s_rep["veio_v2_select_prob"]
+    assert s_good["veio_score"] > s_rep["veio_score"]

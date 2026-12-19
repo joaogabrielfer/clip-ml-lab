@@ -40,12 +40,26 @@ def model_slug(model_id: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", base).strip("-")
 
 
-def build_extraction_payloads(include_external: bool = True) -> list[dict[str, str]]:
-    """Builds minimal text-only payloads locally from mature own + external transcribed corpora."""
+def build_extraction_payloads(include_external: bool = True, include_br_left: bool = True) -> list[dict[str, str]]:
+    """Builds minimal text-only payloads locally from mature own + BR Left + external transcribed corpora."""
+    import json
     from build_phase3_dataset import _clip_card
     from prism_bench import _load_external_transcribed, _load_own_mature
+    from storage_guard import PROJECT_ROOT
 
     records = _load_own_mature()
+    if include_br_left:
+        br_path = PROJECT_ROOT / "data" / "viral_br_left_public.jsonl"
+        if br_path.exists():
+            for ln in br_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if not ln.strip():
+                    continue
+                try:
+                    r = json.loads(ln)
+                    if (r.get("text") or {}).get("transcript"):
+                        records.append(r)
+                except json.JSONDecodeError:
+                    continue
     if include_external:
         records = records + _load_external_transcribed()
 
@@ -115,13 +129,20 @@ def _remote_extract_impl(
 
     model = None
     load_errors: list[str] = []
-    # Prefer base AutoModel (skips lm_head); fall back to multimodal/causal classes for VLM/MoE models like Qwen4-35B-A3B
-    candidate_loaders: list[tuple[str, Any]] = [("AutoModel", AutoModel)]
+    # Prefer AutoModelForMultimodalLM for Muse-Glimmer / VLM models; AutoModel for pure embedders
+    candidate_loaders: list[tuple[str, Any]] = []
     import transformers as _tf
-    for cls_name in ("AutoModelForImageTextToText", "AutoModelForMultimodalLM", "AutoModelForCausalLM"):
-        cls_obj = getattr(_tf, cls_name, None)
-        if cls_obj is not None:
-            candidate_loaders.append((cls_name, cls_obj))
+    if "muse-glimmer" in model_id.lower() or "vl" in model_id.lower():
+        for cls_name in ("AutoModelForMultimodalLM", "AutoModelForImageTextToText", "AutoModel", "AutoModelForCausalLM"):
+            cls_obj = getattr(_tf, cls_name, None)
+            if cls_obj is not None:
+                candidate_loaders.append((cls_name, cls_obj))
+    else:
+        candidate_loaders.append(("AutoModel", AutoModel))
+        for cls_name in ("AutoModelForImageTextToText", "AutoModelForMultimodalLM", "AutoModelForCausalLM"):
+            cls_obj = getattr(_tf, cls_name, None)
+            if cls_obj is not None:
+                candidate_loaders.append((cls_name, cls_obj))
 
     for cls_name, cls_obj in candidate_loaders:
         try:
@@ -213,16 +234,16 @@ try:
         modal.Image.debian_slim(python_version="3.11")
         .pip_install(
             "torch>=2.5.0",
-            "transformers>=4.51.0",
+            "transformers>=5.15.0",
             "accelerate>=1.0.0",
             "bitsandbytes>=0.45.0",
+            "huggingface_hub>=0.30.0",
             "numpy>=1.26.0",
             "sentencepiece",
             "safetensors",
             "pillow",
             "einops",
             "tiktoken",
-            "xgrammar",
             "hf_xet",
         )
         .env({"HF_XET_HIGH_PERFORMANCE": "1"})

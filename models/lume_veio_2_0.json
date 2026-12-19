@@ -1,0 +1,240 @@
+{
+  "model_id": "lume-veio-2.0",
+  "trained_at_utc": "2026-12-19T15:29:25+00:00",
+  "n_labeled_episodes": 154,
+  "n_selected": 74,
+  "n_rejected": 80,
+  "n_with_1w_views": 60,
+  "best_l2": 3.0,
+  "best_yield_l2": 15.0,
+  "alpha_yield_head": 0.15,
+  "feature_names": [
+    "log_views_scaled",
+    "veio_v1_score_scaled",
+    "title_spark",
+    "title_word_count_scaled",
+    "title_has_q_or_bang",
+    "title_has_debate_interview",
+    "is_clip_repost_channel",
+    "has_attack_marker",
+    "matches_target_speaker_or_owned",
+    "surf_search_or_seed",
+    "surf_channel_recent",
+    "surf_channel_catalog",
+    "lane_debate_podcast",
+    "lane_timely_news",
+    "lane_personal_catalog",
+    "channel_eb_select_prior",
+    "channel_eb_yield_prior"
+  ],
+  "scaler_mean": [
+    0.79691,
+    0.569844,
+    0.160173,
+    0.458442,
+    0.181818,
+    0.305195,
+    0.038961,
+    0.0,
+    0.987013,
+    0.305195,
+    0.409091,
+    0.24026,
+    0.38961,
+    0.37013,
+    0.227273,
+    0.020583,
+    0.034962
+  ],
+  "scaler_std": [
+    0.082307,
+    0.055535,
+    0.261036,
+    0.153649,
+    0.385695,
+    0.46049,
+    0.193502,
+    1.0,
+    0.113218,
+    0.46049,
+    0.491666,
+    0.427241,
+    0.487662,
+    0.482839,
+    0.41907,
+    0.101902,
+    0.080623
+  ],
+  "weights": [
+    1.146459,
+    -0.191151,
+    -0.674939,
+    -0.551866,
+    0.353309,
+    -0.035906,
+    -0.405034,
+    0.0,
+    0.440813,
+    0.263525,
+    0.472504,
+    -0.015538,
+    -0.168334,
+    0.226627,
+    0.012735,
+    0.867874,
+    0.303244
+  ],
+  "bias": 0.375755,
+  "yield_weights": [
+    -0.007559,
+    0.181493,
+    -0.036707,
+    -0.031128,
+    0.054508,
+    -0.038238,
+    -0.019578,
+    0.0,
+    0.011154,
+    0.036906,
+    -0.066114,
+    0.04665,
+    0.015989,
+    -0.005097,
+    0.050573,
+    0.018705,
+    0.261019
+  ],
+  "yield_bias": 5.282736,
+  "yield_norm_median": 5.198502,
+  "yield_norm_std": 0.408872,
+  "metrics_5fold_cv": {
+    "veio_1_1_auc": 0.6152,
+    "veio_2_0_auc": 0.8863,
+    "veio_2_0_select_only_auc": 0.8892,
+    "auc_gain": 0.2711,
+    "veio_1_1_precision_at_20": 0.65,
+    "veio_2_0_precision_at_20": 0.95,
+    "veio_1_1_top20_expected_log_yield": 2.2395,
+    "veio_2_0_top20_expected_log_yield": 3.7862,
+    "expected_yield_gain": 1.5467,
+    "beats_v1_gate": true
+  },
+  "top_feature_weights": [
+    {
+      "feature": "log_views_scaled",
+      "select_w": 1.1465,
+      "yield_w": -0.0076
+    },
+    {
+      "feature": "channel_eb_select_prior",
+      "select_w": 0.8679,
+      "yield_w": 0.0187
+    },
+    {
+      "feature": "title_spark",
+      "select_w": -0.6749,
+      "yield_w": -0.0367
+    },
+    {
+      "feature": "title_word_count_scaled",
+      "select_w": -0.5519,
+      "yield_w": -0.0311
+    },
+    {
+      "feature": "channel_eb_yield_prior",
+      "select_w": 0.3032,
+      "yield_w": 0.261
+    },
+    {
+      "feature": "surf_channel_recent",
+      "select_w": 0.4725,
+      "yield_w": -0.0661
+    },
+    {
+      "feature": "matches_target_speaker_or_owned",
+      "select_w": 0.4408,
+      "yield_w": 0.0112
+    },
+    {
+      "feature": "is_clip_repost_channel",
+      "select_w": -0.405,
+      "yield_w": -0.0196
+    },
+    {
+      "feature": "title_has_q_or_bang",
+      "select_w": 0.3533,
+      "yield_w": 0.0545
+    },
+    {
+      "feature": "veio_v1_score_scaled",
+      "select_w": -0.1912,
+      "yield_w": 0.1815
+    }
+  ],
+  "sweep": [
+    {
+      "l2": 3.0,
+      "y_l2": 15.0,
+      "alpha_y": 0.15,
+      "auc": 0.8863,
+      "p_at_20": 0.95,
+      "top20_expected_log_yield": 3.7862
+    },
+    {
+      "l2": 3.0,
+      "y_l2": 35.0,
+      "alpha_y": 0.15,
+      "auc": 0.8855,
+      "p_at_20": 0.95,
+      "top20_expected_log_yield": 3.7862
+    },
+    {
+      "l2": 6.0,
+      "y_l2": 15.0,
+      "alpha_y": 0.15,
+      "auc": 0.8831,
+      "p_at_20": 0.95,
+      "top20_expected_log_yield": 3.7862
+    },
+    {
+      "l2": 3.0,
+      "y_l2": 15.0,
+      "alpha_y": 0.25,
+      "auc": 0.8811,
+      "p_at_20": 0.9,
+      "top20_expected_log_yield": 2.8396
+    },
+    {
+      "l2": 6.0,
+      "y_l2": 35.0,
+      "alpha_y": 0.15,
+      "auc": 0.8811,
+      "p_at_20": 0.95,
+      "top20_expected_log_yield": 3.7862
+    },
+    {
+      "l2": 3.0,
+      "y_l2": 15.0,
+      "alpha_y": 0.35,
+      "auc": 0.8791,
+      "p_at_20": 0.9,
+      "top20_expected_log_yield": 3.455
+    },
+    {
+      "l2": 6.0,
+      "y_l2": 15.0,
+      "alpha_y": 0.25,
+      "auc": 0.8779,
+      "p_at_20": 0.95,
+      "top20_expected_log_yield": 3.7862
+    },
+    {
+      "l2": 3.0,
+      "y_l2": 35.0,
+      "alpha_y": 0.25,
+      "auc": 0.8774,
+      "p_at_20": 0.9,
+      "top20_expected_log_yield": 2.8396
+    }
+  ]
+}

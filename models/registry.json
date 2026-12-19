@@ -307,34 +307,51 @@
       "artifact": null,
       "eval_artifact": null,
       "cli": "./lume scout",
+      "status": "superseded",
+      "metrics": {
+        "cv_5fold_auc": 0.6152,
+        "precision_at_20": 0.65,
+        "top20_expected_log_yield": 2.2395
+      }
+    },
+    {
+      "display_name": "Lume Veio 2.0",
+      "id": "lume-veio-2.0",
+      "archetype": "Veio",
+      "version": "2.0",
+      "symbolism": "Mineral vein — learned dual-head episode selection & viral-yield ranker with Hybrid Sonnet Seed Absorption, Empirical Bayes channel priors & graduated multi-clip fatigue",
+      "architecture": "L2-regularized dual-head episode ranker (P(selected) + E[log1p(best_clip_views_1w)]) + live SQLite Empirical Bayes per-channel yield priors + clip-repost & off-speaker penalties + veio_seed_sources auto-absorption + graduated 3/5/8 multi-clip caps + backlog-saturation cooldown + 24h deferral queue + ephemeral Whisper fallback",
+      "artifact": "models/lume_veio_2_0.json",
+      "eval_artifact": null,
+      "cli": "./lume scout",
       "status": "active_discovery_engine",
-      "metrics": {}
+      "metrics": {
+        "n_labeled_episodes": 154,
+        "cv_5fold_auc": 0.8863,
+        "auc_gain_vs_v1_1": 0.2711,
+        "precision_at_20": 0.95,
+        "top20_expected_log_yield": 3.7862
+      }
     }
   ],
   "planned_versions": [
     {
-      "display_name": "Lume Farol 3.2 (Learned Visual & Prosody Stage-2 Fusion)",
+      "display_name": "Lume Farol 3.2 (Cross-Family Muse 30B + Qwen4 Teacher & Post-Edit Potential)",
       "id": "lume-farol-3.2",
-      "target_window": "after >=200 matured archived renders across channels (120/200 total, 92 matured)",
-      "upgrade": "Train learned Stage-2 Multimodal Probe combining Farol 3.1 + opening-5s Whisper acoustic embeddings + Qwen3.5-4B visual keyframe embeddings + Talhe 1.1 edit metrics once matured render archive clears n>=200 (n=82 ablation proved Talhe 1.1 heuristic 72.1% still beats small-N learned Stage-2 probes 65.8%)"
+      "target_window": "Dec 24–27 (178/200 /storage renders, 309 Studio retention clips)",
+      "upgrade": "Cross-family frozen cloud teacher distillation (meta-models/Muse-Glimmer-1.5-30B dense 30B + Qwen4-35B-A3B + Qwen3-Embedding-8B), Dual Output (Raw Score + Post-Edit Potential), Virtual Brazilian Audience Panel polarization features, title-casing invariance & Stage-2 multimodal probe check"
     },
     {
-      "display_name": "Lume Farol 4.0 (TikTok Cascade & Multi-Channel Multimodal)",
+      "display_name": "Lume Farol 4.0 (Native Multimodal Audio+Video+Text & 4-Gate TikTok Simulator)",
       "id": "lume-farol-4.0",
-      "target_window": "after multi-channel launch + >=100 Studio retention curves + >=80 archived renders",
-      "upgrade": "Reverse-engineered TikTok 4-gate cascade predictor (2s/5s hold, completion/watch-time, social saves/shares/comments, search), Virtual Brazilian Audience Panel polarization features, opening-5s Whisper+Vision multimodal hook, retention drop-off detector, context-debiased residual targets, channel-conditioned dual-head trunk + cross-channel router (docs/FAROL-4-0-RESEARCH-BACKLOG.md)"
+      "target_window": "Jan 2027 (3,000+ /storage multimodal corpus + >=50 exposed clips on Channels 2 & 3)",
+      "upgrade": "Native multimodal local student (Qwen3.5-4B VL + Whisper audio encoder + dense temporal video features distilled from Muse-Glimmer-1.5-30B ViT-G/14), Multiplicative 4-Gate TikTok Simulator, second-by-second retention drop-off predictor, multi-channel trunk + ./lume route & Composable Timeline DSL Edit Director (docs/FAROL-4-0-RESEARCH-BACKLOG.md)"
     },
     {
       "display_name": "Lume Faisca 1.1",
       "id": "lume-faisca-1.1",
       "target_window": "after >=50 graded replies",
       "upgrade": "Cloud-distilled Target Scorer + Best-of-N Reply Quality Ranker calibrated on real 72h thread outcomes + owner gold edits"
-    },
-    {
-      "display_name": "Lume Veio 2.0",
-      "id": "lume-veio-2.0",
-      "target_window": "after >=150 labeled discoveries (42/150)",
-      "upgrade": "Learned episode-ranking & speaker-relevance model trained on decision-time veio_discoveries.features_json + editor selected/rejected feedback + warm Farol 3.0 silver peak labels + real downstream 1w clip yields"
     }
   ]
 }
