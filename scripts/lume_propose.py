@@ -776,6 +776,162 @@ def _attach_farol_and_titles(
     return candidates
 
 
+_PT_STOPWORDS = {
+    "de", "da", "do", "das", "dos", "que", "em", "no", "na", "nos", "nas", "um", "uma",
+    "por", "para", "pra", "com", "sem", "mas", "mais", "como", "isso", "esse", "essa",
+    "este", "esta", "aqui", "ali", "entao", "então", "voce", "você", "eles", "elas",
+    "nosso", "nossa", "muito", "muita", "tambem", "também", "quando", "onde", "porque",
+    "pelo", "pela", "sobre", "entre", "agora", "hoje", "ainda", "tudo", "todo", "toda",
+    "nao", "não", "sim", "ser", "ter", "vai", "foi", "sao", "são", "esta", "está",
+    "tem", "tinha", "fazer", "gente", "coisa", "cara", "tipo", "aqui", "la", "lá",
+}
+
+
+def _topic_bag(text: str) -> dict[str, float]:
+    counts: dict[str, float] = {}
+    for tok in TOKEN_RE.findall((text or "").lower()):
+        if len(tok) < 4 or tok in _PT_STOPWORDS:
+            continue
+        counts[tok] = counts.get(tok, 0.0) + 1.0
+    if not counts:
+        return {}
+    norm = math.sqrt(sum(v * v for v in counts.values()))
+    return {k: v / norm for k, v in counts.items()} if norm > 0 else {}
+
+
+def _cosine_bag(a: dict[str, float], b: dict[str, float]) -> float:
+    if not a or not b:
+        return 0.0
+    if len(a) > len(b):
+        a, b = b, a
+    return sum(v * b[k] for k, v in a.items() if k in b)
+
+
+def apply_7d_topic_saturation_penalty(
+    candidates: list[dict[str, Any]],
+    *,
+    channel_id: str = DEFAULT_CHANNEL_ID,
+    db_path: Path = DB_PATH,
+    days: int = 7,
+    sim_threshold: float = 0.42,
+    max_penalty: float = 5.0,
+) -> list[dict[str, Any]]:
+    """Applies a light diversity penalty (max -5 pts above 0.42 cosine) against clips published in the last 7d.
+
+    Preserves raw `farol_score_0_100` for calibration integrity and records `saturation_sim_7d`,
+    `saturation_penalty`, and `slate_rank_score` transparently on every candidate.
+    """
+    ch = normalize_channel_id(channel_id)
+    recent_bags: list[dict[str, float]] = []
+    if db_path.exists():
+        conn = connect_db(db_path)
+        try:
+            cutoff = (datetime.now(timezone.utc) - __import__("datetime").timedelta(days=days)).strftime("%Y-%m-%d")
+            rows = conn.execute(
+                """
+                SELECT title FROM clips
+                WHERE COALESCE(channel_id, 'primary') = ?
+                  AND published_at IS NOT NULL AND substr(published_at, 1, 10) >= ?
+                """,
+                (ch, cutoff),
+            ).fetchall()
+            for r in rows:
+                b = _topic_bag(str(r["title"] or ""))
+                if b:
+                    recent_bags.append(b)
+            bl_rows = conn.execute(
+                """
+                SELECT proposed_title, opening_5s FROM clip_backlog
+                WHERE channel_id = ? AND status IN ('claimed', 'published')
+                  AND substr(updated_at_utc, 1, 10) >= ?
+                """,
+                (ch, cutoff),
+            ).fetchall()
+            for r in bl_rows:
+                b = _topic_bag(f"{r['proposed_title'] or ''} {r['opening_5s'] or ''}")
+                if b:
+                    recent_bags.append(b)
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+
+    for c in candidates:
+        c_bag = _topic_bag(f"{c.get('proposed_title') or ''} {c.get('opening_5s') or ''} {str(c.get('transcript') or '')[:320]}")
+        max_sim = max((_cosine_bag(c_bag, rb) for rb in recent_bags), default=0.0)
+        pen = min(max_penalty, max(0.0, (max_sim - sim_threshold) * 10.0))
+        f_sc = float(c.get("farol_score_0_100") or 0.0)
+        b_sc = float(c.get("boundary_score_0_100") or 50.0)
+        c["saturation_sim_7d"] = round(max_sim, 3)
+        c["saturation_penalty"] = round(pen, 2)
+        c["slate_rank_score"] = round(f_sc - pen + 0.05 * (b_sc - 50.0), 2)
+
+    candidates.sort(key=lambda x: float(x.get("slate_rank_score") or x.get("farol_score_0_100") or 0.0), reverse=True)
+    return candidates
+
+
+def log_propose_discards(
+    all_scored: list[dict[str, Any]],
+    selected: list[dict[str, Any]],
+    *,
+    channel_id: str = DEFAULT_CHANNEL_ID,
+    db_path: Path = DB_PATH,
+) -> int:
+    """Logs non-selected / rejected candidates to SQLite `propose_discard_log` for selection-bias debiasing."""
+    sel_ids = {str(c.get("clip_id") or "") for c in selected}
+    now = _now_utc_iso()
+    ch = normalize_channel_id(channel_id)
+    logged = 0
+    conn = connect_db(db_path)
+    try:
+        for c in all_scored:
+            cid = str(c.get("clip_id") or "")
+            if cid in sel_ids:
+                continue
+            vid = str(c.get("video_id") or "")
+            if not vid:
+                continue
+            triage_ok = c.get("triage_passed")
+            tier = str(c.get("farol_tier") or "B").upper()
+            sat_pen = float(c.get("saturation_penalty") or 0.0)
+            if triage_ok is False:
+                reason = f"triage_rejected:{c.get('triage_reason') or 'editorial'}"
+            elif tier == "C":
+                reason = "tier_c_blocked"
+            elif sat_pen >= 2.0:
+                reason = "topic_saturation_7d"
+            else:
+                reason = "below_slate_cutoff"
+            did = "dsc_" + hashlib.sha1(f"{ch}:{vid}:{c.get('start_sec')}:{now[:13]}".encode("utf-8")).hexdigest()[:12]
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO propose_discard_log (
+                    discard_id, run_at_utc, channel_id, video_id, start_sec, end_sec,
+                    duration_sec, proposed_title, farol_score_0_100, farol_tier,
+                    bateia_score_0_100, boundary_score_0_100, triage_passed, triage_reason,
+                    saturation_sim_7d, saturation_penalty, discard_reason, opening_5s
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    did, now, ch, vid, c.get("start_sec"), c.get("end_sec"),
+                    c.get("duration_sec"), str(c.get("proposed_title") or "")[:160],
+                    c.get("farol_score_0_100"), tier, c.get("bateia_score_0_100"),
+                    c.get("boundary_score_0_100"),
+                    None if triage_ok is None else (1 if triage_ok else 0),
+                    str(c.get("triage_reason") or "")[:120],
+                    c.get("saturation_sim_7d"), sat_pen, reason,
+                    str(c.get("opening_5s") or "")[:220],
+                ),
+            )
+            logged += 1
+        conn.commit()
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()
+    return logged
+
+
 def select_balanced_slate(
     candidates: list[dict[str, Any]],
     *,
@@ -1188,7 +1344,9 @@ def run_local_propose(
         rewrite_titles=rewrite_titles,
         rewrite_top_n=max(count + 4, 12),
     )
+    scored = apply_7d_topic_saturation_penalty(scored, channel_id=ch, db_path=db_path)
     selected = select_balanced_slate(scored, count=count, min_ge60_ratio=0.45, max_per_video=4)
+    discards_logged = log_propose_discards(scored, selected, channel_id=ch, db_path=db_path) if save_backlog else 0
 
     backlog_stats = {"inserted": 0, "updated": 0, "skipped": 0, "saved_ids": []}
     backlog_file: str | None = None
@@ -1220,6 +1378,7 @@ def run_local_propose(
         "mean_boundary_score": round(sum(float(c["boundary_score_0_100"]) for c in selected) / len(selected), 1) if selected else 0.0,
         "backlog_stats": backlog_stats,
         "backlog_json_path": backlog_file,
+        "discards_logged": discards_logged,
         "proposed_clips": selected,
     }
     STAGING_DIR.mkdir(parents=True, exist_ok=True)

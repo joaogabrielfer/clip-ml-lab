@@ -266,3 +266,86 @@ def test_graduated_episode_fatigue_and_backlog_cooldown(tmp_path: Path) -> None:
     assert backlog_sat["veio_score"] < fresh["veio_score"] - 1.5
     assert exhausted["exhausted"] is True
 
+
+def test_7d_topic_saturation_penalty_and_discard_logging(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+    from telemetry_db import connect_db
+
+    db = tmp_path / "sat.db"
+    conn = connect_db(db)
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    conn.execute(
+        "INSERT INTO clips (clip_id, channel_id, title, published_at) VALUES (?, 'primary', ?, ?)",
+        ("recent_1", "Jornada 6x1 escravidao moderna salario minimo trabalhador", today),
+    )
+    conn.commit()
+    conn.close()
+
+    cands = [
+        {
+            "clip_id": "dup_cand",
+            "video_id": "v1",
+            "start_sec": 10.0,
+            "end_sec": 75.0,
+            "duration_sec": 65.0,
+            "proposed_title": "Jornada 6x1 salario minimo escravidao moderna trabalhador",
+            "opening_5s": "Jornada 6x1 trabalhador salario minimo",
+            "transcript": "Jornada 6x1 escravidao moderna salario minimo trabalhador brasileiro.",
+            "farol_score_0_100": 72.0,
+            "farol_tier": "A",
+            "boundary_score_0_100": 85.0,
+            "triage_passed": True,
+        },
+        {
+            "clip_id": "fresh_cand",
+            "video_id": "v2",
+            "start_sec": 30.0,
+            "end_sec": 95.0,
+            "duration_sec": 65.0,
+            "proposed_title": "Privatizacao energia eletrica blackout tarifa abusiva",
+            "opening_5s": "Privatizacao energia eletrica",
+            "transcript": "Privatizacao da energia eletrica gerou blackout e tarifa abusiva nas capitais.",
+            "farol_score_0_100": 70.5,
+            "farol_tier": "A",
+            "boundary_score_0_100": 85.0,
+            "triage_passed": True,
+        },
+    ]
+    ranked = lp.apply_7d_topic_saturation_penalty(cands, channel_id="primary", db_path=db)
+    by_id = {c["clip_id"]: c for c in ranked}
+    # Raw Farol score preserved untouched; duplicate topic gets light saturation penalty
+    assert by_id["dup_cand"]["farol_score_0_100"] == 72.0
+    assert by_id["dup_cand"]["saturation_penalty"] > 1.5
+    assert by_id["fresh_cand"]["saturation_penalty"] == 0.0
+    assert ranked[0]["clip_id"] == "fresh_cand"
+
+    logged = lp.log_propose_discards(ranked, [ranked[0]], channel_id="primary", db_path=db)
+    assert logged == 1
+    conn = connect_db(db)
+    row = conn.execute("SELECT discard_reason, saturation_penalty FROM propose_discard_log").fetchone()
+    conn.close()
+    assert row is not None and row["discard_reason"] in ("topic_saturation_7d", "below_slate_cutoff")
+
+
+def test_modal_playbook_anti_echo_json_extractor() -> None:
+    import modal_viral_playbook as mvp
+
+    # Must reject echoed schema placeholder with pipe-delimited enums and pick real JSON after thinking
+    echo_plus_real = (
+        '{}\n'
+        '{"hook_mechanism": "cold_mid_sentence | confrontation", "pacing_style": "rapid_punch_in | calm_authority", '
+        '"why_it_worked_editorially": "2 concise sentences explaining the transferable editing technique"}\n'
+        'Final answer:\n'
+        '{"hook_mechanism": "confrontation", "pacing_style": "rapid_punch_in", '
+        '"camera_moves": [{"t_sec": 0.0, "mode": "speaker_closeup", "why": "locks eye contact"}], '
+        '"why_it_worked_editorially": "Opens mid-rebuttal with crisp punch-in at 2s."}'
+    )
+    parsed = mvp.extract_timeline_json(echo_plus_real)
+    assert parsed is not None
+    assert parsed["hook_mechanism"] == "confrontation"
+    assert parsed["pacing_style"] == "rapid_punch_in"
+    # Pure placeholder must return None
+    pure_placeholder = '{"hook_mechanism": "cold_mid_sentence | stat_shock", "pacing_style": "rapid_punch_in | calm_authority"}'
+    assert mvp.extract_timeline_json(pure_placeholder) is None
+
+

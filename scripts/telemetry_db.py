@@ -355,6 +355,27 @@ CREATE TABLE IF NOT EXISTS scout_miss_log (
     created_at_utc TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS propose_discard_log (
+    discard_id TEXT PRIMARY KEY,
+    run_at_utc TEXT NOT NULL,
+    channel_id TEXT NOT NULL DEFAULT 'primary',
+    video_id TEXT NOT NULL,
+    start_sec REAL,
+    end_sec REAL,
+    duration_sec REAL,
+    proposed_title TEXT,
+    farol_score_0_100 REAL,
+    farol_tier TEXT,
+    bateia_score_0_100 REAL,
+    boundary_score_0_100 REAL,
+    triage_passed INTEGER,
+    triage_reason TEXT,
+    saturation_sim_7d REAL,
+    saturation_penalty REAL,
+    discard_reason TEXT NOT NULL,
+    opening_5s TEXT
+);
+
 CREATE TABLE IF NOT EXISTS veio_seed_sources (
     seed_id TEXT PRIMARY KEY,
     channel_id TEXT NOT NULL DEFAULT 'primary',

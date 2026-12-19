@@ -35,8 +35,11 @@ from analyze_edit import (
 from storage_guard import PROJECT_ROOT
 
 DEFAULT_STORAGE_CACHE = Path(os.environ.get("CLIP_ML_MULTIMODAL_CACHE_DIR", "/storage/clip-ml-multimodal-cache"))
+DEFAULT_OWN_MEDIA_ARCHIVE = Path(os.environ.get("CLIP_ML_MEDIA_ARCHIVE_DIR", "/storage/clip-ml-posted-media"))
 DEFAULT_BR_LEFT = PROJECT_ROOT / "data" / "viral_br_left_public.jsonl"
 DEFAULT_OUT_FEATURES = PROJECT_ROOT / "data" / "multimodal_external_features.jsonl"
+DEFAULT_OWN_OUT_FEATURES = PROJECT_ROOT / "data" / "multimodal_own_features.jsonl"
+DEFAULT_TELEMETRY_DB = PROJECT_ROOT / "data" / "clip_telemetry.db"
 
 
 def _views_of(rec: dict[str, Any]) -> int:
@@ -287,21 +290,235 @@ def run_harvest(
     }
 
 
+def _load_own_db_meta(db_path: Path) -> dict[str, dict[str, Any]]:
+    import sqlite3
+
+    if not db_path.exists():
+        return {}
+    meta: dict[str, dict[str, Any]] = {}
+    alias_to_cid: dict[str, str] = {}
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        for r in conn.execute(
+            "SELECT clip_id, folder, COALESCE(channel_id, 'primary') AS channel_id, title, duration_sec, published_at FROM clips"
+        ):
+            cid = str(r["clip_id"])
+            folder = str(r["folder"] or "").strip()
+            meta[cid] = {
+                "canonical_clip_id": cid,
+                "channel_id": str(r["channel_id"]),
+                "title": str(r["title"] or ""),
+                "duration_sec": r["duration_sec"],
+                "published_at": r["published_at"],
+            }
+            alias_to_cid[cid] = cid
+            if folder:
+                # Prefer canonical clip_id that actually has daily_metrics/studio_analytics if duplicate rows exist
+                alias_to_cid.setdefault(folder, cid)
+        # Latest daily metrics per clip
+        for r in conn.execute(
+            """
+            SELECT dm.clip_id, dm.views, dm.likes, dm.comments, dm.shares
+            FROM daily_metrics dm
+            INNER JOIN (
+                SELECT clip_id, MAX(observed_date) AS mx FROM daily_metrics GROUP BY clip_id
+            ) latest ON dm.clip_id = latest.clip_id AND dm.observed_date = latest.mx
+            """
+        ):
+            cid = str(r["clip_id"])
+            if cid in meta:
+                meta[cid].update({
+                    "views": int(r["views"] or 0),
+                    "likes": int(r["likes"] or 0),
+                    "comments": int(r["comments"] or 0),
+                    "shares": int(r["shares"] or 0),
+                })
+        # Latest Studio retention per clip
+        for r in conn.execute(
+            """
+            SELECT sa.clip_id, sa.retention_2s_pct, sa.retention_5s_pct, sa.avg_watch_sec,
+                   sa.completion_pct, sa.saves, sa.fyp_traffic_pct, sa.views
+            FROM studio_analytics sa
+            INNER JOIN (
+                SELECT clip_id, MAX(observed_date) AS mx FROM studio_analytics GROUP BY clip_id
+            ) latest ON sa.clip_id = latest.clip_id AND sa.observed_date = latest.mx
+            """
+        ):
+            cid = str(r["clip_id"])
+            if cid in meta:
+                if int(meta[cid].get("views") or 0) <= 0 and int(r["views"] or 0) > 0:
+                    meta[cid]["views"] = int(r["views"] or 0)
+                meta[cid]["studio"] = {
+                    "retention_2s_pct": r["retention_2s_pct"],
+                    "retention_5s_pct": r["retention_5s_pct"],
+                    "avg_watch_sec": r["avg_watch_sec"],
+                    "completion_pct": r["completion_pct"],
+                    "saves": r["saves"],
+                    "fyp_traffic_pct": r["fyp_traffic_pct"],
+                }
+        # Build lookup by both canonical clip_id AND folder/stem (preferring entries that have views or studio)
+        out: dict[str, dict[str, Any]] = dict(meta)
+        for r in conn.execute("SELECT clip_id, folder FROM clips"):
+            cid = str(r["clip_id"])
+            folder = str(r["folder"] or "").strip()
+            rec = meta.get(cid)
+            if not rec:
+                continue
+            for key in (folder, cid.split("_", 1)[1] if "_" in cid else ""):
+                if not key:
+                    continue
+                prev = out.get(key)
+                cur_rich = (1 if rec.get("studio") else 0) + (1 if int(rec.get("views") or 0) > 0 else 0)
+                prev_rich = ((1 if prev.get("studio") else 0) + (1 if int(prev.get("views") or 0) > 0 else 0)) if prev else -1
+                if cur_rich > prev_rich:
+                    out[key] = rec
+        return out
+    except sqlite3.Error:
+        return meta
+    finally:
+        conn.close()
+
+
+def _process_one_own_mp4(mp4_path: Path, db_meta: dict[str, Any], cache_dir: Path) -> dict[str, Any]:
+    cid = mp4_path.stem
+    frames_dir = cache_dir / "own_frames" / cid
+    # Guard: strictly refuse writing frames inside the git repo
+    try:
+        frames_dir.resolve().relative_to(PROJECT_ROOT.resolve())
+        raise RuntimeError(f"Refusing to write frames inside git repo: {frames_dir}")
+    except ValueError:
+        pass
+
+    frames = extract_dense_keyframes(mp4_path, frames_dir, max_frames=10)
+    talhe_metrics: dict[str, Any] = {}
+    talhe_prosody: dict[str, Any] = {}
+    talhe_eval: dict[str, Any] = {}
+    try:
+        meta = probe_video_meta(mp4_path)
+        aud = analyze_audio_stream(mp4_path)
+        vis = analyze_visual_stream(mp4_path)
+        talhe_prosody = dict(aud.pop("opening_prosody", {}) or {})
+        talhe_metrics = {**meta, **aud, **vis}
+        talhe_eval = evaluate_edit(talhe_metrics, load_policy())
+    except Exception as exc:
+        talhe_eval = {"error": str(exc)[:160]}
+
+    return {
+        "ok": True,
+        "source_type": "own_posted",
+        "clip_id": str(db_meta.get("canonical_clip_id") or cid),
+        "file_stem": cid,
+        "channel": str(db_meta.get("channel_id") or mp4_path.parent.name or "primary"),
+        "platform": "tiktok",
+        "views": int(db_meta.get("views") or 0),
+        "likes": int(db_meta.get("likes") or 0),
+        "comments": int(db_meta.get("comments") or 0),
+        "shares": int(db_meta.get("shares") or 0),
+        "title": str(db_meta.get("title") or ""),
+        "published_at": db_meta.get("published_at"),
+        "studio": db_meta.get("studio") or {},
+        "mp4_path": str(mp4_path),
+        "n_frames": len(frames),
+        "frame_paths": frames,
+        "talhe_metrics": talhe_metrics,
+        "talhe_prosody": talhe_prosody,
+        "talhe_score_0_100": talhe_eval.get("edit_score_0_100"),
+        "talhe_status": talhe_eval.get("status"),
+        "indexed_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
+def index_own_archive(
+    *,
+    archive_dir: Path = DEFAULT_OWN_MEDIA_ARCHIVE,
+    cache_dir: Path = DEFAULT_STORAGE_CACHE,
+    out_features: Path = DEFAULT_OWN_OUT_FEATURES,
+    db_path: Path = DEFAULT_TELEMETRY_DB,
+    workers: int = 6,
+) -> dict[str, Any]:
+    """Indexes all own archived posted .mp4s (keyframes + Talhe edit/prosody + DB outcomes/Studio)."""
+    t0 = time.perf_counter()
+    if not archive_dir.exists():
+        return {"ok": False, "error": f"archive_dir not found: {archive_dir}"}
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    db_meta = _load_own_db_meta(db_path)
+
+    existing_ids: set[str] = set()
+    if out_features.exists():
+        for ln in out_features.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                r = json.loads(ln)
+                if r.get("ok") and r.get("clip_id") and int(r.get("n_frames") or 0) >= 4:
+                    existing_ids.add(str(r["clip_id"]))
+            except json.JSONDecodeError:
+                continue
+
+    mp4s = sorted(archive_dir.rglob("*.mp4"))
+    todo = [p for p in mp4s if p.stem not in existing_ids]
+    ok_cnt = 0
+    fail_cnt = 0
+
+    out_features.parent.mkdir(parents=True, exist_ok=True)
+    with out_features.open("a", encoding="utf-8") as fh:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+            futs = [ex.submit(_process_one_own_mp4, p, db_meta.get(p.stem, {}), cache_dir) for p in todo]
+            for fut in concurrent.futures.as_completed(futs):
+                try:
+                    res = fut.result()
+                except Exception:
+                    fail_cnt += 1
+                    continue
+                if res.get("ok"):
+                    ok_cnt += 1
+                    fh.write(json.dumps(res, ensure_ascii=False) + "\n")
+                    fh.flush()
+                else:
+                    fail_cnt += 1
+
+    return {
+        "ok": True,
+        "mode": "index_own_archive",
+        "archive_dir": str(archive_dir),
+        "out_features": str(out_features),
+        "total_mp4s_found": len(mp4s),
+        "already_indexed": len(existing_ids),
+        "newly_indexed": ok_cnt,
+        "failed": fail_cnt,
+        "total_ready": len(existing_ids) + ok_cnt,
+        "elapsed_sec": round(time.perf_counter() - t0, 1),
+    }
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Harvest contrastive viral/control clips to /storage for multimodal Farol 4.0 & Viral Edit Playbook.")
+    ap = argparse.ArgumentParser(description="Harvest contrastive viral/control clips & index own archive to /storage for multimodal Farol 4.0.")
+    ap.add_argument("--index-own", action="store_true", help="Index own archived posted .mp4s from CLIP_ML_MEDIA_ARCHIVE_DIR")
+    ap.add_argument("--archive-dir", type=Path, default=DEFAULT_OWN_MEDIA_ARCHIVE)
     ap.add_argument("--source", action="append", type=Path, default=[], help="Source JSONL file(s) (default: data/viral_br_left_public.jsonl)")
     ap.add_argument("--cache-dir", type=Path, default=DEFAULT_STORAGE_CACHE)
-    ap.add_argument("--out", type=Path, default=DEFAULT_OUT_FEATURES)
+    ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--max-clips", type=int, default=60)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--top-viral-only", action="store_true")
     args = ap.parse_args()
 
+    if args.index_own:
+        res = index_own_archive(
+            archive_dir=args.archive_dir,
+            cache_dir=args.cache_dir,
+            out_features=args.out or DEFAULT_OWN_OUT_FEATURES,
+            workers=args.workers,
+        )
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return
+
     sources = args.source or [DEFAULT_BR_LEFT]
     res = run_harvest(
         jsonl_paths=sources,
         cache_dir=args.cache_dir,
-        out_features=args.out,
+        out_features=args.out or DEFAULT_OUT_FEATURES,
         max_clips=args.max_clips,
         workers=args.workers,
         top_viral_only=args.top_viral_only,
