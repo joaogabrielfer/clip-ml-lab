@@ -113,3 +113,43 @@ Long-term architecture goal: run **100% of editorial judgment, discovery, clip p
 | **Gap 2.5 — Ambitious Rebuttal Cross-Cut Editing** | `./lume render --with-context-cut` (Future R&D) | **Planned (Advanced)** | Original multi-source storytelling: when a speaker responds to criticism from another creator/podcast, local `Qwen3-4B` detects the reference (`{critic, claim, show}`), retrieves & Whisper-verifies the exact 4–6s source quote (strict factual alignment gate so zero wrong quotes are ever spliced), and builds a high-originality cold open (`[4–6s critic clip with source tag] → hard cut → rebuttal`). Boosts TikTok originality signals and 3s conflict hooks. |
 | **Gap 3 — Semi-Deterministic Browser Supervisor** | Playwright/CDP Uploader & Studio JSON Interceptor (Roadmap) | **Planned** | Keep proprietary computer-use strictly as an exception handler when TikTok Studio changes DOM/modals, executing routine uploads, scheduling, and Studio analytics pulls via deterministic local browser automation. |
 
+---
+
+## 7. Autonomous Creative Editing Architecture (Avoiding the "Fixed-Preset Box")
+
+Hard-coding 4 discrete editing templates traps the editor's ceiling. Conversely, letting a 4B LLM write raw FFmpeg filtergraphs causes broken renders. The frontier solution splits **creative direction** from **deterministic compilation**:
+
+1. **Composable Multi-Track Timeline DSL (Atomic Primitives, Not Rigid Presets):**
+   - The local Edit Director outputs a typed multi-track Timeline JSON composed from universal pro-editing primitives, compiled deterministically by Rust/FFmpeg with hard-enforced mobile safe zones:
+     - **Timeline Slices:** `slice(src, t0, t1, speed)` — arbitrary reordering, flash-forwards, mid-detour jump-cuts, reaction cutaways, or multi-source rebuttal splices.
+     - **Camera Keyframes:** `camera(t, mode=speaker_closeup | wide | split_2cam | punch_in(1.18x) | slow_push | freeze_frame(0.8s))`.
+     - **Audio & Rhythm:** `audio(t, op=j_cut(-0.4s) | l_cut(+0.4s) | silence_drop | subtle_sfx | speed_ramp | music_bed)` — J-cuts/L-cuts bridge visual transitions seamlessly.
+     - **Safe-Zone Graphic Overlays:** `overlay(t0, t1, type=headline_card | stat_callout | quote_highlight | source_badge | word_pop)` synced to exact Whisper word timestamps.
+2. **Viral Edit Playbook (Reverse-Engineered via `Muse-Glimmer-1.5-30B` Video Perception):**
+   - On Modal (ephemeral `/tmp`, zero retained media), feed `50–100+` real `100k–1M+`-view viral commentary/debate short-form clips into **`Muse-Glimmer-1.5-30B`** (`ViT-G/14` with temporal `Time: <s>s` markers) to reverse-engineer their exact timestamped Timeline DSL & rhetorical edit anatomy.
+   - Use this playbook in two ways:
+     1. **RAG Edit References:** For every new clip, retrieve the 3 most structurally similar viral timelines as live in-context demonstrations.
+     2. **Distilled Local 4B Edit Director (QLoRA *does* work here):** Unlike noisy scalar view ranking (`n=263`), structured Timeline DSL generation has dense token-level supervision — fine-tuning a local `4B` Edit Director on `500–1,000` reverse-engineered viral timelines + synthetic edit critiques yields genuinely creative, valid Timeline JSONs locally.
+3. **Two-Stage `Post-Edit Potential` + Narrative-Aware Post-Edit Critique + Discard Telemetry:**
+   - `Farol` emits both `raw_score` and **`post_edit_potential`** (predicted score if Gate 1 / pacing is repaired by editing), rescuing clips with weak warm-ups and elite payoffs (`raw=42, potential=84`) instead of discarding them.
+   - `./lume inspect` evaluates BOTH technical/audiovisual quality (`Talhe`) AND **edited narrative-arc coherence** (verifying that flash-forwards tease without spoiling, jump-cuts preserve grammar, and the final render clears the upload bar).
+   - Every failed post-edit render is discarded *before* upload and logged (`raw_clip, timeline_dsl, post_edit_score, reject_reason`) into SQLite to calibrate both `post_edit_potential` and the Edit Director.
+
+---
+
+## 8. Five Excellence Upgrades Required for True `Farol 4.0` (No Slop Standard)
+
+Passive waiting on 1–3 small accounts alone will **not** produce a frontier-class `Farol 4.0`. To truly excel on all four `4.0` pillars:
+
+1. **Large-Scale Ephemeral Multimodal Pretraining Corpus (`3,000–5,000` Clips, Zero Retained Media):**
+   - Don't wait 6 months for `primary` alone. Ephemerally decode `3,000–5,000` high-contrast viral vs. flop commentary shorts across `50+` PT-BR & EN creators into `/tmp`, extract dense audio+video+pacing `.npz` vectors + reverse-engineered Timeline DSLs, and delete the `.mp4` immediately.
+2. **Dense Temporal Video & Acoustic Contours (Not 3 Static JPEGs + Flat RMS):**
+   - Sample `1–2 fps` across `[0–10s]` + cut transitions (`12–20` frames) via native video teacher **`Muse-Glimmer-1.5-30B`**, fused with temporal motion acceleration, cut-to-speech alignment, and continuous vocal arousal/pitch/rate contours (`Whisper` encoder / `Wav2Vec2`).
+3. **Controlled Causal Edit Experiments (Not Pure Observational Guesswork):**
+   - Once `./lume render` is live, randomize a clean `20%` holdout of edit techniques (e.g., J-cut / flash-forward / stat-callout vs. straight cut) to estimate **true causal lift (`tau_hat`)** on TikTok Studio `2s`/`5s`/`completion` retention.
+4. **Upgrade the Local Student Backbone (`Qwen3.5-4B` VL + Audio Encoder):**
+   - Benchmark native multimodal local student backbones (`Qwen3.5-4B` vision+text + `Whisper` audio encoder) rather than staying locked to text-only `Qwen3-4B` out of habit.
+5. **High-Taste Guardrails Against Clickbait Drift:**
+   - Optimize joint **TikTok Studio `saves/view` + `follows/view` + Beta-shrunk `./lume judge` owner taste preferences** so neither `Farol 4.0` nor the Edit Director drifts toward cheap engagement bait.
+
+
