@@ -11,7 +11,7 @@ Whenever training **`Lume Farol 3.1`**, **`Farol 3.2`**, **`Farol 4.0`**, or any
 
 1. **Explore aggressively, iterate freely:** Do **not** stop at the first working model. Run wide, structured hypothesis sweeps (feature engineering, prompt/rubric variants, loss functions, non-linear probes, GBDT/MLP/residual-adapter architectures, cascading heads, calibration methods, teacher mixtures, sample weighting).
 2. **Expect and welcome failed experiments:** It is explicitly acceptable to test unconventional ideas that fail, diagnose *why* they failed, and train another challenger. Keep a concise ablation table of every tested hypothesis so discoveries compound rather than repeat.
-3. **Hard scientific guardrails remain non-negotiable:** Every experiment is judged strictly on **zero-leakage** episode-grouped 5-Fold CV, source-disjoint blind temporal hold-out, channel-disjoint unseen creators, `>=60s` monetizable non-regression, calibration (ECE/Brier), and all 8 `./lume bench` promotion gates. Never promote a challenger that wins only by overfitting.
+3. **Hard scientific guardrails remain non-negotiable:** Every experiment is judged strictly on **zero-leakage** episode-grouped 5-Fold CV, source-disjoint blind temporal hold-out, channel-disjoint unseen creators, `>=60s` monetizable non-regression, calibration (ECE/Brier), and all 9 `./lume bench` promotion gates. Never promote a challenger that wins only by overfitting.
 
 ---
 
@@ -39,9 +39,14 @@ TikTok's recommender does **not** evaluate clips with a single flat regression s
 
 ---
 
-## 3. Seven Concrete Technical Leaps to Benchmark for `Lume Farol 4.0`
+## 3. Eight Concrete Technical Leaps to Benchmark for `Lume Farol 3.2 / 4.0`
 
 All designed for small-to-medium N (`500–2,500` clips) on a single local consumer GPU + free-tier cloud teacher extraction:
+
+0. **Cross-Family Frozen Dense 30B + Native Video Cloud Teacher (`meta-models/Muse-Glimmer-1.5-30B`):**
+   - Add Meta's Apache 2.0 **`Muse-Glimmer-1.5-30B`** (29.6B **dense** active parameters per token + native `ViT-G/14` temporal image/video perception encoder + 200k+ multilingual BPE tokenizer) to `scripts/modal_extract_teacher.py` alongside `Qwen4-35B-A3B` and `Qwen3-Embedding-8B`.
+   - **Strictly FROZEN as-is (NEVER fine-tune 30B weights on small N):** Extract frozen hidden-state embeddings (text-only for Stage 1, and native video frames + transcript/title on `/storage` `.mp4` renders for Stage 2 multimodal) on Modal A100-80GB, fit heavily regularized inside-fold probes, and distill soft logits into our local `4B` student.
+   - Always run a strict 3-way zero-leakage `./lume bench` ablation: `Qwen` teachers alone vs. `Muse-Glimmer-1.5-30B` alone vs. **Cross-Family Ensemble (`Qwen4 + Qwen3-Emb-8B + Muse-Glimmer-1.5-30B`)**, promoting only what clears all `9/9` gates.
 
 1. **Channel-Conditioned Dual-Head `Farol 4.0` + Cross-Channel Router:**
    - Factorize scoring into `Shared Multi-Channel Trunk` + shrunk per-channel residual adapter (`L2`-regularized toward `0` so new channels immediately inherit the full shared trunk and smoothly specialize as they reach `30–50+` mature clips).
