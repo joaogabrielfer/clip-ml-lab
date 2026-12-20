@@ -29,6 +29,7 @@ import hashlib
 import json
 import math
 import random
+import re
 import sqlite3
 import sys
 import time
@@ -59,7 +60,7 @@ MANIFEST_PATH = DATA_DIR / "prismbench_manifest.json"
 LEADERBOARD_JSON = MODELS_DIR / "prismbench_leaderboard.json"
 LEADERBOARD_MD = REPORTS_DIR / "prismbench-leaderboard.md"
 
-BENCHMARK_VERSION = "Lume Bench 1.0"
+BENCHMARK_VERSION = "PrismBench 2.0"
 
 MODEL_VERSION_ALIASES = {
     "v2.0_fused_qwen3_4b_probe": "lume-farol-2.0",
@@ -143,6 +144,146 @@ def bootstrap_ci(flags: list[float], n_boot: int = 1000, seed: int = 42) -> list
     n = len(flags)
     vals = sorted(sum(flags[rng.randrange(n)] for _ in range(n)) / n for _ in range(n_boot))
     return [round(vals[int(0.025 * n_boot)], 4), round(vals[int(0.975 * n_boot)], 4)]
+
+
+def cluster_bootstrap_ci(
+    flags: list[float],
+    cluster_ids: list[str],
+    n_boot: int = 1000,
+    seed: int = 42,
+) -> list[float] | None:
+    """Episode-cluster bootstrap resampling independent source groups instead of correlated pairs."""
+    if len(flags) < 10 or len(flags) != len(cluster_ids):
+        return bootstrap_ci(flags, n_boot=n_boot, seed=seed)
+    by_cl: dict[str, tuple[float, int]] = {}
+    sums: dict[str, float] = defaultdict(float)
+    cnts: dict[str, int] = defaultdict(int)
+    for f, cid in zip(flags, cluster_ids):
+        sums[cid] += float(f)
+        cnts[cid] += 1
+    clusters = [(sums[k], cnts[k]) for k in sorted(sums.keys())]
+    if len(clusters) < 5:
+        return bootstrap_ci(flags, n_boot=n_boot, seed=seed)
+    m = len(clusters)
+    rng = random.Random(seed)
+    vals: list[float] = []
+    for _ in range(n_boot):
+        num = 0.0
+        den = 0
+        for _ in range(m):
+            s, c = clusters[rng.randrange(m)]
+            num += s
+            den += c
+        if den > 0:
+            vals.append(num / den)
+    if len(vals) < 10:
+        return None
+    vals.sort()
+    return [round(vals[int(0.025 * len(vals))], 4), round(vals[int(0.975 * len(vals))], 4)]
+
+
+def compute_topk_selection_yield(
+    views: list[float] | np.ndarray,
+    scores: list[float] | np.ndarray,
+    top_frac: float = 0.20,
+) -> dict[str, Any]:
+    """Decision-level Top-K slate metrics: NDCG@5, Top-20% median view lift & breakout recall."""
+    n = len(views)
+    if n < 5 or n != len(scores):
+        return {
+            "n_clips": n,
+            "ndcg_5": None,
+            "top20_k": 0,
+            "top20_median_views": None,
+            "all_median_views": None,
+            "top20_median_view_lift": None,
+            "breakout_recall_3k_top20": None,
+            "breakout_recall_10k_top20": None,
+        }
+    v_arr = np.asarray(views, dtype=np.float64)
+    s_arr = np.asarray(scores, dtype=np.float64)
+    log_v = np.log1p(np.maximum(v_arr, 0.0))
+    k = max(1, int(math.ceil(n * top_frac)))
+    top_idx = np.argsort(-s_arr)[:k]
+    all_med = float(np.median(v_arr))
+    top_med = float(np.median(v_arr[top_idx]))
+    lift = round(top_med / max(all_med, 1.0), 3)
+
+    hits_3k = int(np.sum(v_arr >= 3000.0))
+    hits_10k = int(np.sum(v_arr >= 10000.0))
+    rec_3k = round(float(np.sum(v_arr[top_idx] >= 3000.0)) / hits_3k, 4) if hits_3k > 0 else None
+    rec_10k = round(float(np.sum(v_arr[top_idx] >= 10000.0)) / hits_10k, 4) if hits_10k > 0 else None
+
+    return {
+        "n_clips": n,
+        "ndcg_5": ndcg_at_k(log_v, s_arr, k=min(5, n)),
+        "top20_k": k,
+        "top20_median_views": int(round(top_med)),
+        "all_median_views": int(round(all_med)),
+        "top20_median_view_lift": lift,
+        "breakout_recall_3k_top20": rec_3k,
+        "breakout_recall_10k_top20": rec_10k,
+    }
+
+
+def compute_aurc(confidences: list[float], errors: list[float]) -> float | None:
+    """Area Under Risk-Coverage Curve (lower is better; 0.0 = perfect selective routing)."""
+    n = len(confidences)
+    if n < 5 or n != len(errors):
+        return None
+    order = sorted(range(n), key=lambda i: confidences[i], reverse=True)
+    cum_err = 0.0
+    risks: list[float] = []
+    for rank, idx in enumerate(order, start=1):
+        cum_err += float(errors[idx])
+        risks.append(cum_err / rank)
+    return round(sum(risks) / n, 4)
+
+
+def compute_conformal_metrics(
+    y_true: np.ndarray | None = None,
+    lower: np.ndarray | None = None,
+    upper: np.ndarray | None = None,
+    nominal_coverage: float = 0.85,
+) -> dict[str, Any]:
+    if y_true is None or lower is None or upper is None or len(y_true) < 5:
+        return {
+            "emitted": False,
+            "nominal_coverage": nominal_coverage,
+            "empirical_coverage": None,
+            "mean_width": None,
+        }
+    yt = np.asarray(y_true, dtype=np.float64)
+    lo = np.asarray(lower, dtype=np.float64)
+    hi = np.asarray(upper, dtype=np.float64)
+    covered = (yt >= lo) & (yt <= hi)
+    return {
+        "emitted": True,
+        "nominal_coverage": nominal_coverage,
+        "empirical_coverage": round(float(np.mean(covered)), 4),
+        "mean_width": round(float(np.mean(hi - lo)), 4),
+    }
+
+
+def concordance_index(y_time: np.ndarray, y_score: np.ndarray) -> float | None:
+    """Harrell's C-index (for uncensored survival / avg_watch_sec vs predicted score)."""
+    n = len(y_time)
+    if n < 5 or n != len(y_score):
+        return None
+    concordant = 0.0
+    total = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            ti, tj = float(y_time[i]), float(y_time[j])
+            if abs(ti - tj) <= 1e-6:
+                continue
+            total += 1
+            si, sj = float(y_score[i]), float(y_score[j])
+            if (ti > tj and si > sj) or (tj > ti and sj > si):
+                concordant += 1.0
+            elif abs(si - sj) <= 1e-9:
+                concordant += 0.5
+    return round(concordant / total, 4) if total > 0 else None
 
 
 def fit_temperature_scale(diffs: np.ndarray, labels: np.ndarray) -> float:
@@ -237,6 +378,8 @@ def evaluate_model_scores(
         flags: list[float] = []
         probs: list[float] = []
         labels: list[int] = []
+        clusters: list[str] = []
+        confs: list[float] = []
         for hi, lo, _, _ in sub_pairs:
             diff = float(scores[hi] - scores[lo])
             flip = rng.random() < 0.5
@@ -251,19 +394,33 @@ def evaluate_model_scores(
             flags.append(ok)
             probs.append(p_a)
             labels.append(y)
+            confs.append(abs(p_a - 0.5))
+            # Cluster by lexicographically sorted episode pair so same-episode pairs resample together
+            sa_id = _source_key(records[hi])
+            sb_id = _source_key(records[lo])
+            clusters.append(f"{min(sa_id, sb_id)}||{max(sa_id, sb_id)}")
+        errs = [1.0 - f for f in flags]
+        # Exploit slice = top 50% highest-confidence pairs
+        med_conf = float(np.median(confs)) if confs else 0.0
+        exp_flags = [f for f, c in zip(flags, confs) if c >= med_conf]
         return {
             "n_pairs": len(sub_pairs),
             "pairwise_acc": round(sum(flags) / len(flags), 4),
-            "ci95": bootstrap_ci(flags, seed=seed),
+            "ci95": cluster_bootstrap_ci(flags, clusters, seed=seed),
+            "ci95_pair_naive": bootstrap_ci(flags, seed=seed),
             "brier": brier_score(probs, labels),
             "ece": expected_calibration_error(probs, labels),
+            "aurc": compute_aurc(confs, errs),
+            "exploit_slice_acc": round(sum(exp_flags) / len(exp_flags), 4) if exp_flags else None,
         }
 
     lt60_pairs = [p for p in pairs if p[3] in ("lt_35s", "35s_59s")]
     ge60_pairs = [p for p in pairs if p[3] in ("60s_90s", "gt_90s")]
 
     y_log_views = np.array([float((r.get("norm_metrics") or {}).get("log1p_views") or 0.0) for r in records], dtype=np.float64)
+    y_views_raw = np.array([float((r.get("latest_metrics") or {}).get("views") or 0.0) for r in records], dtype=np.float64)
     y_comments = np.array([float((r.get("latest_metrics") or {}).get("comments") or 0.0) for r in records], dtype=np.float64)
+    topk_yield = compute_topk_selection_yield(y_views_raw, scores, top_frac=0.20)
 
     lt60_idx = [i for i, r in enumerate(records) if ((r.get("production") or {}).get("duration_bucket") or r.get("duration_bucket")) in ("lt_35s", "35s_59s")]
     ge60_idx = [i for i, r in enumerate(records) if ((r.get("production") or {}).get("duration_bucket") or r.get("duration_bucket")) in ("60s_90s", "gt_90s")]
@@ -310,6 +467,7 @@ def evaluate_model_scores(
         "evqa_all": evqa_all,
         "spearman_comments": round(float(rho_comments), 4) if rho_comments is not None else None,
         "tier_ab_vs_c_view_lift": tier_ab_vs_c_lift,
+        "topk_yield": topk_yield,
         "tiers": tiers,
     }
 
@@ -447,19 +605,266 @@ def _build_ext_pairs(ext_recs: list[dict[str, Any]], min_ratio: float, max_per_c
 
 
 # ---------------------------------------------------------------------------
-# Track 4: Live Prospective 1d / 1w Reality Evaluation
+# Track 2B (Walk-Forward Splits) & Track 2C (Studio Retention Multi-Objective)
 # ---------------------------------------------------------------------------
 
-def eval_prospective_live() -> dict[str, Any]:
-    rows = _load_jsonl(DATA_DIR / "prediction_calibration_log.jsonl")
+def make_walk_forward_splits(
+    records: list[dict[str, Any]],
+    n_windows: int = 3,
+    min_train_frac: float = 0.50,
+) -> list[dict[str, Any]]:
+    """Builds expanding-window chronological, strictly source-disjoint temporal CV splits."""
+    ordered = sorted(records, key=lambda r: str(r.get("published_at") or ""))
+    n = len(ordered)
+    if n < 30 or n_windows < 1:
+        return []
+    start_idx = int(n * min_train_frac)
+    step = max(1, (n - start_idx) // n_windows)
+    splits: list[dict[str, Any]] = []
+    for w in range(n_windows):
+        va_lo = start_idx + w * step
+        va_hi = n if w == n_windows - 1 else min(n, va_lo + step)
+        if va_hi - va_lo < 5:
+            continue
+        va = ordered[va_lo:va_hi]
+        va_src = {_source_key(r) for r in va}
+        tr = [r for r in ordered[:va_lo] if _source_key(r) not in va_src]
+        if len(tr) < 15:
+            continue
+        lc = assert_zero_leakage(
+            {str(r["clip_id"]) for r in tr},
+            {str(r["clip_id"]) for r in va},
+            {_source_key(r) for r in tr},
+            va_src,
+        )
+        splits.append({"window": w + 1, "train": tr, "val": va, "leak_check": lc})
+    return splits
+
+
+def load_latest_studio_map(db_path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Loads latest TikTok Studio retention & high-taste metrics per canonical clip_id & folder."""
+    path = db_path or (DATA_DIR / "clip_telemetry.db")
+    if not path.exists():
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    conn = sqlite3.connect(str(path), timeout=30)
+    conn.execute("PRAGMA busy_timeout = 30000")
+    conn.row_factory = sqlite3.Row
+    try:
+        folder_map = {str(r["clip_id"]): str(r["folder"] or "") for r in conn.execute("SELECT clip_id, folder FROM clips")}
+        rows = conn.execute(
+            """
+            SELECT sa.clip_id, sa.views, sa.saves, sa.new_followers, sa.avg_watch_sec,
+                   sa.completion_pct, sa.retention_2s_pct, sa.retention_5s_pct, sa.fyp_traffic_pct
+            FROM studio_analytics sa
+            INNER JOIN (
+                SELECT clip_id, MAX(observed_date) AS mx FROM studio_analytics GROUP BY clip_id
+            ) latest ON sa.clip_id = latest.clip_id AND sa.observed_date = latest.mx
+            """
+        ).fetchall()
+        for r in rows:
+            cid = str(r["clip_id"])
+            entry = {
+                "views": int(r["views"] or 0),
+                "saves": int(r["saves"]) if r["saves"] is not None else None,
+                "new_followers": int(r["new_followers"]) if r["new_followers"] is not None else None,
+                "avg_watch_sec": float(r["avg_watch_sec"]) if r["avg_watch_sec"] is not None else None,
+                "completion_pct": float(r["completion_pct"]) if r["completion_pct"] is not None else None,
+                "retention_2s_pct": float(r["retention_2s_pct"]) if r["retention_2s_pct"] is not None else None,
+                "retention_5s_pct": float(r["retention_5s_pct"]) if r["retention_5s_pct"] is not None else None,
+                "fyp_traffic_pct": float(r["fyp_traffic_pct"]) if r["fyp_traffic_pct"] is not None else None,
+            }
+            out[cid] = entry
+            fol = folder_map.get(cid)
+            if fol:
+                out.setdefault(fol, entry)
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()
+    return out
+
+
+def eval_studio_retention_track(
+    records: list[dict[str, Any]],
+    scores: np.ndarray,
+    studio_map: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Track 2C: Aligns model OOF scores directly with TikTok Studio ground truth."""
+    def _lookup(rec: dict[str, Any]) -> dict[str, Any] | None:
+        return studio_map.get(str(rec.get("clip_id") or "")) or studio_map.get(str(rec.get("folder") or ""))
+
+    r5_x, r5_y = [], []
+    comp_x, comp_y = [], []
+    watch_x, watch_y = [], []
+    taste_x, taste_y = [], []
+    for rec, sc in zip(records, scores):
+        st = _lookup(rec)
+        if not st:
+            continue
+        sv = float(sc)
+        if st.get("retention_5s_pct") is not None:
+            r5_x.append(sv); r5_y.append(float(st["retention_5s_pct"]))
+        if st.get("completion_pct") is not None:
+            comp_x.append(sv); comp_y.append(float(st["completion_pct"]))
+        if st.get("avg_watch_sec") is not None:
+            watch_x.append(sv); watch_y.append(float(st["avg_watch_sec"]))
+        if st.get("saves") is not None and st.get("new_followers") is not None and int(st.get("views") or 0) > 0:
+            taste_x.append(sv)
+            taste_y.append(math.log1p(int(st["saves"]) + 3 * int(st["new_followers"])) - math.log1p(int(st["views"])))
+
+    return {
+        "n_matched_studio": len(comp_x) or len(watch_x),
+        "n_retention_5s": len(r5_x),
+        "retention_5s_spearman": _safe_spearman(r5_x, r5_y),
+        "completion_pct_spearman": _safe_spearman(comp_x, comp_y),
+        "avg_watch_sec_spearman": _safe_spearman(watch_x, watch_y),
+        "survival_c_index": concordance_index(np.asarray(watch_y), np.asarray(watch_x)) if len(watch_x) >= 5 else None,
+        "high_taste_saves_follows_spearman": _safe_spearman(taste_x, taste_y),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Track 4: SQLite-Unified Matched Live Prospective 1d / 3d / 7d Evaluation
+# ---------------------------------------------------------------------------
+
+def _parse_iso_day(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    s = str(raw).strip().replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp() / 86400.0
+    except ValueError:
+        if len(s) >= 10:
+            try:
+                return datetime.fromisoformat(s[:10] + "T00:00:00+00:00").timestamp() / 86400.0
+            except ValueError:
+                return None
+    return None
+
+
+def _coarse_dur_bucket(dur_sec: float | None, bucket: str | None = None) -> str:
+    if dur_sec is not None and dur_sec > 0:
+        return "ge60" if float(dur_sec) >= 60.0 else "lt60"
+    b = str(bucket or "")
+    if b in ("60s_90s", "gt_90s", "ge60"):
+        return "ge60"
+    if b in ("lt_35s", "35s_59s", "lt60"):
+        return "lt60"
+    return "unknown"
+
+
+def eval_prospective_live(
+    db_path: Path | None = None,
+    legacy_jsonl_path: Path | None = None,
+    max_day_gap: float = 14.0,
+) -> dict[str, Any]:
+    """Reads live predictions from SQLite (single source of truth) with legacy JSONL backfill.
+
+    Forms comparable prospective pairs strictly within same `channel_id`, same coarse
+    duration bucket (`lt60` vs `ge60`), and within `±max_day_gap` publish days.
+    """
+    t_db = db_path or (DATA_DIR / "clip_telemetry.db")
+    t_jsonl = legacy_jsonl_path or (DATA_DIR / "prediction_calibration_log.jsonl")
+    records_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+
+    if t_db.exists():
+        conn = sqlite3.connect(str(t_db), timeout=30)
+        conn.execute("PRAGMA busy_timeout = 30000")
+        conn.row_factory = sqlite3.Row
+        try:
+            pcols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)").fetchall()}
+            ch_expr = "COALESCE(p.channel_id, c.channel_id, 'primary')" if "channel_id" in pcols else "COALESCE(c.channel_id, 'primary')"
+            rows = conn.execute(
+                f"""
+                SELECT p.clip_id, p.model_version, {ch_expr} AS channel_id,
+                       p.predicted_score_0_100, p.predicted_tier, p.predicted_at_utc,
+                       p.d1_views, p.d1_comments, p.d1_error_pct,
+                       p.w1_views, p.w1_comments, p.w1_error_pct,
+                       c.duration_sec, c.duration_bucket, c.published_at,
+                       dm3.views AS d3_views, dm3.comments AS d3_comments
+                FROM predictions p
+                LEFT JOIN clips c ON c.clip_id = p.clip_id
+                LEFT JOIN (
+                    SELECT clip_id, MAX(views) AS views, MAX(comments) AS comments
+                    FROM daily_metrics
+                    WHERE age_hours >= 60.0 AND age_hours <= 120.0
+                    GROUP BY clip_id
+                ) dm3 ON dm3.clip_id = p.clip_id
+                """
+            ).fetchall()
+            for r in rows:
+                cid = str(r["clip_id"])
+                mid = _canonical_model_id(r["model_version"])
+                if r["predicted_score_0_100"] is None:
+                    continue
+                d1 = (
+                    {"views": int(r["d1_views"]), "comments": int(r["d1_comments"] or 0), "error_pct": r["d1_error_pct"]}
+                    if r["d1_views"] is not None
+                    else None
+                )
+                d3 = (
+                    {"views": int(r["d3_views"]), "comments": int(r["d3_comments"] or 0), "error_pct": None}
+                    if r["d3_views"] is not None
+                    else None
+                )
+                w1 = (
+                    {"views": int(r["w1_views"]), "comments": int(r["w1_comments"] or 0), "error_pct": r["w1_error_pct"]}
+                    if r["w1_views"] is not None
+                    else None
+                )
+                records_by_key[(cid, mid)] = {
+                    "clip_id": cid,
+                    "model_version": mid,
+                    "channel_id": str(r["channel_id"] or "primary"),
+                    "predicted_score_0_100": float(r["predicted_score_0_100"]),
+                    "predicted_tier": r["predicted_tier"],
+                    "predicted_at_utc": r["predicted_at_utc"],
+                    "published_day": _parse_iso_day(r["published_at"] or r["predicted_at_utc"]),
+                    "dur_group": _coarse_dur_bucket(r["duration_sec"], r["duration_bucket"]),
+                    "source": "sqlite",
+                    "outcomes": {"d1": d1, "d3": d3, "w1": w1},
+                }
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+
+    # Backfill ONLY historical keys missing from SQLite
+    for r in _load_jsonl(t_jsonl):
+        cid = str(r.get("clip_id") or "")
+        mid = _canonical_model_id(r.get("model_version"))
+        if not cid or (cid, mid) in records_by_key or r.get("predicted_score_0_100") is None:
+            continue
+        out_raw = r.get("outcomes") or {}
+        records_by_key[(cid, mid)] = {
+            "clip_id": cid,
+            "model_version": mid,
+            "channel_id": str(r.get("channel_id") or "primary"),
+            "predicted_score_0_100": float(r["predicted_score_0_100"]),
+            "predicted_tier": r.get("predicted_tier"),
+            "predicted_at_utc": r.get("predicted_at_utc"),
+            "published_day": _parse_iso_day(r.get("predicted_at_utc")),
+            "dur_group": _coarse_dur_bucket(r.get("duration_sec"), r.get("duration_bucket")),
+            "source": "legacy_jsonl",
+            "outcomes": {"d1": out_raw.get("d1"), "d3": None, "w1": out_raw.get("w1")},
+        }
+
     by_model: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for r in rows:
-        by_model[_canonical_model_id(r.get("model_version"))].append(r)
+    for rec in records_by_key.values():
+        by_model[rec["model_version"]].append(rec)
 
     out: dict[str, Any] = {}
     for mid, mrows in sorted(by_model.items()):
-        model_entry: dict[str, Any] = {"n_logged": len(mrows)}
-        for win in ("d1", "w1"):
+        model_entry: dict[str, Any] = {
+            "n_logged": len(mrows),
+            "n_sqlite": sum(1 for r in mrows if r["source"] == "sqlite"),
+            "n_legacy_jsonl": sum(1 for r in mrows if r["source"] == "legacy_jsonl"),
+        }
+        for win in ("d1", "d3", "w1"):
             graded = [r for r in mrows if (r.get("outcomes") or {}).get(win) is not None]
             if not graded:
                 model_entry[win] = {"n_graded": 0}
@@ -467,27 +872,42 @@ def eval_prospective_live() -> dict[str, Any]:
             preds = np.array([float(r["predicted_score_0_100"]) for r in graded], dtype=np.float64)
             views = np.array([float(r["outcomes"][win]["views"]) for r in graded], dtype=np.float64)
             log_views = np.log1p(views)
-            comments = np.array([float(r["outcomes"][win]["comments"]) for r in graded], dtype=np.float64)
-            abs_err = [abs(float(r["outcomes"][win]["error_pct"])) for r in graded]
+            comments = np.array([float(r["outcomes"][win].get("comments") or 0.0) for r in graded], dtype=np.float64)
+            abs_err = [
+                abs(float(r["outcomes"][win]["error_pct"]))
+                for r in graded
+                if r["outcomes"][win].get("error_pct") is not None
+            ]
 
-            # Pairwise concordance across comparable prospective pairs (>=2.0x view ratio)
+            # Matched prospective pairs: same channel_id, same coarse duration bucket, ±14 publish days, >=2.0x views
             flags = []
+            clusters = []
             for i in range(len(graded)):
                 for j in range(i + 1, len(graded)):
+                    ri, rj = graded[i], graded[j]
+                    if ri["channel_id"] != rj["channel_id"]:
+                        continue
+                    if ri["dur_group"] != "unknown" and rj["dur_group"] != "unknown" and ri["dur_group"] != rj["dur_group"]:
+                        continue
+                    di, dj = ri.get("published_day"), rj.get("published_day")
+                    if di is not None and dj is not None and abs(di - dj) > max_day_gap:
+                        continue
                     vi, vj = views[i], views[j]
                     if max(vi, vj) < max(min(vi, vj), 1.0) * 2.0:
                         continue
                     hi, lo = (i, j) if vi > vj else (j, i)
                     flags.append(1.0 if preds[hi] > preds[lo] else (0.5 if preds[hi] == preds[lo] else 0.0))
+                    clusters.append(ri["clip_id"])
 
             evqa = evqa_composite(log_views, preds)
             rho_c = spearman_rho(comments, preds)
+            topk = compute_topk_selection_yield(views, preds, top_frac=0.20)
             tier_stats = {}
             for tier in ("A", "B", "C"):
                 sub = [r for r in graded if r.get("predicted_tier") == tier]
                 if sub:
                     sv = [int(r["outcomes"][win]["views"]) for r in sub]
-                    sc = [int(r["outcomes"][win]["comments"]) for r in sub]
+                    sc = [int(r["outcomes"][win].get("comments") or 0) for r in sub]
                     tier_stats[tier] = {
                         "n": len(sub),
                         "median_views": int(np.median(sv)),
@@ -498,10 +918,11 @@ def eval_prospective_live() -> dict[str, Any]:
                 "n_graded": len(graded),
                 "pairwise_acc_2x": round(sum(flags) / len(flags), 4) if flags else None,
                 "n_pairs_2x": len(flags),
-                "ci95": bootstrap_ci(flags) if len(flags) >= 10 else None,
+                "ci95": cluster_bootstrap_ci(flags, clusters) if len(flags) >= 10 else None,
                 **evqa,
                 "spearman_comments": round(float(rho_c), 4) if rho_c is not None else None,
-                "mae_percentile": round(sum(abs_err) / len(abs_err), 2),
+                "mae_percentile": round(sum(abs_err) / len(abs_err), 2) if abs_err else None,
+                "topk_yield": topk,
                 "by_tier": tier_stats,
             }
         out[mid] = model_entry
@@ -728,7 +1149,7 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
             except sqlite3.Error:
                 out["human_judging"] = {"total_active_judgments": 0}
 
-        # 5. Live Telemetry Store Summary
+        # 5. Live Telemetry Store Summary + Propose/Veio Companion Reality Stats
         try:
             out["telemetry_store"] = {
                 "clips": int(conn.execute("SELECT COUNT(*) FROM clips").fetchone()[0]),
@@ -737,6 +1158,11 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
                 "predictions": int(conn.execute("SELECT COUNT(*) FROM predictions").fetchone()[0]),
                 "edit_metrics": int(conn.execute("SELECT COUNT(*) FROM edit_metrics").fetchone()[0]),
             }
+            for tbl, key in (("clip_backlog", "clip_backlog"), ("propose_discard_log", "propose_discards"), ("veio_discoveries", "veio_discoveries")):
+                try:
+                    out["telemetry_store"][key] = int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+                except sqlite3.Error:
+                    pass
         except sqlite3.Error:
             pass
         conn.close()
@@ -782,28 +1208,96 @@ def evaluate_promotion_gates(
     leak_check: dict[str, int],
     ops: dict[str, Any],
     br_left_champion: dict[str, Any] | None = None,
+    *,
+    bateia_1_2_blind: dict[str, Any] | None = None,
+    walk_forward_champion: dict[str, Any] | None = None,
+    studio_champion: dict[str, Any] | None = None,
+    conformal_champion: dict[str, Any] | None = None,
+    champion_ref_topk_lift: float | None = None,
+    strict_v2: bool = True,
 ) -> dict[str, Any]:
+    """PrismBench 2.0 hardened 12-gate promotion policy.
+
+    Prevents promoting models that overfit CV at the expense of walk-forward blind temporal
+    accuracy, calibration, Studio retention alignment, or Top-K breakout selection yield.
+    """
     cv_acc = float(champion["overall"]["pairwise_acc"])
     dur_acc = float(duration_baseline["overall"]["pairwise_acc"])
     ge60_acc = float(champion["ge_60s"]["pairwise_acc"])
     ece = champion["overall"].get("ece")
     brier = champion["overall"].get("brier")
     blind_acc = float(blind_champion["overall"]["pairwise_acc"])
+    blind_ge60 = (blind_champion.get("ge_60s") or {}).get("pairwise_acc")
+
+    wf_acc = (
+        float((walk_forward_champion.get("overall") or {}).get("pairwise_acc"))
+        if walk_forward_champion and (walk_forward_champion.get("overall") or {}).get("pairwise_acc") is not None
+        else blind_acc
+    )
+    gen_gap = cv_acc - wf_acc
+
+    # Gate: beats Bateia 1.2 (non-inferiority -0.01) on walk-forward/blind, else beats duration by >=2pp
+    if bateia_1_2_blind and (bateia_1_2_blind.get("overall") or {}).get("pairwise_acc") is not None:
+        b12_acc = float(bateia_1_2_blind["overall"]["pairwise_acc"])
+        beats_bateia = wf_acc >= (b12_acc - 0.01)
+    else:
+        beats_bateia = (cv_acc - dur_acc) >= 0.02
+
+    # Gate: monetizable >=60s floor (CV >= 0.72 and Blind >= 0.75 in strict v2 when available)
+    ge60_cv_floor = 0.72 if strict_v2 else 0.58
+    ge60_ok = ge60_acc >= ge60_cv_floor
+    if strict_v2 and blind_ge60 is not None:
+        ge60_ok = ge60_ok and float(blind_ge60) >= 0.75
+
+    # Gate: Top-K breakout lift non-regression
+    champ_lift = (champion.get("topk_yield") or {}).get("top20_median_view_lift")
+    if champ_lift is not None and champion_ref_topk_lift is not None:
+        topk_ok = float(champ_lift) >= float(champion_ref_topk_lift) * 0.95
+    elif champ_lift is not None:
+        topk_ok = float(champ_lift) >= 1.5
+    else:
+        topk_ok = True
+
+    # Gate: Studio retention alignment (Track 2C)
+    if studio_champion and int(studio_champion.get("n_matched_studio") or 0) >= 20:
+        r5 = studio_champion.get("retention_5s_spearman")
+        comp = studio_champion.get("completion_pct_spearman")
+        watch = studio_champion.get("avg_watch_sec_spearman")
+        c_idx = studio_champion.get("survival_c_index")
+        ret_rho = r5 if (r5 is not None and int(studio_champion.get("n_retention_5s") or 0) >= 20) else (watch if watch is not None else comp)
+        studio_ok = (ret_rho is not None and float(ret_rho) >= 0.15) and (c_idx is None or float(c_idx) >= 0.55)
+    else:
+        studio_ok = True
+
+    # Gate: Conformal coverage (when intervals are emitted)
+    if conformal_champion and conformal_champion.get("emitted"):
+        nom = float(conformal_champion.get("nominal_coverage") or 0.85)
+        emp = float(conformal_champion.get("empirical_coverage") or 0.0)
+        conf_ok = abs(emp - nom) <= 0.05
+    else:
+        conf_ok = True
 
     gates = {
         "zero_data_leakage": leak_check["id_overlap"] == 0 and leak_check["source_overlap"] == 0,
-        "beats_duration_baseline_by_2pp": (cv_acc - dur_acc) >= 0.02,
-        "monetizable_ge60_non_regression": ge60_acc >= 0.58,
-        "blind_temporal_above_chance": blind_acc >= 0.55,
-        "calibration_ece_ok": ece is not None and float(ece) <= 0.15,
-        "calibration_brier_ok": brier is not None and float(brier) <= 0.255,
         "zero_retained_media": ops["forbidden_media_found"] == 0,
         "registry_artifacts_present": len(ops["missing_active_artifacts"]) == 0,
+        "beats_duration_baseline_by_2pp": (cv_acc - dur_acc) >= 0.02,
+        "beats_bateia_on_walkforward_blind": beats_bateia,
+        "generalization_gap_ok": gen_gap <= 0.04,
+        "monetizable_ge60_non_regression": ge60_ok,
+        "calibration_ece_ok": ece is not None and float(ece) <= (0.05 if strict_v2 else 0.15),
+        "calibration_brier_ok": brier is not None and float(brier) <= (0.22 if strict_v2 else 0.255),
+        "topk_breakout_lift_non_regression": topk_ok,
+        "studio_retention_alignment_ok": studio_ok,
+        "conformal_coverage_ok": conf_ok,
     }
     if br_left_champion and br_left_champion.get("acc_3x") is not None:
-        gates["unseen_br_left_generalization"] = float(br_left_champion["acc_3x"]) >= 0.58
+        gates["unseen_br_left_generalization"] = float(br_left_champion["acc_3x"]) >= (0.62 if strict_v2 else 0.58)
     return {
         "all_passed": all(gates.values()),
+        "n_gates": len(gates),
+        "n_passed": sum(1 for v in gates.values() if v),
+        "generalization_gap_pp": round(gen_gap * 100.0, 2),
         "gates": gates,
     }
 
@@ -874,6 +1368,44 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
 
         lines.append(f"| `{mid}` | {cv_str} | {ge60_str} | {evqa_str} | {rc_str} | {cal_str} | {bt_str} | {bge_str} | {lift_str} |")
 
+    # Track 2B & 2C: Walk-Forward Temporal CV & TikTok Studio Retention Alignment
+    wf_map = (lb["tracks"].get("own_walk_forward_cv") or {}).get("models") or {}
+    if wf_map:
+        lines.extend([
+            "",
+            "## Track 2B — Expanding-Window Walk-Forward Temporal CV (Source-Disjoint)",
+            "",
+            "| Model ID | Pooled WF Acc (Cluster 95% CI) | WF `>=60s` | NDCG@5 | Top-20% Lift | Recall@Top-20% (`>=3k`) | AURC |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+        ])
+        for mid, wm in wf_map.items():
+            ov = wm.get("overall") or {}
+            ci = ov.get("ci95")
+            ci_s = f"[{ci[0]*100:.1f}%, {ci[1]*100:.1f}%]" if ci else ""
+            tk = wm.get("topk_yield") or {}
+            r3 = f"{tk['breakout_recall_3k_top20']*100:.1f}%" if tk.get("breakout_recall_3k_top20") is not None else "—"
+            ge = wm.get("ge_60s") or {}
+            ge_s = f"{ge['pairwise_acc']*100:.2f}%" if ge.get("n_pairs") else "—"
+            n5_s = f"{tk['ndcg_5']:.3f}" if tk.get("ndcg_5") is not None else "—"
+            lf_s = f"{tk['top20_median_view_lift']:.2f}×" if tk.get("top20_median_view_lift") is not None else "—"
+            lines.append(f"| `{mid}` | {ov.get('pairwise_acc', 0)*100:.2f}% {ci_s} | {ge_s} | {n5_s} | {lf_s} | {r3} | {ov.get('aurc', '—')} |")
+
+    st_map = (lb["tracks"].get("studio_retention_alignment") or {}).get("models") or {}
+    if st_map:
+        lines.extend([
+            "",
+            "## Track 2C — TikTok Studio Retention & High-Taste Multi-Objective Alignment",
+            "",
+            "| Model ID | Matched Clips | 5s Hold `ρ` | Completion `ρ` | Avg Watch `ρ` | Survival C-Index | Saves+Follows `ρ` |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+        ])
+        for mid, sm in st_map.items():
+            lines.append(
+                f"| `{mid}` | `{sm.get('n_matched_studio', 0)}` | `{sm.get('retention_5s_spearman', '—')}` | "
+                f"`{sm.get('completion_pct_spearman', '—')}` | `{sm.get('avg_watch_sec_spearman', '—')}` | "
+                f"`{sm.get('survival_c_index', '—')}` | `{sm.get('high_taste_saves_follows_spearman', '—')}` |"
+            )
+
     # Track 3: Unseen external creators
     ext_map = lb["tracks"]["unseen_external_creators"]["models"]
     lines.extend([
@@ -890,22 +1422,24 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
         h_s = f"{hi_p['pairwise_acc']*100:.2f}% (`n={hi_p['n_pairs']}`)" if hi_p.get("n_pairs") else "—"
         lines.append(f"| `{mid}` | {a_s} | {h_s} | {all_p.get('brier', '—')} | {all_p.get('ece', '—')} |")
 
-    # Track 4: Live prospective 1d / 1w
+    # Track 4: Live prospective 1d / 3d / 1w (SQLite-unified, matched channel+bucket+±14d)
     prosp = lb["tracks"]["prospective_live"]
     lines.extend([
         "",
-        "## Track 4 — Live Prospective Pre-Publication Reality (`1d` / `1w`)",
+        "## Track 4 — Live Prospective Matched Reality (`1d` / `3d` / `1w`, SQLite Unified)",
         "",
-        "| Model ID | Logged | Locked `1d` | `1d` Pairwise (`>=2×`) | `1d` EVQA (`0.6·ρ+0.4·r`) | `1d` MAE (pct) | Locked `1w` |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| Model ID | Logged (SQLite) | Locked `1d` | `1d` Matched Pairwise (`>=2×`) | `1d` EVQA | `1d` Top-20% Lift | Locked `3d` | Locked `1w` |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ])
     for mid, pm in prosp.items():
         d1 = pm.get("d1") or {}
+        d3 = pm.get("d3") or {}
         w1 = pm.get("w1") or {}
         p2x = f"{d1['pairwise_acc_2x']*100:.1f}% (`n={d1['n_pairs_2x']}`)" if d1.get("pairwise_acc_2x") is not None else "—"
         ev = f"{d1['evqa_composite']:+.4f}" if d1.get("evqa_composite") is not None else "—"
-        mae = f"{d1['mae_percentile']:.1f}" if d1.get("mae_percentile") is not None else "—"
-        lines.append(f"| `{mid}` | `{pm['n_logged']}` | `{d1.get('n_graded', 0)}` | {p2x} | {ev} | {mae} | `{w1.get('n_graded', 0)}` |")
+        lf = (d1.get("topk_yield") or {}).get("top20_median_view_lift")
+        lf_s = f"{lf:.2f}×" if lf is not None else "—"
+        lines.append(f"| `{mid}` | `{pm['n_logged']}` (`{pm.get('n_sqlite', pm['n_logged'])}`) | `{d1.get('n_graded', 0)}` | {p2x} | {ev} | {lf_s} | `{d3.get('n_graded', 0)}` | `{w1.get('n_graded', 0)}` |")
 
     # Track 5 & 6 summary
     eco = lb["tracks"]["ecosystem_health"]
@@ -1471,6 +2005,53 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
             if ep2.get("val_external"):
                 ext_models["lume-quilate-1.0-qlora"] = {"all_3x": ep2["val_external"].get("overall") or {}, "high_contrast_10x": {}}
 
+    # Track 2B (Walk-Forward Temporal CV on core baselines) & Track 2C (Studio Retention Ground Truth)
+    studio_map = load_latest_studio_map()
+    wf_splits = make_walk_forward_splits(own_mature, n_windows=3, min_train_frac=0.50)
+    walk_forward_models: dict[str, Any] = {}
+    studio_track: dict[str, Any] = {}
+    if wf_splits:
+        # 1) Duration baseline
+        wf_d_recs, wf_d_sc, wf_d_win = [], [], []
+        for sp in wf_splits:
+            va = sp["val"]
+            wf_d_recs.extend(va)
+            wf_d_sc.extend([-float(r["duration_sec"]) for r in va])
+            wf_d_win.append(sp["window"])
+        ev_d = evaluate_model_scores(wf_d_recs, np.asarray(wf_d_sc, dtype=np.float64), seed=seed)
+        ev_d["n_windows"] = len(wf_splits)
+        walk_forward_models["baseline-duration-only"] = ev_d
+
+        # 2) Bateia 1.2 (walk-forward benchmark anchor!)
+        wf_b12_recs, wf_b12_sc = [], []
+        for sp in wf_splits:
+            tr, va = sp["train"], sp["val"]
+            fe_w = FoldFeaturizer(V2_COMMENT_SPARK_11, include_duration=True, use_tfidf=False).fit(tr)
+            X_tr_w = fe_w.transform(tr)
+            X_ex_w = fe_w.transform(ext_train_pt)
+            off_w = len(tr)
+            w_w = _fit_and_score_pairs(
+                np.vstack([X_tr_w, X_ex_w]),
+                [(hi, lo, m) for hi, lo, m, _ in build_composite_pairs(tr, comment_weight=0.20)]
+                + [(hi + off_w, lo + off_w, m * 0.20) for hi, lo, m in ext_pairs_pt_3x],
+                l2_reg=15.0,
+            )
+            preds_w = fe_w.transform(va) @ w_w
+            wf_b12_recs.extend(va)
+            wf_b12_sc.extend(preds_w.tolist())
+        ev_b12 = evaluate_model_scores(wf_b12_recs, np.asarray(wf_b12_sc, dtype=np.float64), seed=seed)
+        ev_b12["n_windows"] = len(wf_splits)
+        walk_forward_models["lume-bateia-1.2"] = ev_b12
+
+    if studio_map:
+        studio_track["baseline-duration-only"] = eval_studio_retention_track(own_mature, dur_scores_all, studio_map)
+        studio_track["lume-bateia-1.0"] = eval_studio_retention_track(own_mature, oof_s10, studio_map)
+        studio_track["lume-bateia-1.2"] = eval_studio_retention_track(own_mature, oof_s12, studio_map)
+        if "oof_31" in locals():
+            studio_track["lume-farol-3.1"] = eval_studio_retention_track(own_emb, locals()["oof_31"], studio_map)
+        if "oof_30" in locals():
+            studio_track["lume-farol-3.0"] = eval_studio_retention_track(own_emb, locals()["oof_30"], studio_map)
+
     # Track 4, 5, 6
     prospective = eval_prospective_live()
     ecosystem = eval_ecosystem_health(own_mature=own_mature)
@@ -1502,6 +2083,11 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
         leak_check,
         ops,
         br_left_champion=br_left_models_final.get(active_champion),
+        bateia_1_2_blind=walk_forward_models.get("lume-bateia-1.2") or blind_models.get("lume-bateia-1.2"),
+        walk_forward_champion=walk_forward_models.get(active_champion) or blind_models.get(active_champion),
+        studio_champion=studio_track.get(active_champion),
+        conformal_champion=None,
+        strict_v2=True,
     )
 
     leaderboard = {
@@ -1515,6 +2101,8 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
         "tracks": {
             "own_5fold_cv": {"models": cv_models},
             "own_blind_temporal": {"leak_check": leak_check, "models": blind_models},
+            "own_walk_forward_cv": {"n_windows": len(wf_splits), "models": walk_forward_models},
+            "studio_retention_alignment": {"n_studio_clips": len(studio_map), "models": studio_track},
             "unseen_external_creators": {"n_channels": len(val_channels), "models": ext_models},
             "unseen_br_left_creators": {"n_channels": n_br_left_ch_final, "models": br_left_models_final},
             "prospective_live": prospective,
@@ -1527,7 +2115,15 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
         MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
         MANIFEST_PATH.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         LEADERBOARD_JSON.write_text(json.dumps(leaderboard, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        LEADERBOARD_MD.write_text(render_leaderboard_markdown(leaderboard), encoding="utf-8")
+        md_text = render_leaderboard_markdown(leaderboard)
+        LEADERBOARD_MD.write_text(md_text, encoding="utf-8")
+        # Archive timestamped immutable snapshot for milestone-over-milestone comparison
+        hist_dir = REPORTS_DIR / "history"
+        hist_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        slug = re.sub(r"[^a-z0-9]+", "", BENCHMARK_VERSION.lower()) or "prismbench"
+        (hist_dir / f"{slug}-{stamp}.md").write_text(md_text, encoding="utf-8")
+        (hist_dir / f"{slug}-{stamp}.json").write_text(json.dumps(leaderboard, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     return leaderboard
 

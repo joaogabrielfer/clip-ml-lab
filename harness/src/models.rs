@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::error::{LumeError, Result};
 use crate::policy::LumePolicy;
@@ -377,10 +377,15 @@ fn matches_money_ref(full_low: &str, contract: Option<&StylometryContract>) -> b
         "orcamento publico",
     ];
     let phrases: Vec<&str> = match contract {
-        Some(c) if !c.money_phrases.is_empty() => c.money_phrases.iter().map(String::as_str).collect(),
+        Some(c) if !c.money_phrases.is_empty() => {
+            c.money_phrases.iter().map(String::as_str).collect()
+        }
         _ => default_phrases.to_vec(),
     };
-    if phrases.iter().any(|p| contains_with_word_boundaries(full_low, p)) {
+    if phrases
+        .iter()
+        .any(|p| contains_with_word_boundaries(full_low, p))
+    {
         return true;
     }
     let default_nouns = ["reais", "dólares", "dolares", "euros"];
@@ -426,17 +431,17 @@ fn matches_money_ref(full_low: &str, contract: Option<&StylometryContract>) -> b
         if !is_num {
             continue;
         }
-        let check_noun = |idx: usize| -> bool {
-            toks.get(idx).is_some_and(|w| nouns.contains(w))
-        };
+        let check_noun = |idx: usize| -> bool { toks.get(idx).is_some_and(|w| nouns.contains(w)) };
         if check_noun(i + 1) {
             return true;
         }
         if toks.get(i + 1) == Some(&"mil") && check_noun(i + 2) {
             return true;
         }
-        if matches!(toks.get(i + 1), Some(&"milhões" | &"milhoes" | &"bilhões" | &"bilhoes"))
-            && toks.get(i + 2) == Some(&"de")
+        if matches!(
+            toks.get(i + 1),
+            Some(&"milhões" | &"milhoes" | &"bilhões" | &"bilhoes")
+        ) && toks.get(i + 2) == Some(&"de")
             && check_noun(i + 3)
         {
             return true;
@@ -463,19 +468,23 @@ fn compute_bateia_features(
     let f5_words = &t_words[..t_words.len().min(f5_limit)];
     let f5_str = f5_words.join(" ");
 
-    let first_tok = f3_words.first().map(|w| w.to_lowercase()).unwrap_or_default();
+    let first_tok = f3_words
+        .first()
+        .map(|w| w.to_lowercase())
+        .unwrap_or_default();
     let starts_with_filler = match contract {
         Some(c) if !c.filler_starts.is_empty() => c.filler_starts.iter().any(|f| f == &first_tok),
         _ => [
-            "entao", "então", "bom", "olha", "veja", "assim", "tipo", "eh", "é", "né", "ne",
-            "ta", "tá", "certo", "enfim", "aliás", "alias", "portanto", "pois", "e", "mas",
-            "aí", "ai", "gente", "pessoal", "galera", "opa", "fala",
+            "entao", "então", "bom", "olha", "veja", "assim", "tipo", "eh", "é", "né", "ne", "ta",
+            "tá", "certo", "enfim", "aliás", "alias", "portanto", "pois", "e", "mas", "aí", "ai",
+            "gente", "pessoal", "galera", "opa", "fala",
         ]
         .contains(&first_tok.as_str()),
     };
 
     let full_low = format!("{title_s} {trans_s}").to_lowercase();
-    let mut full_word_set = std::collections::HashSet::with_capacity(t_lower.len() + title_words.len());
+    let mut full_word_set =
+        std::collections::HashSet::with_capacity(t_lower.len() + title_words.len());
     for w in &t_lower {
         full_word_set.insert(w.as_str());
     }
@@ -523,7 +532,11 @@ fn compute_bateia_features(
         has_question_first_5s: if f5_str.contains('?') { 1.0 } else { 0.0 },
         starts_with_filler: if starts_with_filler { 1.0 } else { 0.0 },
         has_number_first_5s: if has_number_token(&f5_str) { 1.0 } else { 0.0 },
-        has_money_ref: if matches_money_ref(&full_low, contract) { 1.0 } else { 0.0 },
+        has_money_ref: if matches_money_ref(&full_low, contract) {
+            1.0
+        } else {
+            0.0
+        },
         duration_sec,
     }
 }
@@ -538,7 +551,13 @@ impl WorkerClient {
         Self { port }
     }
 
-    fn http_request(&self, method: &str, path: &str, body: Option<&str>, timeout_secs: u64) -> Result<(u16, String)> {
+    fn http_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        timeout_secs: u64,
+    ) -> Result<(u16, String)> {
         let addr: SocketAddr = ([127, 0, 0, 1], self.port).into();
         let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
         stream.set_read_timeout(Some(Duration::from_secs(timeout_secs)))?;
@@ -586,13 +605,18 @@ impl WorkerClient {
         let body = serde_json::to_string(req)?;
         let (status, resp_body) = self.http_request("POST", "/score", Some(&body), 25)?;
         if status != 200 {
-            return Err(LumeError::Compute(format!("Worker /score returned HTTP {status}: {resp_body}")));
+            return Err(LumeError::Compute(format!(
+                "Worker /score returned HTTP {status}: {resp_body}"
+            )));
         }
         Ok(serde_json::from_str(&resp_body)?)
     }
 
     pub fn shutdown(&self) -> bool {
-        matches!(self.http_request("POST", "/shutdown", Some("{}"), 3), Ok((200, _)))
+        matches!(
+            self.http_request("POST", "/shutdown", Some("{}"), 3),
+            Ok((200, _))
+        )
     }
 
     pub fn ensure_running(&self, root: &Path, idle_timeout_sec: u64) -> Result<WorkerHealth> {
@@ -626,13 +650,12 @@ impl WorkerClient {
                 }
                 Err(_) => {
                     // Recover stale lockfiles older than 120s
-                    if let Ok(meta) = fs::metadata(&lock_path) {
-                        if let Ok(mod_t) = meta.modified() {
-                            if mod_t.elapsed().unwrap_or_default() > Duration::from_secs(120) {
-                                let _ = fs::remove_file(&lock_path);
-                                continue;
-                            }
-                        }
+                    if let Ok(meta) = fs::metadata(&lock_path)
+                        && let Ok(mod_t) = meta.modified()
+                        && mod_t.elapsed().unwrap_or_default() > Duration::from_secs(120)
+                    {
+                        let _ = fs::remove_file(&lock_path);
+                        continue;
                     }
                     if Instant::now() >= wait_deadline {
                         return Err(LumeError::Compute(
@@ -720,7 +743,12 @@ impl ModelHub {
         WorkerClient::new(self.policy.worker_port)
     }
 
-    pub fn bateia_score(&self, title: &str, transcript: &str, duration_sec: f64) -> Result<BateiaScore> {
+    pub fn bateia_score(
+        &self,
+        title: &str,
+        transcript: &str,
+        duration_sec: f64,
+    ) -> Result<BateiaScore> {
         let engine = BateiaEngine::load(&self.root)?;
         Ok(engine.score(title, transcript, duration_sec))
     }
@@ -781,7 +809,9 @@ impl ModelHub {
                 stderr.trim()
             )));
         }
-        parse_trailing_json(&stdout).or_else(|_| Ok(json!({ "raw_output": stdout.trim() })))
+        parse_trailing_json(&stdout).map_err(|err| {
+            LumeError::Compute(format!("{script} emitted invalid JSON stdout: {err}"))
+        })
     }
 }
 
@@ -793,7 +823,13 @@ pub fn parse_trailing_json<T: serde::de::DeserializeOwned>(stdout: &str) -> Resu
     }
     let starts: Vec<usize> = trimmed
         .char_indices()
-        .filter_map(|(idx, ch)| if ch == '{' || ch == '[' { Some(idx) } else { None })
+        .filter_map(|(idx, ch)| {
+            if ch == '{' || ch == '[' {
+                Some(idx)
+            } else {
+                None
+            }
+        })
         .collect();
     for idx in starts.into_iter().rev() {
         if let Ok(v) = serde_json::from_str::<T>(&trimmed[idx..]) {

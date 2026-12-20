@@ -40,13 +40,77 @@ def model_slug(model_id: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", base).strip("-")
 
 
-def build_extraction_payloads(include_external: bool = True, include_br_left: bool = True) -> list[dict[str, str]]:
+def resolve_teacher_config(
+    model_id: str,
+    *,
+    max_transcript_chars: int = 2400,
+    max_len: int = 768,
+    hook_max_len: int = 192,
+    layer_frac: float | None = None,
+    pooling: str = "auto",
+) -> dict[str, Any]:
+    """Resolves extraction defaults consistently for payload building, remote encoding, and cache validation."""
+    is_emb = "embedding" in model_id.lower()
+    eff_pooling = ("last" if is_emb else "prompt_eol") if pooling == "auto" else str(pooling)
+    if eff_pooling not in ("last", "prompt_eol", "hybrid"):
+        raise ValueError(f"Unsupported pooling={eff_pooling!r} (expected auto|last|prompt_eol|hybrid)")
+    eff_layer_frac = (1.0 if is_emb else 0.70) if layer_frac is None else float(layer_frac)
+    if not (0.1 <= eff_layer_frac <= 1.0):
+        raise ValueError(f"layer_frac must be in [0.1, 1.0], got {eff_layer_frac}")
+    return {
+        "model_id": model_id,
+        "max_transcript_chars": int(max_transcript_chars),
+        "max_len": int(max_len),
+        "hook_max_len": int(hook_max_len),
+        "layer_frac": round(eff_layer_frac, 4),
+        "pooling": eff_pooling,
+    }
+
+
+def _check_npz_meta_compatibility(
+    npz_path: Path,
+    expected_meta: dict[str, Any],
+    *,
+    force_rebuild: bool = False,
+) -> None:
+    """Fails loudly if incremental merge would mix vectors from incompatible extraction configs."""
+    import json
+    import numpy as np
+
+    if force_rebuild or not npz_path.exists():
+        return
+    z = np.load(npz_path, allow_pickle=False)
+    if "meta_json" not in z.files:
+        raise ValueError(
+            f"Refusing incremental merge into legacy cache {npz_path} (missing meta_json). "
+            "Pass --force-rebuild to re-extract with the unified schema."
+        )
+    raw = z["meta_json"]
+    cached = json.loads(str(raw.item() if getattr(raw, "ndim", 0) == 0 else raw[0]))
+    keys_to_match = ("model_id", "max_transcript_chars", "max_len", "layer_frac", "pooling")
+    diffs = {k: (cached.get(k), expected_meta.get(k)) for k in keys_to_match if cached.get(k) != expected_meta.get(k)}
+    if diffs:
+        raise ValueError(
+            f"Refusing incremental merge into {npz_path}: extraction config mismatch {diffs}. "
+            "Pass --force-rebuild to rebuild cleanly."
+        )
+
+
+def build_extraction_payloads(
+    include_external: bool = True,
+    include_br_left: bool = True,
+    *,
+    max_transcript_chars: int = 2400,
+    pooling: str = "auto",
+    model_id: str = "",
+) -> list[dict[str, str]]:
     """Builds minimal text-only payloads locally from mature own + BR Left + external transcribed corpora."""
     import json
     from build_phase3_dataset import _clip_card
     from prism_bench import _load_external_transcribed, _load_own_mature
     from storage_guard import PROJECT_ROOT
 
+    eff_pooling = resolve_teacher_config(model_id or "causal", pooling=pooling)["pooling"]
     records = _load_own_mature()
     if include_br_left:
         br_path = PROJECT_ROOT / "data" / "viral_br_left_public.jsonl"
@@ -63,6 +127,7 @@ def build_extraction_payloads(include_external: bool = True, include_br_left: bo
     if include_external:
         records = records + _load_external_transcribed()
 
+    suffix = "\nResumo do potencial viral em uma palavra:" if eff_pooling == "prompt_eol" else ""
     seen: set[str] = set()
     payloads: list[dict[str, str]] = []
     for rec in records:
@@ -77,11 +142,13 @@ def build_extraction_payloads(include_external: bool = True, include_br_left: bo
             f5 = " ".join((txt.get("transcript") or "").strip().split()[:20])
         full_prompt = (
             "Analyze the viral hook, conversational tension, debate spark, and clarity of this short-form clip:\n"
-            + _clip_card(rec, max_transcript_chars=520)
+            + _clip_card(rec, max_transcript_chars=max_transcript_chars)
+            + suffix
         )
         hook_prompt = (
             "Analyze the scroll-stopping hook, tension, and curiosity gap of the opening 5 seconds of this short-form clip:\n"
             f"Title: {title}\nOpening 5s: {f5}"
+            + suffix
         )
         payloads.append({
             "clip_id": cid,
@@ -92,27 +159,58 @@ def build_extraction_payloads(include_external: bool = True, include_br_left: bo
     return payloads
 
 
+def select_hidden_layer(hidden_states: Any, layer_frac: float) -> tuple[int, Any]:
+    """Selects intermediate hidden state index (e.g. 0.70L) clamped safely within [1, L]."""
+    n_states = len(hidden_states)
+    if n_states <= 1 or layer_frac >= 0.9999:
+        idx = n_states - 1
+    else:
+        idx = max(1, min(n_states - 1, round(layer_frac * (n_states - 1))))
+    return idx, hidden_states[idx]
+
+
 def _remote_extract_impl(
     payloads: list[dict[str, str]],
     model_id: str,
     load_4bit: bool,
     batch_size: int,
     extract_hooks_for_all: bool,
+    max_transcript_chars: int = 2400,
+    max_len: int = 768,
+    hook_max_len: int = 192,
+    layer_frac: float | None = None,
+    pooling: str = "auto",
 ) -> dict[str, Any]:
     import io
+    import json
     import os
     import numpy as np
     import torch
     from transformers import AutoModel, AutoTokenizer, BitsAndBytesConfig
 
     os.environ["HF_HOME"] = "/hf-cache"
+    cfg = resolve_teacher_config(
+        model_id,
+        max_transcript_chars=max_transcript_chars,
+        max_len=max_len,
+        hook_max_len=hook_max_len,
+        layer_frac=layer_frac,
+        pooling=pooling,
+    )
+    eff_pooling = cfg["pooling"]
+    eff_layer_frac = cfg["layer_frac"]
+
     t0 = time.perf_counter()
-    print(f"[modal] GPU={torch.cuda.get_device_name(0)} | loading {model_id} (4bit={load_4bit})...", flush=True)
+    print(
+        f"[modal] GPU={torch.cuda.get_device_name(0)} | loading {model_id} "
+        f"(4bit={load_4bit}, pooling={eff_pooling}, layer_frac={eff_layer_frac}, max_len={max_len})...",
+        flush=True,
+    )
 
     tok = AutoTokenizer.from_pretrained(model_id, use_fast=True, trust_remote_code=True)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
-    tok.padding_side = "left" if "embedding" in model_id.lower() else "right"
+    tok.padding_side = "left" if eff_pooling in ("last", "prompt_eol") else "right"
 
     kwargs: dict[str, Any] = {
         "device_map": {"": 0} if load_4bit else "auto",
@@ -165,31 +263,35 @@ def _remote_extract_impl(
         print(f"[modal] Using unwrapped text backbone: {type(encoder).__name__}", flush=True)
 
     encoder.eval()
-    is_dedicated_embedder = "embedding" in model_id.lower()
+    chosen_layer_idx: int | None = None
 
-    def _encode_batch(texts: list[str], max_len: int) -> np.ndarray:
+    def _encode_batch(texts: list[str], cur_max_len: int) -> np.ndarray:
+        nonlocal chosen_layer_idx
         vecs = []
         dev = next(encoder.parameters()).device
         for i in range(0, len(texts), batch_size):
             chunk = texts[i : i + batch_size]
-            enc = tok(chunk, return_tensors="pt", padding=True, truncation=True, max_length=max_len)
+            enc = tok(chunk, return_tensors="pt", padding=True, truncation=True, max_length=cur_max_len)
             enc = {k: v.to(dev) for k, v in enc.items() if k in ("input_ids", "attention_mask", "token_type_ids")}
             with torch.no_grad():
                 out = encoder(**enc, use_cache=False, output_hidden_states=True)
-                if hasattr(out, "last_hidden_state") and out.last_hidden_state is not None:
-                    h = out.last_hidden_state.float()  # [B, T, D]
+                if getattr(out, "hidden_states", None):
+                    l_idx, h_raw = select_hidden_layer(out.hidden_states, eff_layer_frac)
+                    chosen_layer_idx = l_idx
+                    h = h_raw.float()  # [B, T, D]
+                elif hasattr(out, "last_hidden_state") and out.last_hidden_state is not None:
+                    h = out.last_hidden_state.float()
                 else:
-                    h = out.hidden_states[-1].float()  # [B, T, D]
+                    raise RuntimeError("Encoder returned neither hidden_states nor last_hidden_state")
                 mask = enc["attention_mask"].unsqueeze(-1).float()
-                if is_dedicated_embedder:
-                    # Last-token pooling (official Qwen3-Embedding pooling)
+                if eff_pooling in ("last", "prompt_eol"):
                     if tok.padding_side == "left":
                         v = h[:, -1, :]
                     else:
                         seq_idx = enc["attention_mask"].sum(dim=1) - 1
                         v = h[torch.arange(h.size(0), device=h.device), seq_idx]
                 else:
-                    # Mean + last-token hybrid pooling matching local Lume Farol
+                    # Legacy hybrid mean + last-token pooling
                     mean_v = (h * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1.0)
                     seq_idx = enc["attention_mask"].sum(dim=1) - 1
                     last_v = h[torch.arange(h.size(0), device=h.device), seq_idx]
@@ -199,20 +301,23 @@ def _remote_extract_impl(
                 v = v / v.norm(dim=-1, keepdim=True).clamp(min=1e-8)
                 vecs.append(v.cpu().numpy().astype(np.float32))
             if (i // batch_size) % 15 == 0:
-                print(f"[modal] encoded {min(i + batch_size, len(texts))}/{len(texts)} (len={max_len})", flush=True)
+                print(f"[modal] encoded {min(i + batch_size, len(texts))}/{len(texts)} (len={cur_max_len})", flush=True)
         return np.vstack(vecs)
 
     clip_ids = np.array([p["clip_id"] for p in payloads])
-    full_vecs = _encode_batch([p["full_prompt"] for p in payloads], max_len=256)
+    full_vecs = _encode_batch([p["full_prompt"] for p in payloads], cur_max_len=cfg["max_len"])
 
     hook_payloads = payloads if extract_hooks_for_all else [p for p in payloads if p["is_own"] == "1"]
     hook_ids = np.array([p["clip_id"] for p in hook_payloads])
-    hook_vecs = _encode_batch([p["hook_prompt"] for p in hook_payloads], max_len=128)
+    hook_vecs = _encode_batch([p["hook_prompt"] for p in hook_payloads], cur_max_len=cfg["hook_max_len"])
+
+    meta = {**cfg, "layer_idx": chosen_layer_idx}
+    meta_json_arr = np.array(json.dumps(meta, sort_keys=True))
 
     buf_full = io.BytesIO()
-    np.savez_compressed(buf_full, clip_ids=clip_ids, embeddings=full_vecs)
+    np.savez_compressed(buf_full, clip_ids=clip_ids, embeddings=full_vecs, meta_json=meta_json_arr)
     buf_hook = io.BytesIO()
-    np.savez_compressed(buf_hook, clip_ids=hook_ids, embeddings=hook_vecs)
+    np.savez_compressed(buf_hook, clip_ids=hook_ids, embeddings=hook_vecs, meta_json=meta_json_arr)
 
     elapsed = round(time.perf_counter() - t0, 1)
     return {
@@ -221,6 +326,7 @@ def _remote_extract_impl(
         "dim": int(full_vecs.shape[1]),
         "n_full": int(len(clip_ids)),
         "n_hook": int(len(hook_ids)),
+        "meta": meta,
         "elapsed_sec": elapsed,
         "full_npz_bytes": buf_full.getvalue(),
         "hook_npz_bytes": buf_hook.getvalue(),
@@ -258,9 +364,25 @@ try:
         load_4bit: bool = False,
         batch_size: int = 16,
         extract_hooks_for_all: bool = False,
+        max_transcript_chars: int = 2400,
+        max_len: int = 768,
+        hook_max_len: int = 192,
+        layer_frac: float | None = None,
+        pooling: str = "auto",
     ) -> dict[str, Any]:
         try:
-            return _remote_extract_impl(payloads, model_id, load_4bit, batch_size, extract_hooks_for_all)
+            return _remote_extract_impl(
+                payloads,
+                model_id,
+                load_4bit,
+                batch_size,
+                extract_hooks_for_all,
+                max_transcript_chars=max_transcript_chars,
+                max_len=max_len,
+                hook_max_len=hook_max_len,
+                layer_frac=layer_frac,
+                pooling=pooling,
+            )
         finally:
             hf_vol.commit()
 
@@ -271,9 +393,25 @@ try:
         load_4bit: bool = False,
         batch_size: int = 16,
         extract_hooks_for_all: bool = False,
+        max_transcript_chars: int = 2400,
+        max_len: int = 768,
+        hook_max_len: int = 192,
+        layer_frac: float | None = None,
+        pooling: str = "auto",
     ) -> dict[str, Any]:
         try:
-            return _remote_extract_impl(payloads, model_id, load_4bit, batch_size, extract_hooks_for_all)
+            return _remote_extract_impl(
+                payloads,
+                model_id,
+                load_4bit,
+                batch_size,
+                extract_hooks_for_all,
+                max_transcript_chars=max_transcript_chars,
+                max_len=max_len,
+                hook_max_len=hook_max_len,
+                layer_frac=layer_frac,
+                pooling=pooling,
+            )
         finally:
             hf_vol.commit()
 
@@ -286,10 +424,27 @@ try:
         own_only: bool = False,
         hooks_for_all: bool = False,
         incremental: bool = False,
+        max_transcript_chars: int = 2400,
+        max_len: int = 768,
+        hook_max_len: int = 192,
+        layer_frac: float = -1.0,
+        pooling: str = "auto",
+        force_rebuild: bool = False,
     ) -> None:
         import io
+        import json
         import numpy as np
         from storage_guard import PROJECT_ROOT
+
+        eff_lf = None if layer_frac < 0 else layer_frac
+        cfg = resolve_teacher_config(
+            model,
+            max_transcript_chars=max_transcript_chars,
+            max_len=max_len,
+            hook_max_len=hook_max_len,
+            layer_frac=eff_lf,
+            pooling=pooling,
+        )
 
         slug = model_slug(model)
         data_dir = PROJECT_ROOT / "data"
@@ -298,15 +453,23 @@ try:
 
         existing_full: dict[str, np.ndarray] = {}
         existing_hook: dict[str, np.ndarray] = {}
-        if incremental and full_path.exists():
-            z = np.load(full_path, allow_pickle=False)
-            existing_full = {str(c): v.astype(np.float32) for c, v in zip(z["clip_ids"], z["embeddings"])}
-        if incremental and hook_path.exists():
-            zh = np.load(hook_path, allow_pickle=False)
-            existing_hook = {str(c): v.astype(np.float32) for c, v in zip(zh["clip_ids"], zh["embeddings"])}
+        if incremental and not force_rebuild:
+            _check_npz_meta_compatibility(full_path, cfg, force_rebuild=force_rebuild)
+            _check_npz_meta_compatibility(hook_path, cfg, force_rebuild=force_rebuild)
+            if full_path.exists():
+                z = np.load(full_path, allow_pickle=False)
+                existing_full = {str(c): v.astype(np.float32) for c, v in zip(z["clip_ids"], z["embeddings"])}
+            if hook_path.exists():
+                zh = np.load(hook_path, allow_pickle=False)
+                existing_hook = {str(c): v.astype(np.float32) for c, v in zip(zh["clip_ids"], zh["embeddings"])}
 
-        all_payloads = build_extraction_payloads(include_external=not own_only)
-        if incremental and existing_full:
+        all_payloads = build_extraction_payloads(
+            include_external=not own_only,
+            max_transcript_chars=cfg["max_transcript_chars"],
+            pooling=cfg["pooling"],
+            model_id=model,
+        )
+        if incremental and not force_rebuild and existing_full:
             payloads = [
                 p for p in all_payloads
                 if p["clip_id"] not in existing_full
@@ -318,7 +481,7 @@ try:
             print(f"[lume cloud] Incremental mode: sending ONLY {len(payloads)} new/missing clips (out of {len(all_payloads)}) to Modal ({gpu}) for {model}...")
         else:
             payloads = all_payloads
-            print(f"[lume cloud] Sending {len(payloads)} anonymized text cards to Modal ({gpu}) for {model}...")
+            print(f"[lume cloud] Sending {len(payloads)} anonymized text cards to Modal ({gpu}) for {model} (pooling={cfg['pooling']}, layer_frac={cfg['layer_frac']}, max_len={cfg['max_len']})...")
 
         fn = extract_a100_80g if gpu.upper().startswith("A100") else extract_l40s
         res = fn.remote(
@@ -327,9 +490,14 @@ try:
             load_4bit=load_4bit,
             batch_size=batch_size,
             extract_hooks_for_all=hooks_for_all,
+            max_transcript_chars=cfg["max_transcript_chars"],
+            max_len=cfg["max_len"],
+            hook_max_len=cfg["hook_max_len"],
+            layer_frac=cfg["layer_frac"],
+            pooling=cfg["pooling"],
         )
 
-        if incremental and (existing_full or existing_hook):
+        if incremental and not force_rebuild and (existing_full or existing_hook):
             new_full_z = np.load(io.BytesIO(res["full_npz_bytes"]), allow_pickle=False)
             for c, v in zip(new_full_z["clip_ids"], new_full_z["embeddings"]):
                 existing_full[str(c)] = v.astype(np.float32)
@@ -339,15 +507,18 @@ try:
 
             f_ids = sorted(existing_full.keys())
             h_ids = sorted(existing_hook.keys())
+            meta_json_arr = np.array(json.dumps(res.get("meta") or cfg, sort_keys=True))
             np.savez_compressed(
                 full_path,
                 clip_ids=np.array(f_ids),
                 embeddings=np.stack([existing_full[k] for k in f_ids], axis=0),
+                meta_json=meta_json_arr,
             )
             np.savez_compressed(
                 hook_path,
                 clip_ids=np.array(h_ids),
                 embeddings=np.stack([existing_hook[k] for k in h_ids], axis=0),
+                meta_json=meta_json_arr,
             )
             n_full_total, n_hook_total = len(f_ids), len(h_ids)
         else:

@@ -30,7 +30,7 @@ jobs:
         run: python3 scripts/audit_repo.py
 
       - name: Lint Python with ruff
-        run: ruff check scripts tests || true
+        run: ruff check scripts tests
 
       - name: Run full pytest suite
         run: python3 -m pytest -q
@@ -42,8 +42,8 @@ jobs:
 
       - name: Check Rust formatting & clippy
         run: |
-          cargo fmt --manifest-path harness/Cargo.toml --check || true
-          cargo clippy --manifest-path harness/Cargo.toml --all-targets
+          cargo fmt --manifest-path harness/Cargo.toml --check
+          cargo clippy --manifest-path harness/Cargo.toml --all-targets -- -D warnings
 
       - name: Build & test Rust Lume harness (includes Bateia golden parity test)
         run: cargo test --manifest-path harness/Cargo.toml

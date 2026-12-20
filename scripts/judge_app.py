@@ -125,7 +125,16 @@ class PoolKeeper(threading.Thread):
         self.state = state
         self.log = log
         self.wake = threading.Event()
+        self._status_lock = threading.Lock()
         self.status: dict[str, Any] = {"running": False, "last": None, "error": None}
+
+    def snapshot_status(self) -> dict[str, Any]:
+        with self._status_lock:
+            return dict(self.status)
+
+    def _set_status(self, **kwargs: Any) -> None:
+        with self._status_lock:
+            self.status.update(kwargs)
 
     def open_counts(self) -> dict[str, int]:
         conn = self.state.conn()
@@ -158,18 +167,18 @@ class PoolKeeper(threading.Thread):
 
     def run(self) -> None:
         while True:
-            self.status["running"] = True
+            self._set_status(running=True)
             try:
                 res = self.run_once()
-                self.status.update(last=time.strftime("%H:%M"), error=None)
+                self._set_status(last=time.strftime("%H:%M"), error=None)
                 added = {t: res["after"].get(t, 0) - res["before"].get(t, 0) for t in res["after"]}
                 if any(v > 0 for v in added.values()):
                     self.log("Pool refilled: " + ", ".join(f"{t} +{v}" for t, v in added.items() if v > 0)
                              + f" (open now: {res['after']})")
             except Exception as exc:  # refills must never break judging
-                self.status["error"] = str(exc)
+                self._set_status(error=str(exc))
                 self.log(f"Pool refill failed: {exc}")
-            self.status["running"] = False
+            self._set_status(running=False)
             self.wake.wait(KEEPER_INTERVAL)
             self.wake.clear()
 
@@ -276,6 +285,16 @@ def _check_warm_worker() -> dict[str, Any]:
     return {"ok": False}
 
 
+def _open_read_conn(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), timeout=30)
+    conn.execute("PRAGMA busy_timeout = 30000")
+    try:
+        conn.execute("PRAGMA query_only = ON")
+    except sqlite3.Error:
+        pass
+    return conn
+
+
 def _collect_lab_logs(db_path: Path) -> dict[str, Any]:
     logs: dict[str, Any] = {"harvests": [], "recent_predictions": [], "veio_discoveries": []}
     # 1. Recent weekly harvest logs
@@ -287,38 +306,53 @@ def _collect_lab_logs(db_path: Path) -> dict[str, Any]:
                 logs["harvests"].append(json.loads(raw))
             except json.JSONDecodeError:
                 pass
-    # 2. Recent graded 1d prospective predictions (SQLite single source of truth; legacy JSONL fallback only if empty)
+    # 2 & 3. Single read-only WAL connection for predictions + Veio discoveries
     if db_path.exists():
-        conn = sqlite3.connect(str(db_path))
+        conn = _open_read_conn(db_path)
         try:
-            pcols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)").fetchall()}
-            ch_expr = "COALESCE(channel_id, 'primary')" if "channel_id" in pcols else "'primary'"
-            prows = conn.execute(
-                f"""
-                SELECT predicted_at_utc, clip_id, model_version, {ch_expr},
-                       predicted_score_0_100, predicted_tier, d1_views, d1_comments, d1_error_pct
-                FROM predictions
-                WHERE d1_views IS NOT NULL
-                ORDER BY predicted_at_utc DESC
-                LIMIT 12
-                """
-            ).fetchall()
-            logs["recent_predictions"] = [
-                {
-                    "logged_at": r[0],
-                    "clip_id": r[1],
-                    "model": r[2],
-                    "channel_id": r[3],
-                    "pred_score": r[4],
-                    "tier": r[5],
-                    "actual_views_1d": r[6],
-                    "actual_comments_1d": r[7],
-                    "error_pct": r[8],
-                }
-                for r in prows
-            ]
-        except sqlite3.Error:
-            pass
+            try:
+                pcols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)").fetchall()}
+                ch_expr = "COALESCE(channel_id, 'primary')" if "channel_id" in pcols else "'primary'"
+                prows = conn.execute(
+                    f"""
+                    SELECT predicted_at_utc, clip_id, model_version, {ch_expr},
+                           predicted_score_0_100, predicted_tier, d1_views, d1_comments, d1_error_pct
+                    FROM predictions
+                    WHERE d1_views IS NOT NULL
+                    ORDER BY predicted_at_utc DESC
+                    LIMIT 12
+                    """
+                ).fetchall()
+                logs["recent_predictions"] = [
+                    {
+                        "logged_at": r[0],
+                        "clip_id": r[1],
+                        "model": r[2],
+                        "channel_id": r[3],
+                        "pred_score": r[4],
+                        "tier": r[5],
+                        "actual_views_1d": r[6],
+                        "actual_comments_1d": r[7],
+                        "error_pct": r[8],
+                    }
+                    for r in prows
+                ]
+            except sqlite3.Error:
+                pass
+            try:
+                rows = conn.execute(
+                    "SELECT discovered_at_utc, video_id, channel, title, source_lane, discovery_surface, veio_score, views, buzz_matched "
+                    "FROM veio_discoveries ORDER BY discovered_at_utc DESC, veio_score DESC LIMIT 12"
+                ).fetchall()
+                logs["veio_discoveries"] = [
+                    {
+                        "at": r[0], "video_id": r[1], "channel": r[2], "title": r[3],
+                        "lane": r[4], "surface": r[5], "score": r[6], "views": r[7], "buzz": r[8],
+                    }
+                    for r in rows
+                ]
+            except sqlite3.Error:
+                pass
         finally:
             conn.close()
     if not logs["recent_predictions"]:
@@ -345,25 +379,6 @@ def _collect_lab_logs(db_path: Path) -> dict[str, Any]:
                 except json.JSONDecodeError:
                     pass
             logs["recent_predictions"] = parsed[-12:][::-1]
-    # 3. Recent Lume Veio discoveries from SQLite
-    if db_path.exists():
-        conn = sqlite3.connect(str(db_path))
-        try:
-            rows = conn.execute(
-                "SELECT discovered_at_utc, video_id, channel, title, source_lane, discovery_surface, veio_score, views, buzz_matched "
-                "FROM veio_discoveries ORDER BY discovered_at_utc DESC, veio_score DESC LIMIT 12"
-            ).fetchall()
-            logs["veio_discoveries"] = [
-                {
-                    "at": r[0], "video_id": r[1], "channel": r[2], "title": r[3],
-                    "lane": r[4], "surface": r[5], "score": r[6], "views": r[7], "buzz": r[8],
-                }
-                for r in rows
-            ]
-        except sqlite3.Error:
-            pass
-        finally:
-            conn.close()
     return logs
 
 
@@ -373,7 +388,7 @@ def _collect_channels_summary(db_path: Path) -> list[dict[str, Any]]:
     reg = load_channels_registry()
     counts: dict[str, dict[str, int]] = {}
     if db_path.exists():
-        conn = sqlite3.connect(str(db_path), timeout=10)
+        conn = _open_read_conn(db_path)
         try:
             clip_cols = {r[1] for r in conn.execute("PRAGMA table_info(clips)").fetchall()}
             if "channel_id" in clip_cols:
@@ -498,7 +513,7 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                             "empty": True,
                             "task_type": task,
                             "refilling": keeper is not None,
-                            "keeper_running": bool(keeper and keeper.status.get("running")),
+                            "keeper_running": bool(keeper and keeper.snapshot_status().get("running")),
                             "pool_open": pool_open,
                         })
                     state.reserve(env["item_id"])
@@ -508,7 +523,7 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                     conn = state.conn()
                     try:
                         st = jdb.stats(conn, state.cfg())
-                        st["keeper"] = dict(state.keeper.status) if state.keeper else {"running": False, "last": None, "error": None}
+                        st["keeper"] = state.keeper.snapshot_status() if state.keeper else {"running": False, "last": None, "error": None}
                         return self._json(st)
                     finally:
                         conn.close()
@@ -576,7 +591,7 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                         "daily_target": st["daily_target"],
                         "gate": gate,
                         "pool_open": {t["task_type"]: t["pool_open"] for t in st["tasks"]},
-                        "keeper_running": bool(state.keeper and state.keeper.status.get("running")),
+                        "keeper_running": bool(state.keeper and state.keeper.snapshot_status().get("running")),
                     }
                     if client_id:
                         with state.lock:

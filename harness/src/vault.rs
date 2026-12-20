@@ -241,7 +241,9 @@ impl Vault {
                 .collect();
             if !cols.iter().any(|c| c == "channel_id") {
                 self.conn.execute(
-                    &format!("ALTER TABLE {tbl} ADD COLUMN channel_id TEXT NOT NULL DEFAULT 'primary'"),
+                    &format!(
+                        "ALTER TABLE {tbl} ADD COLUMN channel_id TEXT NOT NULL DEFAULT 'primary'"
+                    ),
                     [],
                 )?;
             }
@@ -280,6 +282,7 @@ impl Vault {
         Ok(run_id.to_string())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn append_event(
         &self,
         channel_id: &str,
@@ -476,7 +479,9 @@ impl Vault {
     }
 
     pub fn recent_runs(&self, limit: usize, channel_id: Option<&str>) -> Result<Vec<RunSummary>> {
-        let rows = if let Some(ch) = channel_id.filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("all")) {
+        let rows = if let Some(ch) =
+            channel_id.filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("all"))
+        {
             let norm = normalize_channel_id(Some(ch));
             let mut stmt = self.conn.prepare(
                 r#"
@@ -528,15 +533,24 @@ impl Vault {
         Ok(rows)
     }
 
-    pub fn count_run_packaged_clips(&self, run_id: &str, channel_id: &str) -> Result<(usize, usize)> {
+    pub fn count_run_packaged_clips(
+        &self,
+        run_id: &str,
+        channel_id: &str,
+    ) -> Result<(usize, usize)> {
         let mut stmt = self.conn.prepare(
             "SELECT duration_sec FROM lume_clip_state WHERE run_id = ?1 AND channel_id = ?2 AND stage != 'blocked_tier_c'",
         )?;
         let durs = stmt
-            .query_map(params![run_id, channel_id], |row| row.get::<_, Option<f64>>(0))?
+            .query_map(params![run_id, channel_id], |row| {
+                row.get::<_, Option<f64>>(0)
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let total = durs.len();
-        let ge60 = durs.into_iter().filter(|d| d.unwrap_or(0.0) >= 60.0).count();
+        let ge60 = durs
+            .into_iter()
+            .filter(|d| d.unwrap_or(0.0) >= 60.0)
+            .count();
         Ok((total, ge60))
     }
 }

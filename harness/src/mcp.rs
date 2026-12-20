@@ -3,7 +3,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::pipeline::{EngageInput, InspectInput, Orchestrator, PackageInput, PlanInput, PublishInput};
+use crate::pipeline::{
+    EngageInput, InspectInput, Orchestrator, PackageInput, PlanInput, PublishInput,
+};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "lume";
@@ -169,12 +171,16 @@ pub fn handle_message(root: &Path, msg: &Value) -> Option<Value> {
         "tools/call" => {
             let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             let orch = Orchestrator::new(root);
             let call_res = dispatch_tool(&orch, tool_name, args);
             match call_res {
                 Ok(val) => {
-                    let pretty = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+                    let pretty =
+                        serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
                     Some(json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -225,7 +231,10 @@ fn dispatch_tool(orch: &Orchestrator, name: &str, args: Value) -> crate::error::
             orch.engage_queue(input)
         }
         "lume_propose_clips" => {
-            let _ = orch.hub.worker().ensure_running(&orch.root, orch.policy.worker_idle_timeout_sec);
+            let _ = orch
+                .hub
+                .worker()
+                .ensure_running(&orch.root, orch.policy.worker_idle_timeout_sec);
             let mut cli = vec!["--mode".to_string(), "propose".to_string()];
             if let Some(ch) = args.get("channel_id").and_then(|v| v.as_str()) {
                 cli.push("--channel".into());
@@ -280,9 +289,13 @@ fn dispatch_tool(orch: &Orchestrator, name: &str, args: Value) -> crate::error::
             let clip_id = args.get("clip_id").and_then(|v| v.as_str());
             let channel_id = args.get("channel_id").and_then(|v| v.as_str());
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
-            Ok(serde_json::to_value(orch.vault_overview(clip_id, limit, channel_id)?)?)
+            Ok(serde_json::to_value(
+                orch.vault_overview(clip_id, limit, channel_id)?,
+            )?)
         }
-        other => Err(crate::error::LumeError::NotFound(format!("Unknown MCP tool: {other}"))),
+        other => Err(crate::error::LumeError::NotFound(format!(
+            "Unknown MCP tool: {other}"
+        ))),
     }
 }
 
@@ -304,11 +317,11 @@ pub fn run_stdio_server(root: &Path) -> i32 {
                 "error": { "code": -32700, "message": format!("Parse error: {e}") }
             })),
         };
-        if let Some(r) = resp {
-            if let Ok(out) = serde_json::to_string(&r) {
-                let _ = writeln!(stdout, "{out}");
-                let _ = stdout.flush();
-            }
+        if let Some(r) = resp
+            && let Ok(out) = serde_json::to_string(&r)
+        {
+            let _ = writeln!(stdout, "{out}");
+            let _ = stdout.flush();
         }
     }
     0

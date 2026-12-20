@@ -205,5 +205,34 @@ This section records the concrete statistical traps, `Farol 3.1` root-cause defe
 * Auto-generate `README.md` model/leaderboard tables directly from `models/registry.json` during `prism_bench.py` runs.
 * Replace hand-rolled CLI arg loops in `harness/src/main.rs` with `clap` once comfortable adding a crate dependency.
 
+---
+
+## 10. Master Step-by-Step Execution Roadmap (Milestones M0–M6 & Passive Tracks W1–W5)
+
+**Operating rule:** Execute **one milestone at a time**. Do **not** pause offline engineering waiting for new live channel posts — over 80% of the leverage is unblocked right now on existing data (`263` mature own clips, `262` Studio retention curves, `531` BR Left clips / 34 channels, `154` `Veio` episodes, `174` `Talhe` clips, `271` Judge judgments, `24` viral playbooks). Only Tracks **W1–W5** genuinely wait on live outcomes.
+
+### 10.1 Active Milestones (Accomplishments & Definition of Done)
+
+| Milestone | Status | Core Accomplishments | Definition of Done |
+| :--- | :---: | :--- | :--- |
+| **M0: Stage 0 Residuals (R1–R5)** | **DONE** | R1 `modal_teacher.py` (`max_transcript_chars=2400`, `max_len=768`, `layer_frac=0.70`, `prompt_eol`, `meta_json` cache guard); R2 `judge_app.py` (`_open_read_conn` + `PoolKeeper` lock); R3 `models.rs` (remove silent `raw_output` fallback + malformed-JSON test); R4 CI blocking (`ruff`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`); R5 `cmd_self_improve` `--train-challenger` hook writing to `data/challengers/`. | All 5 fixes merged, new unit tests pass, `audit_repo.py` ok, zero `\|\| true` bypasses in CI. |
+| **M1: `PrismBench 2.0`** | **DONE** | SQLite-unified matched Track 4 (`channel_id` + `<60s`/`>=60s` + `±14d`), Top-K Selection Yield (`NDCG@5`, Top-20% median view lift, Breakout Recall@Top-20%), Track 2B Expanding-Window Walk-Forward CV + Episode-Cluster Bootstrap CIs, Track 2C Studio Retention & High-Taste Alignment (`5s hold ρ`, `completion ρ`, `avg_watch ρ`, `survival C-index`, `saves+follows ρ`), Conformal/AURC helpers, and hardened **12-gate promotion policy**. | `prism_bench.py` reads SQLite `predictions`, writes `models/prismbench_leaderboard.json` + `REPORTS/prismbench-leaderboard.md`, fails weak/overfit baselines intentionally, and passes unit tests. |
+| **M2: `Farol 4.0-alpha` (Local `Qwen3-4B`)** | **NEXT** | Full-length `PromptEOL` + `0.60L–0.80L` layer sweep + shared `past_key_values` KV-cache (`~5×` speedup); fix 420-char rubric cutoff & trailing space + null-logit calibration; Dual-Space `N×N` Kernel Ridge (exact analytical LOO-CV); Token Surprisal/Entropy curves `S(t), H(t)`; Discrete-Time Survival Hazard head `h(t)` on `n=262` Studio curves; Split-Conformal intervals `[L_i, U_i]`. | Passes all 12 `PrismBench 2.0` gates: Walk-Forward Blind `>= 68%`, CV-to-blind gap `<= 3 pp`, Studio 5s-hold/survival C-index improves over `Farol 3.1`, Top-K Breakout Lift beats `Farol 3.1`, worker throughput `>= 3×` faster. |
+| **M3: Offline Companions** | **Queued** | `Propose 2.0` (1D DP Saliency + `LOCO` hook trim + `DPP` slate); `Veio 3.0` (`PU`-Learning + `LinUCB` + YT `MM:SS` timestamp-comment density); `Talhe 2.0` (Cut-to-Prosody Phase Alignment + Hook/Body Ratio + Prosodic Dissonance); `Quilate 2.0` (conformal-gated 3-question micro-rubric + Bradley-Terry); `Bateia 2.0` (Char-Ngram FastLinear in shared `ranker_v2.json`). | `Propose` Oracle Recall@5 improves & slate overlap drops; `Veio` `P@20 >= 95%` under PU eval; `Talhe` `ρ >= 0.30` (`n >= 100`); `Quilate` `>= 65%` on conformal-uncertain pairs with `>= 60%` latency drop; Rust/Python `Bateia` drift `< 1e-4`. |
+| **M4: Cloud Distillation (`Farol 4.0`)** | **Queued** | 7-day story-arc + creator cluster dedup on ephemeral `3k–5k` multimodal corpus; non-truncated `Muse-Glimmer-1.5-30B` + `Qwen3-Embedding-8B` + `ViT-G/14`; Pairwise Ranking Margin + Temperature-Scaled KL damped by `1 / (1 + σ_teachers)`; 10–15 physical audiovisual scalars + L2-shrunk dual-kernel fusion. | Zero story-cluster leakage verified; Walk-Forward Blind `>= 72%` (`>= 83%` on `>=60s`), Unseen BR-Left `>= 66%`, positive Episode-Cluster Bootstrap delta over `Farol 4.0-alpha`. |
+| **M5: `Lapida 2.0` & Causal Wiring** | **Queued** | Local NLI entailment factual gate; Best-of-N + DPO/`MIPROv2` grounded in real retention + `n=271` Judge preferences; JSON-Schema/CFG Constrained Decoding on Timeline DSL; offline `Faísca` reply-ranker DPO (`137` `reply_ab`); passive SQLite logging for W1, W3, and W4. | `Lapida` factual gate `> 98%`, 100% valid Timeline DSL parse rate, Judge win-rate beats `Lapida 1.2`, `reply_ranker` beats `0.6863` owner OOF, randomized flags write cleanly to SQLite. |
+| **M6: Structural Cleanup** | **Queued** | Move `~10.2 MB` float arrays out of `models/*.json` to `.npz`/`.safetensors`; extract shared `lume/` package from 59 flat scripts & retire 6 dead scripts / legacy `prism-*` names; auto-sync `README.md` from `registry.json`; migrate `main.rs` args to `clap`. | Tracked model JSON LOC drops `> 85%`, zero chain imports across old training scripts, `README.md` auto-syncs cleanly, CI passes. |
+
+### 10.2 Genuinely Data-Constrained Live Wait Tracks (Collect Passively — Never Block M2–M6)
+
+| Track | Trigger Threshold (SQLite) | What to Build When Triggered | Definition of Done |
+| :--- | :--- | :--- | :--- |
+| **W1: Intraday Velocity Forecaster** | `n >= 40` clips with `1h/3h/6h` + `7d` trajectories in `intraday_metrics` & `daily_metrics` | Hierarchical `1h/3h/6h → 7d log-views` regressor normalized by `channel_audience_analytics` active-hour splines. | OOF `6h → 7d` Spearman `ρ >= 0.75` on `PrismBench 2.0` Track 4. |
+| **W2: `Farol 4.0` Live Confirmation** | `n >= 30` newly locked `1d`/`7d` `Farol 4.0` predictions in SQLite `predictions` | Run `PrismBench 2.0` Track 4 matched-window prospective audit. | Live `1d`/`7d` EVQA and Top-20% Realized Lift outperform `Farol 3.1` & `Bateia 1.3`. |
+| **W3: CUPED Edit Experiment Readout** | `n >= 40` randomized treatment/control published pairs logged | Compute CUPED-adjusted treatment effect on 5s hold & log-views using pre-edit `Farol 4.0` as covariate. | Statistically positive CUPED 5s-hold or log-views lift (`95% CI > 0`) before scaling edits to 100%. |
+| **W4: `Faísca 2.0` Causal Uplift (CATE)** | `n >= 60` (`>= 30` control, `>= 30` treated) in `comment_experiments` | Fit `T-Learner` / `X-Learner` CATE uplift targeting persuadable commenters. | Positive Qini / AUUC on held-out randomized comment folds. |
+| **W5: Discounted Thompson / LinUCB Tuning** | `n >= 30–60` live explore/exploit slate outcomes | Tune sliding-window decay and conformal lower-bound exploration budget from realized regret. | Lower cumulative regret than pure greedy Exploit without hurting median weekly views. |
+
+
 
 

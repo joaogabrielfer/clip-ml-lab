@@ -39,7 +39,7 @@ Only ML models carry archetypes (`Lume <Archetype> <MAJOR>.<MINOR>`); everything
 ./lume studio-ingest data/staging/studio_daily.json  # ingest TikTok Studio retention & active hours
 ./lume curves           # weekly views trajectory, retention coverage & audience peak hours
 ./lume fast-score --title "..." --transcript "..." --duration 68   # <0.1ms native Rust Bateia 1.3
-./lume bench            # run 7-track zero-leakage benchmark & verify 9 promotion gates
+./lume bench            # run PrismBench 2.0 multi-track benchmark & verify 12 strict promotion gates
 ./lume cloud --model Qwen/Qwen3-Embedding-8B --gpu L40S   # free $30/mo Modal cloud extraction
 ./lume cloud-eval --slug qwen3-embedding-8b               # zero-leakage bake-off & distillation
 ./lume self-improve     # gated continuous improvement + PMDC disagreement sampling
