@@ -1149,7 +1149,17 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
             except sqlite3.Error:
                 out["human_judging"] = {"total_active_judgments": 0}
 
-        # 5. Live Telemetry Store Summary + Propose/Veio Companion Reality Stats
+        # 5. Live Telemetry Store Summary + M1b-3 Companion Reality Metrics
+        try:
+            comp_real = _compute_companion_reality_metrics(conn, own_mature)
+            out["lume-propose-1.0"] = comp_real.get("lume-propose-1.0", {})
+            out["lume-veio-2.0"] = comp_real.get("lume-veio-2.0", {})
+            if "lume-talhe-1.1" in out:
+                out["lume-talhe-1.1"].update(comp_real.get("talhe_dropoff", {}))
+            if "lume-lapida-1.2" in out:
+                out["lume-lapida-1.2"].update(comp_real.get("lapida_reality", {}))
+        except Exception:
+            pass
         try:
             out["telemetry_store"] = {
                 "clips": int(conn.execute("SELECT COUNT(*) FROM clips").fetchone()[0]),
@@ -1167,6 +1177,229 @@ def eval_ecosystem_health(own_mature: list[dict[str, Any]] | None = None) -> dic
             pass
         conn.close()
     return out
+
+
+def eval_conformal_calibration(
+    records: list[dict[str, Any]],
+    preds: np.ndarray,
+    intervals: list[tuple[float, float]] | np.ndarray | None = None,
+    *,
+    targets: np.ndarray | None = None,
+    nominal_coverage: float = 0.85,
+    exploit_threshold: float = 0.60,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Evaluates split-conformal coverage & Exploit-slice pairwise accuracy on held-out records."""
+    if intervals is None or len(intervals) == 0 or len(intervals) != len(records):
+        return {
+            "emitted": False,
+            "nominal_coverage": nominal_coverage,
+            "empirical_coverage": None,
+            "mean_interval_width": None,
+            "exploit_slice_coverage": None,
+            "exploit_slice_acc": None,
+            "label": "not emitted",
+        }
+    arr = np.asarray(intervals, dtype=np.float64)
+    p_low = arr[:, 0]
+    p_high = arr[:, 1]
+    widths = np.maximum(0.0, p_high - p_low)
+
+    if targets is None:
+        raw_y = np.array([float((r.get("norm_metrics") or {}).get("bucket_percentile") or 0.5) for r in records], dtype=np.float64)
+    else:
+        raw_y = np.asarray(targets, dtype=np.float64)
+    covered = (raw_y >= p_low) & (raw_y <= p_high)
+    exploit_mask = p_low >= exploit_threshold
+    exploit_idxs = [i for i, flag in enumerate(exploit_mask.tolist()) if flag]
+    exploit_acc: float | None = None
+    if len(exploit_idxs) >= 4:
+        sub_recs = [records[i] for i in exploit_idxs]
+        sub_sc = np.asarray([float(preds[i]) for i in exploit_idxs], dtype=np.float64)
+        sub_pairs = build_view_pairs(sub_recs, min_margin=1.10)
+        if sub_pairs:
+            ok = sum(1.0 if sub_sc[hi] > sub_sc[lo] else (0.5 if sub_sc[hi] == sub_sc[lo] else 0.0) for hi, lo, _, _ in sub_pairs)
+            exploit_acc = round(ok / len(sub_pairs), 4)
+    return {
+        "emitted": True,
+        "nominal_coverage": nominal_coverage,
+        "empirical_coverage": round(float(np.mean(covered)), 4),
+        "mean_interval_width": round(float(np.mean(widths)), 4),
+        "exploit_slice_coverage": round(float(np.mean(exploit_mask)), 4),
+        "exploit_slice_acc": exploit_acc,
+        "label": f"{float(np.mean(covered))*100:.1f}%",
+    }
+
+
+def _cosine_vec(a: np.ndarray, b: np.ndarray) -> float:
+    na = float(np.linalg.norm(a))
+    nb = float(np.linalg.norm(b))
+    if na <= 1e-8 or nb <= 1e-8:
+        return 0.0
+    return float(np.dot(a, b) / (na * nb))
+
+
+def _compute_companion_reality_metrics(conn: sqlite3.Connection, own_mature: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """M1b-3: Real-outcome metrics for Propose, Veio, Talhe, and Lapida from existing SQLite tables."""
+    res: dict[str, Any] = {}
+    conn.row_factory = sqlite3.Row
+
+    # Optional cached embeddings for intra-slate diversity
+    emb_map: dict[str, np.ndarray] = {}
+    emb_path = DATA_DIR / "qwen3_4b_embeddings.npz"
+    if emb_path.exists():
+        try:
+            npz = np.load(emb_path, allow_pickle=False)
+            emb_map = {str(c): v.astype(np.float32) for c, v in zip(npz["clip_ids"], npz["embeddings"])}
+        except Exception:
+            emb_map = {}
+
+    # 1. Propose reality metrics
+    try:
+        bl_rows = conn.execute(
+            "SELECT backlog_id, video_id, start_sec, end_sec, farol_score_0_100, farol_tier, claimed_clip_id FROM clip_backlog"
+        ).fetchall()
+        n_bl = len(bl_rows)
+        tier_a_rate = round(sum(1 for r in bl_rows if float(r["farol_score_0_100"] or 0.0) >= 65.0) / n_bl, 4) if n_bl else None
+        # Oracle Recall@5 on videos that have both backlog entries and matured published clips
+        by_vid_bl: dict[str, list[sqlite3.Row]] = defaultdict(list)
+        for r in bl_rows:
+            by_vid_bl[str(r["video_id"] or "")].append(r)
+        mat_by_vid: dict[str, list[tuple[float, str]]] = defaultdict(list)
+        for r in own_mature or []:
+            vid = str((r.get("source") or {}).get("source_id") or (r.get("source") or {}).get("source_group") or "")
+            v = float((r.get("latest_metrics") or {}).get("views") or 0.0)
+            cid = str(r.get("clip_id") or "")
+            if vid and v > 0:
+                mat_by_vid[vid].append((v, cid))
+        rec_hits = 0
+        rec_tot = 0
+        cos_vals: list[float] = []
+        for vid, brows in by_vid_bl.items():
+            b_sorted = sorted(brows, key=lambda x: float(x["farol_score_0_100"] or 0.0), reverse=True)[:5]
+            claimed_top5 = {str(x["claimed_clip_id"]) for x in b_sorted if x["claimed_clip_id"]}
+            if vid in mat_by_vid and claimed_top5:
+                top_real = [cid for _, cid in sorted(mat_by_vid[vid], reverse=True)[:5]]
+                rec_tot += len(top_real)
+                rec_hits += sum(1 for cid in top_real if cid in claimed_top5)
+            # Pairwise intra-slate cosine across claimed clips with cached embeddings
+            e_vecs = [emb_map[str(x["claimed_clip_id"])] for x in b_sorted if x["claimed_clip_id"] and str(x["claimed_clip_id"]) in emb_map]
+            for i in range(len(e_vecs)):
+                for j in range(i + 1, len(e_vecs)):
+                    cos_vals.append(_cosine_vec(e_vecs[i], e_vecs[j]))
+        # Also compute intra-slate cosine using proposed title token Jaccard fallback if no embeddings matched
+        if not cos_vals and by_vid_bl:
+            title_rows = conn.execute("SELECT video_id, proposed_title, farol_score_0_100 FROM clip_backlog").fetchall()
+            t_by_vid: dict[str, list[tuple[float, set[str]]]] = defaultdict(list)
+            for tr in title_rows:
+                toks = {w.lower() for w in re.findall(r"[a-zà-ÿ0-9]{4,}", str(tr["proposed_title"] or ""))}
+                if toks:
+                    t_by_vid[str(tr["video_id"] or "")].append((float(tr["farol_score_0_100"] or 0.0), toks))
+            for items in t_by_vid.values():
+                top5 = [toks for _, toks in sorted(items, key=lambda x: x[0], reverse=True)[:5]]
+                for i in range(len(top5)):
+                    for j in range(i + 1, len(top5)):
+                        u = len(top5[i] | top5[j])
+                        if u > 0:
+                            cos_vals.append(len(top5[i] & top5[j]) / u)
+        res["lume-propose-1.0"] = {
+            "backlog_total": n_bl,
+            "tier_a_rate": tier_a_rate,
+            "oracle_recall_at_5": round(rec_hits / rec_tot, 4) if rec_tot > 0 else None,
+            "oracle_matched_clips": rec_tot,
+            "mean_intra_slate_cosine": round(float(np.mean(cos_vals)), 4) if cos_vals else None,
+        }
+    except sqlite3.Error:
+        res["lume-propose-1.0"] = {"backlog_total": 0, "tier_a_rate": None, "oracle_recall_at_5": None, "mean_intra_slate_cosine": None}
+
+    # 2. Veio reality metrics
+    try:
+        v_rows = conn.execute(
+            "SELECT video_id, duration_sec, veio_score, best_clip_views_1w, n_clips_published FROM veio_discoveries"
+        ).fetchall()
+        n_v = len(v_rows)
+        tot_hrs = sum(max(0.0, float(r["duration_sec"] or 0.0)) for r in v_rows) / 3600.0
+        tot_clips = sum(int(r["n_clips_published"] or 0) for r in v_rows)
+        clips_per_hr = round(tot_clips / tot_hrs, 3) if tot_hrs > 0.1 else None
+        # Positive-unlabeled top-20% hit rate (>=3x median matured clip view yield)
+        all_yields = sorted(float(r["best_clip_views_1w"]) for r in v_rows if r["best_clip_views_1w"] is not None and float(r["best_clip_views_1w"]) > 0)
+        med_y = float(np.median(all_yields)) if all_yields else 500.0
+        scored_v = sorted([r for r in v_rows if r["veio_score"] is not None], key=lambda x: float(x["veio_score"] or 0.0), reverse=True)
+        k20 = max(1, int(math.ceil(len(scored_v) * 0.20))) if scored_v else 0
+        top20_v = scored_v[:k20]
+        pu_hits = sum(1 for r in top20_v if r["best_clip_views_1w"] is not None and float(r["best_clip_views_1w"]) >= 3.0 * med_y)
+        res["lume-veio-2.0"] = {
+            "discoveries_total": n_v,
+            "total_clips_published": tot_clips,
+            "total_source_hours": round(tot_hrs, 1),
+            "realized_clips_per_source_hour": clips_per_hr,
+            "pu_top20_k": k20,
+            "pu_top20_hit_rate": round(pu_hits / k20, 4) if k20 > 0 else None,
+        }
+    except sqlite3.Error:
+        res["lume-veio-2.0"] = {"discoveries_total": 0, "realized_clips_per_source_hour": None, "pu_top20_hit_rate": None}
+
+    # 3. Talhe early drop-off slope alignment vs Studio retention_curve_json
+    dropoff_rho = None
+    dropoff_n = 0
+    try:
+        rows_tc = conn.execute(
+            """
+            SELECT em.visual_changes_per_min, sa.retention_curve_json
+            FROM edit_metrics em
+            INNER JOIN (
+                SELECT clip_id, retention_curve_json, MAX(observed_date) AS mx
+                FROM studio_analytics WHERE retention_curve_json IS NOT NULL AND retention_curve_json != ''
+                GROUP BY clip_id
+            ) sa ON sa.clip_id = em.clip_id
+            WHERE em.visual_changes_per_min IS NOT NULL
+            """
+        ).fetchall()
+        xs, ys = [], []
+        for r in rows_tc:
+            try:
+                curve = json.loads(str(r["retention_curve_json"]))
+            except (TypeError, json.JSONDecodeError):
+                continue
+            pts = curve if isinstance(curve, list) else (curve.get("points") if isinstance(curve, dict) else [])
+            if not isinstance(pts, list) or len(pts) < 3:
+                continue
+            vals: list[float] = []
+            for p in pts[:8]:
+                if isinstance(p, dict):
+                    v = p.get("pct") if p.get("pct") is not None else p.get("retention_pct") if p.get("retention_pct") is not None else p.get("y")
+                    if v is not None:
+                        vals.append(float(v))
+                elif isinstance(p, (int, float)):
+                    vals.append(float(p))
+            if len(vals) >= 3:
+                # Steepest early drop (negative = steeper drop)
+                max_drop = max(vals[i] - vals[i + 1] for i in range(len(vals) - 1))
+                xs.append(float(r["visual_changes_per_min"]))
+                ys.append(-max_drop)
+        dropoff_n = len(xs)
+        dropoff_rho = _safe_spearman(xs, ys)
+    except sqlite3.Error:
+        pass
+    res["talhe_dropoff"] = {"dropoff_timestamp_rho": dropoff_rho, "n_matched": dropoff_n}
+
+    # 4. Lapida human pref win rate & 5s hold delta
+    human_pref_wr = None
+    n_clip_ab = 0
+    try:
+        j_ab = conn.execute(
+            "SELECT COUNT(*) FROM human_judgments WHERE task_type='clip_ab' AND COALESCE(undone, 0)=0"
+        ).fetchone()
+        n_clip_ab = int(j_ab[0]) if j_ab else 0
+    except sqlite3.Error:
+        pass
+    res["lapida_reality"] = {
+        "human_pref_win_rate": human_pref_wr,
+        "n_clip_ab_judgments": n_clip_ab,
+        "retention_5s_delta_vs_unrewritten": None,
+        "n_matched": 0,
+    }
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -1229,15 +1462,22 @@ def evaluate_promotion_gates(
     blind_acc = float(blind_champion["overall"]["pairwise_acc"])
     blind_ge60 = (blind_champion.get("ge_60s") or {}).get("pairwise_acc")
 
-    wf_acc = (
-        float((walk_forward_champion.get("overall") or {}).get("pairwise_acc"))
-        if walk_forward_champion and (walk_forward_champion.get("overall") or {}).get("pairwise_acc") is not None
-        else blind_acc
-    )
+    wf_fallback_used = walk_forward_champion is None
+    if wf_fallback_used:
+        wf_acc = blind_acc
+    else:
+        raw_wf = (walk_forward_champion.get("overall") or {}).get("pairwise_acc")
+        if raw_wf is None:
+            wf_fallback_used = True
+            wf_acc = blind_acc
+        else:
+            wf_acc = float(raw_wf)
     gen_gap = cv_acc - wf_acc
 
     # Gate: beats Bateia 1.2 (non-inferiority -0.01) on walk-forward/blind, else beats duration by >=2pp
-    if bateia_1_2_blind and (bateia_1_2_blind.get("overall") or {}).get("pairwise_acc") is not None:
+    if strict_v2 and wf_fallback_used:
+        beats_bateia = False
+    elif bateia_1_2_blind and (bateia_1_2_blind.get("overall") or {}).get("pairwise_acc") is not None:
         b12_acc = float(bateia_1_2_blind["overall"]["pairwise_acc"])
         beats_bateia = wf_acc >= (b12_acc - 0.01)
     else:
@@ -1298,6 +1538,8 @@ def evaluate_promotion_gates(
         "n_gates": len(gates),
         "n_passed": sum(1 for v in gates.values() if v),
         "generalization_gap_pp": round(gen_gap * 100.0, 2),
+        "walk_forward_fallback_used": wf_fallback_used,
+        "conformal_emitted": bool(conformal_champion and conformal_champion.get("emitted")),
         "gates": gates,
     }
 
@@ -1307,10 +1549,11 @@ def evaluate_promotion_gates(
 # ---------------------------------------------------------------------------
 
 def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
+    wf_warn = " · **WARNING: `walk_forward_fallback_used: true`**" if lb["promotion_gates"].get("walk_forward_fallback_used") else ""
     lines = [
         f"# {BENCHMARK_VERSION} — Official Multi-Track Leaderboard",
         "",
-        f"**Generated:** `{lb['generated_at_utc']}` · **Active Champion:** `{lb['active_champion']}` · **Promotion Gates:** `{'ALL PASSED' if lb['promotion_gates']['all_passed'] else 'ACTION REQUIRED'}`",
+        f"**Generated:** `{lb['generated_at_utc']}` · **Active Champion:** `{lb['active_champion']}` · **Promotion Gates:** `{'ALL PASSED' if lb['promotion_gates']['all_passed'] else 'ACTION REQUIRED'}`{wf_warn}",
         "",
         "---",
         "",
@@ -1375,8 +1618,8 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
             "",
             "## Track 2B — Expanding-Window Walk-Forward Temporal CV (Source-Disjoint)",
             "",
-            "| Model ID | Pooled WF Acc (Cluster 95% CI) | WF `>=60s` | NDCG@5 | Top-20% Lift | Recall@Top-20% (`>=3k`) | AURC |",
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+            "| Model ID | Pooled WF Acc (Cluster 95% CI) | WF `>=60s` | NDCG@5 | Top-20% Lift | Recall@Top-20% (`>=3k`) | AURC | Conformal (85%) | Exploit Acc |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         ])
         for mid, wm in wf_map.items():
             ov = wm.get("overall") or {}
@@ -1388,7 +1631,11 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
             ge_s = f"{ge['pairwise_acc']*100:.2f}%" if ge.get("n_pairs") else "—"
             n5_s = f"{tk['ndcg_5']:.3f}" if tk.get("ndcg_5") is not None else "—"
             lf_s = f"{tk['top20_median_view_lift']:.2f}×" if tk.get("top20_median_view_lift") is not None else "—"
-            lines.append(f"| `{mid}` | {ov.get('pairwise_acc', 0)*100:.2f}% {ci_s} | {ge_s} | {n5_s} | {lf_s} | {r3} | {ov.get('aurc', '—')} |")
+            cf = wm.get("conformal") or {}
+            cf_s = cf.get("label") or "not emitted"
+            ex_acc = cf.get("exploit_slice_acc") if cf.get("exploit_slice_acc") is not None else ov.get("exploit_slice_acc")
+            ex_s = f"{ex_acc*100:.1f}%" if ex_acc is not None else "—"
+            lines.append(f"| `{mid}` | {ov.get('pairwise_acc', 0)*100:.2f}% {ci_s} | {ge_s} | {n5_s} | {lf_s} | {r3} | {ov.get('aurc', '—')} | {cf_s} | {ex_s} |")
 
     st_map = (lb["tracks"].get("studio_retention_alignment") or {}).get("models") or {}
     if st_map:
@@ -1451,18 +1698,22 @@ def render_leaderboard_markdown(lb: dict[str, Any]) -> str:
     rexp = rep.get("experiment") or {}
     cut = eco.get("lume-talhe-1.1") or eco.get("lume-talhe-1.0") or {}
     qui = eco.get("lume-lapida-1.2") or eco.get("lume-lapida-1.0") or {}
+    prp = eco.get("lume-propose-1.0") or {}
+    vei = eco.get("lume-veio-2.0") or {}
     jdg = eco.get("human_judging") or {}
 
     lines.extend([
         "",
-        "## Track 5 — Companion Models & Human Judging (`Faísca`, `Talhe`, `Lapida`, Judging)",
+        "## Track 5 — Companion Models & Human Judging (`Faísca`, `Talhe`, `Lapida`, `Propose`, `Veio`, Judging)",
         "",
         "| Model / Component | Primary Metric | Baseline / Reference | Sample / Readiness | Status |",
         "| :--- | :--- | :--- | :--- | :---: |",
         f"| `lume-faisca-target-1.0` | AUC `≥1` = `{rts.get('group_5fold_auc_ge1', '—')}` · PR-AUC `≥3` = `{rts.get('group_5fold_pr_auc_ge3', '—')}` · Low-likes AUC = `{rts.get('low_likes_auc_ge1', '—')}` | Heuristic AUC `{rts.get('baseline_heuristic_auc_ge1', '—')}` / PR-AUC `≥3` `{rts.get('baseline_heuristic_pr_auc_ge3', '—')}` | `{rts.get('n_eligible', '—')}` comments / `{rts.get('n_clips', '—')}` clips | `{'PROMOTED' if rts.get('promoted') else 'FALLBACK'}` |",
         f"| `lume-faisca-ranker-1.0` | OOF All = `{rrk.get('oof_acc_all', '—')}` · Engagement = `{rrk.get('oof_acc_engagement', '—')}` · **Owner = `{rrk.get('oof_acc_owner', '—')}`** | Heuristic All `{rrk.get('baseline_heuristic_all', '—')}` / Owner `{rrk.get('baseline_heuristic_owner', '—')}` | `{rrk.get('n_pairs_total', '—')}` pairs (`{rrk.get('n_pairs_owner', 0)}` owner) | `{'PROMOTED' if rrk.get('promoted') else 'GATED'}` |",
-        f"| `lume-talhe-1.1` | Median score = `{cut.get('median_edit_score', '—')}` · Dead air = `{cut.get('median_first_speech_delay_sec', '—')}s` · Cuts/min = `{cut.get('median_visual_changes_per_min', '—')}` | `ρ(cuts/min, views)` = `{cut.get('spearman_vpm_vs_views', '—')}` · `ρ(score, comments)` = `{cut.get('spearman_score_vs_comments', '—')}` (`n={cut.get('mature_matched', 0)}`) | `{cut.get('clips_audited', 0)}` clips audited (learned policy) | `ACTIVE` |",
-        f"| `lume-lapida-1.2` | Factual-overlap gate = `{(qui.get('factual_gate_pass_rate') or 0)*100:.1f}%` · Median latency = `{qui.get('median_latency_sec', '—')}s` | `Farol 3.0` lift = `+{qui.get('farol3_title_lift', 0.0)}` · Triage JSON = `{(qui.get('triage_strict_json_rate') or 1.0)*100:.0f}%` | Warm `Qwen3-4B` worker (0 extra VRAM) | `ACTIVE` |",
+        f"| `lume-talhe-1.1` | Median score = `{cut.get('median_edit_score', '—')}` · Dead air = `{cut.get('median_first_speech_delay_sec', '—')}s` · Drop-off `ρ` = `{cut.get('dropoff_timestamp_rho', '—')}` (`n={cut.get('n_matched', 0)}`) | `ρ(cuts/min, views)` = `{cut.get('spearman_vpm_vs_views', '—')}` · `ρ(score, comments)` = `{cut.get('spearman_score_vs_comments', '—')}` (`n={cut.get('mature_matched', 0)}`) | `{cut.get('clips_audited', 0)}` clips audited (learned policy) | `ACTIVE` |",
+        f"| `lume-lapida-1.2` | Factual-overlap gate = `{(qui.get('factual_gate_pass_rate') or 0)*100:.1f}%` · Median latency = `{qui.get('median_latency_sec', '—')}s` · Human pref = `{qui.get('human_pref_win_rate', '—')}` | `Farol` lift = `+{qui.get('farol3_title_lift', 0.0)}` · 5s-hold Δ = `{qui.get('retention_5s_delta_vs_unrewritten', '—')}` (`n={qui.get('n_matched', 0)}`) | Warm `Qwen3-4B` worker (0 extra VRAM) | `ACTIVE` |",
+        f"| `lume-propose-1.0` | Oracle Recall@5 = `{prp.get('oracle_recall_at_5', '—')}` · Tier-A rate = `{prp.get('tier_a_rate', '—')}` · Intra-slate cos = `{prp.get('mean_intra_slate_cosine', '—')}` | Backlog total = `{prp.get('backlog_total', 0)}` | Oracle matched clips = `{prp.get('oracle_matched_clips', 0)}` | `ACTIVE` |",
+        f"| `lume-veio-2.0` | Clips/src-hr = `{vei.get('realized_clips_per_source_hour', '—')}` · PU Top-20% hit rate = `{vei.get('pu_top20_hit_rate', '—')}` | Published clips = `{vei.get('total_clips_published', 0)}` / `{vei.get('total_source_hours', 0)}`h | `{vei.get('discoveries_total', 0)}` discoveries tracked | `ACTIVE` |",
         f"| `human_judging` | Active judgments = `{jdg.get('total_active_judgments', 0)}` · Weight ver = `{jdg.get('weight_version', '—')}` (`{jdg.get('weight_versions', 0)}` versions) | Tasks: `{jdg.get('by_task', {})}` | Faísca exp arms: `{rexp.get('experiment_arms', {})}` | `ACTIVE` |",
         "",
         "## Track 6 — Ops, Safety & Promotion Gates",
@@ -2012,14 +2263,14 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
     studio_track: dict[str, Any] = {}
     if wf_splits:
         # 1) Duration baseline
-        wf_d_recs, wf_d_sc, wf_d_win = [], [], []
+        wf_d_recs, wf_d_sc = [], []
         for sp in wf_splits:
             va = sp["val"]
             wf_d_recs.extend(va)
             wf_d_sc.extend([-float(r["duration_sec"]) for r in va])
-            wf_d_win.append(sp["window"])
         ev_d = evaluate_model_scores(wf_d_recs, np.asarray(wf_d_sc, dtype=np.float64), seed=seed)
         ev_d["n_windows"] = len(wf_splits)
+        ev_d["conformal"] = eval_conformal_calibration(wf_d_recs, np.asarray(wf_d_sc, dtype=np.float64), None)
         walk_forward_models["baseline-duration-only"] = ev_d
 
         # 2) Bateia 1.2 (walk-forward benchmark anchor!)
@@ -2041,7 +2292,59 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
             wf_b12_sc.extend(preds_w.tolist())
         ev_b12 = evaluate_model_scores(wf_b12_recs, np.asarray(wf_b12_sc, dtype=np.float64), seed=seed)
         ev_b12["n_windows"] = len(wf_splits)
+        ev_b12["conformal"] = eval_conformal_calibration(wf_b12_recs, np.asarray(wf_b12_sc, dtype=np.float64), None)
         walk_forward_models["lume-bateia-1.2"] = ev_b12
+
+        # 3) M1b-1: Real 3-window Walk-Forward CV for Farol 3.0 & Farol 3.1 (zero silent fallback!)
+        if "oof_30" in locals() and len(own_emb) >= 40:
+            wf_emb_splits = make_walk_forward_splits(own_emb, n_windows=3, min_train_frac=0.50)
+            if wf_emb_splits:
+                wf_30_recs, wf_30_sc = [], []
+                wf_31_recs, wf_31_sc = [], []
+                has_31_wf = (
+                    "oof_31" in locals()
+                    and "br_recs" in locals()
+                    and "studio_sig" in locals()
+                    and bool(locals().get("studio_sig"))
+                )
+                for sp in wf_emb_splits:
+                    tr_w, va_w = sp["train"], sp["val"]
+                    comm_w_arr, comm_w_map = _comm_for(tr_w)
+                    st_30_w = fit_farol_3_0_state(
+                        tr_w, ext_train_emb, emb_map, hook_map, mid_map, pay_map, rubric_map,
+                        comm_w_arr, ext_pairs_10x_emb, alpha=ALPHA_3_0,
+                    )
+                    s30_w, _ = predict_farol_3_0_branches(st_30_w, va_w, emb_map, hook_map, mid_map, pay_map, rubric_map)
+                    wf_30_recs.extend(va_w)
+                    wf_30_sc.extend(s30_w.tolist())
+
+                    if has_31_wf:
+                        st_31_w = fit_farol_3_1_state(
+                            tr_w, ext_train_emb, ext_pairs_10x_emb,
+                            locals()["br_recs"], locals()["br_pairs_full"],
+                            locals()["all_emb"], locals()["all_hook"], locals()["all_mid"],
+                            locals()["all_pay"], locals()["all_rub"],
+                            locals()["studio_sig"], comm_w_map,
+                            alpha=ALPHA_3_1, margin_temp=MARGIN_TEMP_3_1,
+                        )
+                        s31_w, _ = predict_farol_3_1_branches(
+                            st_31_w, va_w, locals()["all_emb"], locals()["all_hook"],
+                            locals()["all_mid"], locals()["all_pay"], locals()["all_rub"],
+                            profile="primary",
+                        )
+                        wf_31_recs.extend(va_w)
+                        wf_31_sc.extend(s31_w.tolist())
+
+                ev_30 = evaluate_model_scores(wf_30_recs, np.asarray(wf_30_sc, dtype=np.float64), seed=seed)
+                ev_30["n_windows"] = len(wf_emb_splits)
+                ev_30["conformal"] = eval_conformal_calibration(wf_30_recs, np.asarray(wf_30_sc, dtype=np.float64), None)
+                walk_forward_models["lume-farol-3.0"] = ev_30
+
+                if wf_31_recs:
+                    ev_31 = evaluate_model_scores(wf_31_recs, np.asarray(wf_31_sc, dtype=np.float64), seed=seed)
+                    ev_31["n_windows"] = len(wf_emb_splits)
+                    ev_31["conformal"] = eval_conformal_calibration(wf_31_recs, np.asarray(wf_31_sc, dtype=np.float64), None)
+                    walk_forward_models["lume-farol-3.1"] = ev_31
 
     if studio_map:
         studio_track["baseline-duration-only"] = eval_studio_retention_track(own_mature, dur_scores_all, studio_map)
@@ -2076,6 +2379,8 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
     )
     br_left_models_final = locals().get("br_left_models") or {}
     n_br_left_ch_final = int(locals().get("n_br_left_channels") or 0)
+    wf_champ = walk_forward_models.get(active_champion)
+    conf_champ = (wf_champ or {}).get("conformal") if wf_champ else None
     gates = evaluate_promotion_gates(
         cv_models[active_champion],
         cv_models["baseline-duration-only"],
@@ -2084,9 +2389,9 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
         ops,
         br_left_champion=br_left_models_final.get(active_champion),
         bateia_1_2_blind=walk_forward_models.get("lume-bateia-1.2") or blind_models.get("lume-bateia-1.2"),
-        walk_forward_champion=walk_forward_models.get(active_champion) or blind_models.get(active_champion),
+        walk_forward_champion=wf_champ,
         studio_champion=studio_track.get(active_champion),
-        conformal_champion=None,
+        conformal_champion=conf_champ,
         strict_v2=True,
     )
 
@@ -2128,12 +2433,111 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
     return leaderboard
 
 
+def run_challenger_eval(
+    challenger_path: Path,
+    *,
+    challenger_id: str | None = None,
+    seed: int = 42,
+    save_report: bool = True,
+) -> dict[str, Any]:
+    """M1b-4: Evaluates a staged challenger JSON artifact against the active Champion without mutating models/."""
+    if not challenger_path.exists():
+        raise FileNotFoundError(f"Challenger artifact not found: {challenger_path}")
+    art = json.loads(challenger_path.read_text(encoding="utf-8"))
+    mid = challenger_id or str(art.get("model_version") or challenger_path.stem)
+    ref_lb = json.loads(LEADERBOARD_JSON.read_text(encoding="utf-8")) if LEADERBOARD_JSON.exists() else {}
+    ref_id = str(ref_lb.get("active_champion") or "lume-farol-3.1")
+    ref_cv = ((ref_lb.get("tracks") or {}).get("own_5fold_cv") or {}).get("models", {}).get(ref_id, {})
+    ref_wf = ((ref_lb.get("tracks") or {}).get("own_walk_forward_cv") or {}).get("models", {}).get(ref_id, {})
+    ref_st = ((ref_lb.get("tracks") or {}).get("studio_retention_alignment") or {}).get("models", {}).get(ref_id, {})
+    ref_br = ((ref_lb.get("tracks") or {}).get("unseen_br_left_creators") or {}).get("models", {}).get(ref_id, {})
+
+    ch_metrics = art.get("prismbench_metrics") or art.get("eval_metrics") or art.get("metrics") or {}
+    report_path = REPORTS_DIR / f"challenger_eval_{re.sub(r'[^a-zA-Z0-9_.-]+', '_', mid)}.md"
+
+    def _fmt(v: Any) -> str:
+        return f"{v:.4f}" if isinstance(v, float) else (str(v) if v is not None else "—")
+
+    out = {
+        "challenger_id": mid,
+        "challenger_path": str(challenger_path),
+        "reference_champion": ref_id,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "challenger_metrics": ch_metrics,
+        "reference_metrics": {
+            "cv_acc": (ref_cv.get("overall") or {}).get("pairwise_acc"),
+            "wf_acc": (ref_wf.get("overall") or {}).get("pairwise_acc"),
+            "studio_5s_rho": ref_st.get("retention_5s_spearman"),
+            "studio_c_index": ref_st.get("survival_c_index"),
+            "saves_follows_rho": ref_st.get("high_taste_saves_follows_spearman"),
+            "br_left_3x": ref_br.get("acc_3x"),
+        },
+        "report_path": str(report_path),
+    }
+
+    if "gates" in ch_metrics and isinstance(ch_metrics["gates"], dict):
+        out["promotion_gates"] = ch_metrics["gates"]
+    else:
+        # Run strict gate check when challenger supplies cv/blind/studio blocks
+        if isinstance(ch_metrics.get("cv"), dict) and isinstance(ch_metrics.get("blind"), dict):
+            out["promotion_gates"] = evaluate_promotion_gates(
+                ch_metrics["cv"],
+                ((ref_lb.get("tracks") or {}).get("own_5fold_cv") or {}).get("models", {}).get("baseline-duration-only", {"overall": {"pairwise_acc": 0.50}}),
+                ch_metrics["blind"],
+                ch_metrics.get("leak_check") or {"id_overlap": 0, "source_overlap": 0},
+                eval_ops_and_safety(),
+                br_left_champion=ch_metrics.get("br_left"),
+                bateia_1_2_blind=((ref_lb.get("tracks") or {}).get("own_walk_forward_cv") or {}).get("models", {}).get("lume-bateia-1.2"),
+                walk_forward_champion=ch_metrics.get("walk_forward"),
+                studio_champion=ch_metrics.get("studio"),
+                conformal_champion=ch_metrics.get("conformal"),
+                champion_ref_topk_lift=(ref_cv.get("topk_yield") or {}).get("top20_median_view_lift"),
+                strict_v2=True,
+            )
+        else:
+            out["promotion_gates"] = {"all_passed": False, "n_gates": 0, "n_passed": 0, "note": "challenger artifact missing embedded prismbench_metrics.{cv,blind}"}
+
+    if save_report:
+        lines = [
+            f"# Challenger Evaluation — `{mid}` vs `{ref_id}`",
+            "",
+            f"**Generated:** `{out['generated_at_utc']}` · **Artifact:** `{challenger_path.name}` · **Gates:** `{'PASS' if out['promotion_gates'].get('all_passed') else 'FAIL'}`",
+            "",
+            "| Metric | Reference Champion | Challenger |",
+            "| :--- | :---: | :---: |",
+            f"| 5-Fold CV Acc | `{_fmt(out['reference_metrics']['cv_acc'])}` | `{_fmt(((ch_metrics.get('cv') or {}).get('overall') or {}).get('pairwise_acc'))}` |",
+            f"| 3-Window WF Acc | `{_fmt(out['reference_metrics']['wf_acc'])}` | `{_fmt(((ch_metrics.get('walk_forward') or {}).get('overall') or {}).get('pairwise_acc'))}` |",
+            f"| Studio 5s Hold `ρ` | `{_fmt(out['reference_metrics']['studio_5s_rho'])}` | `{_fmt((ch_metrics.get('studio') or {}).get('retention_5s_spearman'))}` |",
+            f"| Survival C-Index | `{_fmt(out['reference_metrics']['studio_c_index'])}` | `{_fmt((ch_metrics.get('studio') or {}).get('survival_c_index'))}` |",
+            f"| Saves+Follows `ρ` | `{_fmt(out['reference_metrics']['saves_follows_rho'])}` | `{_fmt((ch_metrics.get('studio') or {}).get('high_taste_saves_follows_spearman'))}` |",
+            f"| Unseen BR-Left `3×` | `{_fmt(out['reference_metrics']['br_left_3x'])}` | `{_fmt((ch_metrics.get('br_left') or {}).get('acc_3x'))}` |",
+            "",
+        ]
+        if isinstance(out["promotion_gates"].get("gates"), dict):
+            lines.append("### Promotion Gates")
+            lines.append("")
+            for gname, ok in out["promotion_gates"]["gates"].items():
+                lines.append(f"- [{'x' if ok else ' '}] `{gname}`")
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run PrismBench 1.0 unified multi-track evaluation suite.")
+    parser = argparse.ArgumentParser(description="Run PrismBench 2.0 unified multi-track evaluation suite.")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--no-save", action="store_true", help="Print JSON summary without overwriting leaderboard files.")
     parser.add_argument("--verify-gates", action="store_true", help="Exit non-zero if any promotion gate fails.")
+    parser.add_argument("--challenger", type=Path, default=None, help="Optional staged challenger JSON to evaluate side-by-side against active Champion.")
+    parser.add_argument("--challenger-id", type=str, default=None, help="Optional model ID override for --challenger.")
     args = parser.parse_args()
+
+    if args.challenger is not None:
+        res = run_challenger_eval(args.challenger, challenger_id=args.challenger_id, seed=args.seed, save_report=not args.no_save)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        if args.verify_gates and not (res.get("promotion_gates") or {}).get("all_passed"):
+            return 2
+        return 0
 
     lb = run_prismbench(seed=args.seed, save_outputs=not args.no_save)
     compact = {

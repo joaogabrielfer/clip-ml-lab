@@ -1,6 +1,6 @@
 # PrismBench 2.0 — Official Multi-Track Leaderboard
 
-**Generated:** `2026-12-20T15:41:54.468099+00:00` · **Active Champion:** `lume-farol-3.1` · **Promotion Gates:** `ACTION REQUIRED`
+**Generated:** `2026-12-20T16:39:23.613995+00:00` · **Active Champion:** `lume-farol-3.1` · **Promotion Gates:** `ACTION REQUIRED`
 
 ---
 
@@ -23,10 +23,12 @@
 
 ## Track 2B — Expanding-Window Walk-Forward Temporal CV (Source-Disjoint)
 
-| Model ID | Pooled WF Acc (Cluster 95% CI) | WF `>=60s` | NDCG@5 | Top-20% Lift | Recall@Top-20% (`>=3k`) | AURC |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `baseline-duration-only` | 51.60% [48.5%, 54.9%] | 50.35% | 0.499 | 1.13× | 0.0% | 0.4869 |
-| `lume-bateia-1.2` | 57.89% [54.3%, 61.3%] | 60.74% | 0.424 | 1.22× | 50.0% | 0.3867 |
+| Model ID | Pooled WF Acc (Cluster 95% CI) | WF `>=60s` | NDCG@5 | Top-20% Lift | Recall@Top-20% (`>=3k`) | AURC | Conformal (85%) | Exploit Acc |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `baseline-duration-only` | 51.60% [48.5%, 54.9%] | 50.35% | 0.499 | 1.13× | 0.0% | 0.4869 | not emitted | 50.7% |
+| `lume-bateia-1.2` | 57.89% [54.3%, 61.3%] | 60.74% | 0.424 | 1.22× | 50.0% | 0.3867 | not emitted | 63.7% |
+| `lume-farol-3.0` | 67.31% [63.2%, 71.4%] | 79.30% | 0.525 | 1.22× | 50.0% | 0.207 | not emitted | 78.8% |
+| `lume-farol-3.1` | 69.66% [65.5%, 73.7%] | 79.03% | 0.523 | 1.40× | 50.0% | 0.1624 | not emitted | 82.1% |
 
 ## Track 2C — TikTok Studio Retention & High-Taste Multi-Objective Alignment
 
@@ -58,23 +60,25 @@
 | Model ID | Logged (SQLite) | Locked `1d` | `1d` Matched Pairwise (`>=2×`) | `1d` EVQA | `1d` Top-20% Lift | Locked `3d` | Locked `1w` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `lume-bateia-1.2` | `37` (`37`) | `36` | 62.6% (`n=182`) | +0.2485 | 0.97× | `0` | `36` |
-| `lume-bateia-1.3` | `268` (`265`) | `160` | 63.9% (`n=4223`) | +0.3755 | 2.19× | `0` | `27` |
+| `lume-bateia-1.3` | `273` (`265`) | `160` | 63.9% (`n=4223`) | +0.3755 | 2.19× | `0` | `27` |
 | `lume-farol-2.0` | `33` (`33`) | `32` | 65.0% (`n=137`) | +0.4060 | 1.57× | `0` | `32` |
 | `lume-farol-2.1` | `4` (`4`) | `4` | 0.0% (`n=1`) | -0.4740 | — | `0` | `4` |
 | `lume-farol-2.3` | `28` (`28`) | `18` | 30.4% (`n=23`) | -0.0899 | 1.04× | `0` | `18` |
 | `lume-farol-3.0` | `142` (`142`) | `102` | 55.5% (`n=1667`) | +0.1864 | 3.97× | `0` | `9` |
-| `lume-farol-3.1` | `98` (`95`) | `40` | 46.9% (`n=245`) | -0.0075 | 1.62× | `0` | `0` |
+| `lume-farol-3.1` | `103` (`95`) | `40` | 46.9% (`n=245`) | -0.0075 | 1.62× | `0` | `0` |
 | `lume-quilate-1.0` | `9` (`9`) | `9` | 75.0% (`n=6`) | +0.4261 | 1.66× | `0` | `9` |
 | `v2.0_embedding_probe` | `3` (`3`) | `3` | — | +0.9094 | — | `0` | `3` |
 
-## Track 5 — Companion Models & Human Judging (`Faísca`, `Talhe`, `Lapida`, Judging)
+## Track 5 — Companion Models & Human Judging (`Faísca`, `Talhe`, `Lapida`, `Propose`, `Veio`, Judging)
 
 | Model / Component | Primary Metric | Baseline / Reference | Sample / Readiness | Status |
 | :--- | :--- | :--- | :--- | :---: |
 | `lume-faisca-target-1.0` | AUC `≥1` = `0.7285` · PR-AUC `≥3` = `0.4841` · Low-likes AUC = `0.5871` | Heuristic AUC `0.7399` / PR-AUC `≥3` `0.3204` | `469` comments / `56` clips | `PROMOTED` |
 | `lume-faisca-ranker-1.0` | OOF All = `0.6004` · Engagement = `0.5981` · **Owner = `0.6863`** | Heuristic All `0.5896` / Owner `0.5882` | `1987` pairs (`51` owner) | `PROMOTED` |
-| `lume-talhe-1.1` | Median score = `82.0` · Dead air = `0.05s` · Cuts/min = `8.8` | `ρ(cuts/min, views)` = `0.148` · `ρ(score, comments)` = `0.0578` (`n=116`) | `253` clips audited (learned policy) | `ACTIVE` |
-| `lume-lapida-1.2` | Factual-overlap gate = `91.7%` · Median latency = `4.6s` | `Farol 3.0` lift = `+8.4` · Triage JSON = `100%` | Warm `Qwen3-4B` worker (0 extra VRAM) | `ACTIVE` |
+| `lume-talhe-1.1` | Median score = `82.0` · Dead air = `0.05s` · Drop-off `ρ` = `-0.4387` (`n=10`) | `ρ(cuts/min, views)` = `0.148` · `ρ(score, comments)` = `0.0578` (`n=116`) | `258` clips audited (learned policy) | `ACTIVE` |
+| `lume-lapida-1.2` | Factual-overlap gate = `91.7%` · Median latency = `4.6s` · Human pref = `None` | `Farol` lift = `+8.4` · 5s-hold Δ = `None` (`n=0`) | Warm `Qwen3-4B` worker (0 extra VRAM) | `ACTIVE` |
+| `lume-propose-1.0` | Oracle Recall@5 = `0.0` · Tier-A rate = `0.4444` · Intra-slate cos = `0.0073` | Backlog total = `144` | Oracle matched clips = `16` | `ACTIVE` |
+| `lume-veio-2.0` | Clips/src-hr = `None` · PU Top-20% hit rate = `None` | Published clips = `0` / `0`h | `0` discoveries tracked | `ACTIVE` |
 | `human_judging` | Active judgments = `271` · Weight ver = `jw-20261211T200256-9594b1` (`31` versions) | Tasks: `{'reply_ab': 137, 'worth_reply': 109, 'clip_ab': 25}` | Faísca exp arms: `{'control_holdout': 2, 'treated': 5}` | `ACTIVE` |
 
 ## Track 6 — Ops, Safety & Promotion Gates

@@ -174,6 +174,61 @@ def test_prismbench_2_0_metrics_and_sqlite_track4(tmp_path):
     assert res_t4["lume-farol-3.1"]["d1"]["pairwise_acc_2x"] == 1.0
 
 
+def test_m1b_walk_forward_fallback_guard_conformal_and_challenger_cli(tmp_path):
+    import json
+
+    # 1. Missing walk_forward_champion under strict_v2 must flag fallback & fail beats_bateia
+    champ = {
+        "overall": {"pairwise_acc": 0.71, "ece": 0.03, "brier": 0.19},
+        "ge_60s": {"pairwise_acc": 0.76},
+        "topk_yield": {"top20_median_view_lift": 2.8},
+    }
+    dur = {"overall": {"pairwise_acc": 0.50}}
+    blind = {"overall": {"pairwise_acc": 0.69}, "ge_60s": {"pairwise_acc": 0.78}}
+    leak = {"id_overlap": 0, "source_overlap": 0}
+    ops = {"forbidden_media_found": 0, "missing_active_artifacts": []}
+    res_fb = pb.evaluate_promotion_gates(champ, dur, blind, leak, ops, walk_forward_champion=None, strict_v2=True)
+    assert res_fb["walk_forward_fallback_used"] is True
+    assert res_fb["gates"]["beats_bateia_on_walkforward_blind"] is False
+
+    # 2. eval_conformal_calibration returns real coverage & Exploit-slice acc when intervals emitted
+    recs = [
+        {"clip_id": f"c{i}", "duration_bucket": "60s_90s", "latest_metrics": {"views": 100 * (i + 1)}, "norm_metrics": {"bucket_percentile": (i + 1) / 6.0}}
+        for i in range(6)
+    ]
+    preds = np.array([0.1, 0.2, 0.3, 0.7, 0.8, 0.9])
+    intervals = [(0.05, 0.30), (0.20, 0.50), (0.35, 0.65), (0.60, 0.85), (0.65, 0.95), (0.75, 1.0)]
+    cf = pb.eval_conformal_calibration(recs, preds, intervals, nominal_coverage=0.85, exploit_threshold=0.60)
+    assert cf["emitted"] is True
+    assert cf["empirical_coverage"] == 1.0
+    assert cf["exploit_slice_coverage"] == 0.5
+
+    # Not emitted keeps conformal_coverage_ok true with explicit label
+    cf_none = pb.eval_conformal_calibration(recs, preds, None)
+    assert cf_none["emitted"] is False
+    assert cf_none["label"] == "not emitted"
+
+    # 3. run_challenger_eval reads staged JSON and builds comparison without touching models/
+    ch_path = tmp_path / "challenger.json"
+    ch_path.write_text(json.dumps({
+        "model_version": "lume-farol-4.0-alpha-test",
+        "prismbench_metrics": {
+            "cv": champ,
+            "blind": blind,
+            "walk_forward": blind,
+            "studio": {"n_matched_studio": 50, "n_retention_5s": 30, "retention_5s_spearman": 0.22, "survival_c_index": 0.61},
+            "conformal": {"emitted": True, "nominal_coverage": 0.85, "empirical_coverage": 0.86},
+            "br_left": {"acc_3x": 0.64},
+            "leak_check": leak,
+        },
+    }), encoding="utf-8")
+    out = pb.run_challenger_eval(ch_path, save_report=False)
+    assert out["challenger_id"] == "lume-farol-4.0-alpha-test"
+    assert out["promotion_gates"]["all_passed"] is True
+    assert out["promotion_gates"]["walk_forward_fallback_used"] is False
+
+
+
 def test_canonical_model_alias_resolution():
     assert pb._canonical_model_id("v2.0_fused_qwen3_4b_probe") == "lume-farol-2.0"
     assert pb._canonical_model_id("prism-oracle-2.0") == "lume-farol-2.0"

@@ -169,7 +169,9 @@ impl Orchestrator {
     /// 1. `plan_day`: Warm GPU worker -> Lume Veio discovery + Bateia/Farol peak mining -> Vault session.
     pub fn plan_day(&self, input: PlanInput) -> Result<Value> {
         let channel_id = normalize_channel_id(input.channel_id.as_deref());
-        let run_id = input.run_id.unwrap_or_else(|| today_run_id_for(&channel_id));
+        let run_id = input
+            .run_id
+            .unwrap_or_else(|| today_run_id_for(&channel_id));
         let mine_top = input.mine_top.unwrap_or(self.policy.default_mine_top);
         let vault = self.open_vault()?;
         vault.ensure_run(&run_id, &channel_id, &self.policy.policy_version, None)?;
@@ -219,7 +221,12 @@ impl Orchestrator {
             "n_used_filtered": scout.get("n_used_filtered"),
             "out_file": out_file.to_string_lossy(),
         });
-        vault.ensure_run(&run_id, &channel_id, &self.policy.policy_version, Some(&summary))?;
+        vault.ensure_run(
+            &run_id,
+            &channel_id,
+            &self.policy.policy_version,
+            Some(&summary),
+        )?;
         vault.append_event(
             &channel_id,
             Some(&run_id),
@@ -249,7 +256,9 @@ impl Orchestrator {
             return Err(LumeError::Validation("transcript cannot be empty".into()));
         }
         let channel_id = normalize_channel_id(input.channel_id.as_deref());
-        let run_id = input.run_id.unwrap_or_else(|| today_run_id_for(&channel_id));
+        let run_id = input
+            .run_id
+            .unwrap_or_else(|| today_run_id_for(&channel_id));
         let vault = self.open_vault()?;
         vault.ensure_run(&run_id, &channel_id, &self.policy.policy_version, None)?;
 
@@ -284,7 +293,9 @@ impl Orchestrator {
                 "--lang".into(),
                 input.lang.clone(),
             ];
-            self.hub.run_json_script(false, "hook_studio.py", &args).ok()
+            self.hub
+                .run_json_script(false, "hook_studio.py", &args)
+                .ok()
         } else {
             None
         };
@@ -325,7 +336,10 @@ impl Orchestrator {
         let is_tier_c = farol.tier == "C";
         let approved = !(is_tier_c && self.policy.block_tier_c_before_render);
         let (stage, decision) = if !approved {
-            (ClipStage::BlockedTierC, "BLOCK_TIER_C_RECUT_HOOK".to_string())
+            (
+                ClipStage::BlockedTierC,
+                "BLOCK_TIER_C_RECUT_HOOK".to_string(),
+            )
         } else if farol.tier == "A" {
             (ClipStage::Packaged, "APPROVE_TIER_A".to_string())
         } else if farol.tier == "B" {
@@ -397,7 +411,10 @@ impl Orchestrator {
     pub fn inspect_render(&self, input: InspectInput) -> Result<InspectOutput> {
         let mp4 = PathBuf::from(&input.mp4_path);
         if !mp4.exists() {
-            return Err(LumeError::NotFound(format!("Render not found: {}", mp4.display())));
+            return Err(LumeError::NotFound(format!(
+                "Render not found: {}",
+                mp4.display()
+            )));
         }
         // Automatically free Qwen3-4B worker VRAM before vision VL or post-edit rendering stages
         let vram_released = if input.vision {
@@ -415,7 +432,9 @@ impl Orchestrator {
         if input.vision {
             args.push("--vision".to_string());
         }
-        let report = self.hub.run_json_script(input.vision, "analyze_edit.py", &args)?;
+        let report = self
+            .hub
+            .run_json_script(input.vision, "analyze_edit.py", &args)?;
         let edit_status = report
             .get("edit_status")
             .and_then(|v| v.as_str())
@@ -598,7 +617,11 @@ impl Orchestrator {
                 "--decision".into(),
                 "selected".into(),
             ];
-            if self.hub.run_json_script(false, "lume_veio.py", &fb_args).is_ok() {
+            if self
+                .hub
+                .run_json_script(false, "lume_veio.py", &fb_args)
+                .is_ok()
+            {
                 veio_fb = true;
             }
         }
