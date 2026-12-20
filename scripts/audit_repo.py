@@ -10,7 +10,9 @@ Designed to run identically in local `make audit` and GitHub Actions CI:
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 import re
 import subprocess
 import sys
@@ -19,15 +21,44 @@ from typing import Any
 
 from storage_guard import FORBIDDEN_MEDIA_EXTS, PROJECT_ROOT
 
-# Patterns that must NEVER appear in public tracked repository files (constructed dynamically to avoid self-match)
-FORBIDDEN_PATTERNS = [
-    re.compile(r"\b" + "jone" + "s\b", re.I),
-    re.compile("joaogab" + "riel", re.I),
-    re.compile("open" + "bot", re.I),
-    re.compile(r"rtx\s*30" + "50", re.I),
-    re.compile("1240" + "0f", re.I),
+# Generic structural privacy patterns safe to commit in a public repository.
+# Private personal/host/channel denylist regexes are loaded strictly from untracked
+# `.audit_denylist.local` (one regex per line) or CI secret env var `AUDIT_DENYLIST_B64`.
+GENERIC_FORBIDDEN_PATTERNS = [
     re.compile(r"/home/[a-z0-9_.-]+/", re.I),
+    re.compile(r"\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,})\b"),
+    re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
 ]
+
+# Files that legitimately contain placeholder/example email or path syntax
+STERILE_EXEMPT_FILES = {".env.example", "scripts/audit_repo.py"}
+
+
+def load_forbidden_patterns() -> list[re.Pattern[str]]:
+    patterns = list(GENERIC_FORBIDDEN_PATTERNS)
+    raw_lines: list[str] = []
+    local_file = PROJECT_ROOT / ".audit_denylist.local"
+    if local_file.exists():
+        raw_lines.extend(local_file.read_text(encoding="utf-8", errors="ignore").splitlines())
+    env_b64 = os.environ.get("AUDIT_DENYLIST_B64", "").strip()
+    if env_b64:
+        try:
+            decoded = base64.b64decode(env_b64).decode("utf-8", errors="ignore")
+            raw_lines.extend(decoded.splitlines())
+        except Exception:
+            pass
+    for line in raw_lines:
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        try:
+            patterns.append(re.compile(s, re.I))
+        except re.error:
+            continue
+    return patterns
+
+
+FORBIDDEN_PATTERNS = load_forbidden_patterns()
 
 LUME_ID_RE = re.compile(r"^lume-[a-z0-9-]+-\d+\.\d+(?:-[a-z0-9]+)?$")
 LUME_DISPLAY_RE = re.compile(r"^Lume [A-ZÀ-Ý][a-zà-ÿ]+(?: [A-ZÀ-Ý][a-zà-ÿ]+)? \d+\.\d+(?:-[a-z0-9]+)?$")
@@ -89,9 +120,10 @@ def check_tracked_sterilization() -> list[str]:
     if proc.returncode != 0:
         return ["git ls-files failed; cannot verify tracked file sterilization"]
 
+    patterns = load_forbidden_patterns()
     for rel in proc.stdout.splitlines():
         rel = rel.strip()
-        if not rel:
+        if not rel or rel in STERILE_EXEMPT_FILES:
             continue
         p = PROJECT_ROOT / rel
         if not p.exists() or not p.is_file() or p.suffix.lower() in SKIP_STERILE_EXTS:
@@ -104,7 +136,7 @@ def check_tracked_sterilization() -> list[str]:
             text = p.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        for pat in FORBIDDEN_PATTERNS:
+        for pat in patterns:
             m = pat.search(text)
             if m:
                 errors.append(f"Sterilization leak in tracked file {rel}: matched pattern {pat.pattern!r}")

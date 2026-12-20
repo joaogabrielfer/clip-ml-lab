@@ -142,7 +142,7 @@ Reported metrics: intra-stratum **Pairwise Accuracy** (with 1,000-sample bootstr
 * **Factual anchoring:** `score_candidates.py` flags titles with low lexical overlap (`< 0.20`) against spoken transcript content.
 * **Editorial quality warnings:** Explicit alerts for filler openings, dry jargon, dense academic vocabulary (`avg_word_len >= 4.75`), and initial dead air (`> 0.6s`).
 * **Reply post-treatment isolation (`comments_db.py`):** Reply counts, reply likes, and thread activity are never model inputs; treatment labels only filter same-treatment pairs or subtract the estimated lift `tau_hat` (see §7).
-* **Champion-vs-Challenger Promotion Gates (`auto_improve.py`):** Automated retraining never overwrites the production model unless the challenger beats Duration-Only by `>= +1.0 pp` on 5-Fold `GroupKFold` and does not regress beyond `1.0 pp` versus the current champion.
+* **Champion-vs-Challenger Promotion Gates (`./lume self-improve` / `prism_bench.py`):** Automated retraining never overwrites the production model unless the challenger clears all 9 zero-leakage promotion gates (beats Duration-Only on 5-Fold `GroupKFold`, zero-overlap blind temporal hold-out, `>=60s` non-regression, calibration, and unseen BR Left transfer).
 
 ---
 

@@ -411,13 +411,16 @@ def connect_db(db_path: Path = DB_PATH) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA_SQL)
     migrations_applied = False
     cols = {r[1] for r in conn.execute("PRAGMA table_info(edit_metrics)").fetchall()}
     if "prosody_json" not in cols:
         conn.execute("ALTER TABLE edit_metrics ADD COLUMN prosody_json TEXT")
         migrations_applied = True
-    for tbl in ("clips", "intraday_metrics", "studio_analytics"):
+    for tbl in ("clips", "intraday_metrics", "studio_analytics", "predictions"):
         tcols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
         if "channel_id" not in tcols:
             conn.execute(f"ALTER TABLE {tbl} ADD COLUMN channel_id TEXT NOT NULL DEFAULT 'primary'")

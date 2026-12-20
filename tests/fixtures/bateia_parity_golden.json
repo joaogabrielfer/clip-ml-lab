@@ -1,0 +1,122 @@
+[
+  {
+    "name": "pop_culture_no_false_filler_or_money",
+    "title": "Neymar no GTA ou cinema?",
+    "transcript": "Caramba que humilhação absurda quando comparam o Neymar jogando GTA com filme de anime na Netflix e funk no estádio, tipo uma cena de Marvel com Batman e Goku.",
+    "duration_sec": 45.0,
+    "expected_raw_score": 1.3838,
+    "expected_viral_score_0_100": 93.8,
+    "expected_tier": "A",
+    "expected_features": {
+      "avg_word_len": 4.448,
+      "dry_jargon_hits": 0.0,
+      "pop_culture_hits": 10.0,
+      "first_5s_word_count": 14.0,
+      "has_question_first_5s": 0.0,
+      "starts_with_filler": 0.0,
+      "has_number_first_5s": 0.0,
+      "has_money_ref": 0.0,
+      "duration_sec": 45.0
+    }
+  },
+  {
+    "name": "fiscal_jargon_brazil",
+    "title": "Selic e PEC no orçamento",
+    "transcript": "A taxa Selic e a nova PEC no Congresso alteram o arcabouço fiscal, o superávit primário e o teto de gastos no PLP do orçamento público com impacto no IPCA e no PIB.",
+    "duration_sec": 65.0,
+    "expected_raw_score": -3.0366,
+    "expected_viral_score_0_100": 1.6,
+    "expected_tier": "C",
+    "expected_features": {
+      "avg_word_len": 3.939,
+      "dry_jargon_hits": 11.0,
+      "pop_culture_hits": 0.0,
+      "first_5s_word_count": 14.0,
+      "has_question_first_5s": 0.0,
+      "starts_with_filler": 0.0,
+      "has_number_first_5s": 0.0,
+      "has_money_ref": 1.0,
+      "duration_sec": 65.0
+    }
+  },
+  {
+    "name": "salary_fifa_window_14_vs_18",
+    "title": "Salário de R$ 1.500 ou FIFA?",
+    "transcript": "Você prefere discutir o salário mínimo de quem pega fila todo dia ou ficar jogando FIFA e falando de futebol até 2030 com 3 amigos em casa?",
+    "duration_sec": 65.0,
+    "expected_raw_score": -1.1115,
+    "expected_viral_score_0_100": 15.0,
+    "expected_tier": "C",
+    "expected_features": {
+      "avg_word_len": 4.148,
+      "dry_jargon_hits": 0.0,
+      "pop_culture_hits": 1.0,
+      "first_5s_word_count": 14.0,
+      "has_question_first_5s": 0.0,
+      "starts_with_filler": 0.0,
+      "has_number_first_5s": 0.0,
+      "has_money_ref": 1.0,
+      "duration_sec": 65.0
+    }
+  },
+  {
+    "name": "filler_start_question_hyphen",
+    "title": "Por que ninguém gosta de stand-up?",
+    "transcript": "Então, você já percebeu como stand-up e k-pop viraram meme? Muita gente fala de 2 milhões de reais em ingressos sem parar.",
+    "duration_sec": 52.5,
+    "expected_raw_score": -0.711,
+    "expected_viral_score_0_100": 20.7,
+    "expected_tier": "C",
+    "expected_features": {
+      "avg_word_len": 4.455,
+      "dry_jargon_hits": 0.0,
+      "pop_culture_hits": 3.0,
+      "first_5s_word_count": 14.0,
+      "has_question_first_5s": 0.0,
+      "starts_with_filler": 1.0,
+      "has_number_first_5s": 0.0,
+      "has_money_ref": 1.0,
+      "duration_sec": 52.5
+    }
+  },
+  {
+    "name": "people_real_not_money_and_number_hook",
+    "title": "15% já viram isso",
+    "transcript": "Cerca de 15% das pessoas reais não sabem que o ajuste fiscal e a lei complementar mudam a alíquota tributária de todo mundo.",
+    "duration_sec": 71.0,
+    "expected_raw_score": -1.3885,
+    "expected_viral_score_0_100": 12.4,
+    "expected_tier": "C",
+    "expected_features": {
+      "avg_word_len": 4.348,
+      "dry_jargon_hits": 3.0,
+      "pop_culture_hits": 0.0,
+      "first_5s_word_count": 14.0,
+      "has_question_first_5s": 0.0,
+      "starts_with_filler": 0.0,
+      "has_number_first_5s": 1.0,
+      "has_money_ref": 0.0,
+      "duration_sec": 71.0
+    }
+  },
+  {
+    "name": "currency_and_dollars",
+    "title": "Conta de bilhões",
+    "transcript": "Foram 5 bilhões de dólares gastos em um mês, além de US$ 200 por pessoa e mais R$ 50 na feira.",
+    "duration_sec": 38.0,
+    "expected_raw_score": 0.1713,
+    "expected_viral_score_0_100": 48.7,
+    "expected_tier": "B",
+    "expected_features": {
+      "avg_word_len": 3.333,
+      "dry_jargon_hits": 0.0,
+      "pop_culture_hits": 0.0,
+      "first_5s_word_count": 14.0,
+      "has_question_first_5s": 0.0,
+      "starts_with_filler": 0.0,
+      "has_number_first_5s": 1.0,
+      "has_money_ref": 1.0,
+      "duration_sec": 38.0
+    }
+  }
+]

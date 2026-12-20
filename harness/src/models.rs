@@ -130,6 +130,34 @@ struct BateiaArtifact {
     featurizer: BateiaFeaturizer,
     weights: Vec<f64>,
     calibration: BateiaCalibration,
+    #[serde(default)]
+    stylometry_contract: Option<StylometryContract>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct StylometryContract {
+    #[serde(default = "default_f3_words")]
+    first_3s_max_words: usize,
+    #[serde(default = "default_f5_words")]
+    first_5s_max_words: usize,
+    #[serde(default)]
+    filler_starts: Vec<String>,
+    #[serde(default)]
+    pop_culture_terms: Vec<String>,
+    #[serde(default)]
+    dry_jargon_terms: Vec<String>,
+    #[serde(default)]
+    money_phrases: Vec<String>,
+    #[serde(default)]
+    money_currency_nouns: Vec<String>,
+}
+
+fn default_f3_words() -> usize {
+    8
+}
+
+fn default_f5_words() -> usize {
+    14
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,6 +173,37 @@ struct BateiaCalibration {
     oof_sorted_scores: Vec<f64>,
     tier_a_min_raw: f64,
     tier_b_min_raw: f64,
+}
+
+/// Precomputed Core-8 + duration features matching `scripts/stylometry.py` exactly.
+#[derive(Debug, Clone, Copy)]
+struct BateiaFeatures {
+    avg_word_len: f64,
+    dry_jargon_hits: f64,
+    pop_culture_hits: f64,
+    first_5s_word_count: f64,
+    has_question_first_5s: f64,
+    starts_with_filler: f64,
+    has_number_first_5s: f64,
+    has_money_ref: f64,
+    duration_sec: f64,
+}
+
+impl BateiaFeatures {
+    fn get(&self, name: &str) -> Option<f64> {
+        match name {
+            "avg_word_len" => Some(self.avg_word_len),
+            "dry_jargon_hits" => Some(self.dry_jargon_hits),
+            "pop_culture_hits" => Some(self.pop_culture_hits),
+            "first_5s_word_count" => Some(self.first_5s_word_count),
+            "has_question_first_5s" => Some(self.has_question_first_5s),
+            "starts_with_filler" => Some(self.starts_with_filler),
+            "has_number_first_5s" => Some(self.has_number_first_5s),
+            "has_money_ref" => Some(self.has_money_ref),
+            "duration_sec" => Some(self.duration_sec),
+            _ => None,
+        }
+    }
 }
 
 /// Native Rust Lume Bateia inference engine (~47 microseconds per clip, zero Python startup).
@@ -163,13 +222,15 @@ impl BateiaEngine {
     pub fn score(&self, title: &str, transcript: &str, duration_sec: f64) -> BateiaScore {
         let t0 = Instant::now();
         let fe = &self.artifact.featurizer;
+        let contract = self.artifact.stylometry_contract.as_ref();
+        let feats = compute_bateia_features(title, transcript, duration_sec, contract);
         let mut raw_score = 0.0_f64;
         for (idx, fname) in fe.feature_names.iter().enumerate() {
             let med = *fe.medians.get(idx).unwrap_or(&0.0);
-            let val = native_feature_value(fname, title, transcript, duration_sec).unwrap_or(med);
+            let val = feats.get(fname).unwrap_or(med);
             let mu = *fe.means.get(idx).unwrap_or(&0.0);
             let sd = *fe.stds.get(idx).unwrap_or(&1.0);
-            let z = (val - mu) / if sd.abs() < 1e-8 { 1.0 } else { sd };
+            let z = ((val - mu) / if sd.abs() < 1e-8 { 1.0 } else { sd }).clamp(-4.0, 4.0);
             let w = *self.artifact.weights.get(idx).unwrap_or(&0.0);
             raw_score += z * w;
         }
@@ -199,100 +260,271 @@ impl BateiaEngine {
     }
 }
 
-fn count_phrase_hits(haystack: &str, needles: &[&str]) -> f64 {
-    needles.iter().filter(|&&p| haystack.contains(p)).count() as f64
+/// Matches Python `WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:-[A-Za-zÀ-ÖØ-öø-ÿ0-9]+)?")`.
+fn is_pt_word_char(c: char) -> bool {
+    matches!(c, 'A'..='Z' | 'a'..='z' | '0'..='9' | '\u{00C0}'..='\u{00D6}' | '\u{00D8}'..='\u{00F6}' | '\u{00F8}'..='\u{00FF}')
 }
 
-fn native_feature_value(name: &str, title: &str, transcript: &str, duration_sec: f64) -> Option<f64> {
-    let words: Vec<&str> = transcript.split_whitespace().collect();
-    let f5_words = &words[..words.len().min(18)];
-    let f5 = f5_words.join(" ");
-    let f5_l = f5.to_lowercase();
-    let full_l = format!("{} {}", title.to_lowercase(), transcript.to_lowercase());
-    let n_words = words.len() as f64;
-    let avg_word_len = if words.is_empty() {
-        0.0
-    } else {
-        words
-            .iter()
-            .map(|w| w.chars().filter(|c| c.is_alphanumeric()).count() as f64)
-            .sum::<f64>()
-            / n_words
-    };
-    let has_num_f5 = if f5.chars().any(|c| c.is_ascii_digit()) { 1.0 } else { 0.0 };
-    let has_q_f5 = if f5.contains('?') { 1.0 } else { 0.0 };
-    let has_money = if full_l.contains("r$")
-        || full_l.contains("dólar")
-        || full_l.contains("salário")
-        || full_l.contains("bilh")
-        || full_l.contains("milh")
-    {
-        1.0
-    } else {
-        0.0
-    };
-    let pop_hits = count_phrase_hits(
-        &full_l,
-        &[
-            "fifa", "playstation", "xbox", "netflix", "futebol", "flamengo", "corinthians",
-            "iphone", "mc ", "funk", "rap", "novela", "bbb", "anime",
-        ],
-    );
-    let dry_jargon = count_phrase_hits(
-        &full_l,
-        &[
-            "epistemol", "ontol", "hermenêut", "dialétic", "fenomenol", "neoliberal", "hegemoni",
-            "paradigma", "metodolog", "infraestrutura", "superestrutura", "burocrac", "institucional",
-        ],
-    );
-    let starts_filler = if ["então", "bom", "olha", "tipo", "assim", "né", "eh", "ah", "cara"]
-        .iter()
-        .any(|p| f5_l.starts_with(p))
-    {
-        1.0
-    } else {
-        0.0
-    };
-    let opinion_hits = count_phrase_hits(
-        &full_l,
-        &[
-            "eu acho", "eu prefiro", "não tem como", "absurdo", "verdade", "mentira",
-            "concordo", "discordo", "pior", "melhor", "errado", "certo",
-        ],
-    );
-    let binary_debate = if full_l.contains(" ou ") && (full_l.contains('?') || opinion_hits > 0.0) {
-        1.0
-    } else {
-        0.0
-    };
-    let everyday = count_phrase_hits(
-        &full_l,
-        &[
-            "trabalho", "aluguel", "mercado", "ônibus", "salário", "escola", "hospital",
-            "fila", "conta", "supermercado", "café", "arroz", "feijão",
-        ],
-    );
-    let spark = pop_hits + opinion_hits + binary_debate * 2.0 + everyday * 0.5;
+fn is_word_boundary_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
 
-    match name {
-        "duration_sec" => Some(duration_sec),
-        "first_5s_word_count" => Some(f5_words.len() as f64),
-        "has_number_first_5s" => Some(has_num_f5),
-        "has_question_first_5s" => Some(has_q_f5),
-        "avg_word_len" => Some(avg_word_len),
-        "words_per_sec" => Some(if duration_sec > 0.0 { n_words / duration_sec } else { 0.0 }),
-        "has_money_ref" => Some(has_money),
-        "pop_culture_hits" => Some(pop_hits),
-        "dry_jargon_hits" => Some(dry_jargon),
-        "starts_with_filler" => Some(starts_filler),
-        "opinion_stance_hits" => Some(opinion_hits),
-        "binary_debate_marker" => Some(binary_debate),
-        "everyday_anchor_hits" => Some(everyday),
-        "comment_spark_proxy" => Some(spark),
-        "title_len_chars" => Some(title.chars().count() as f64),
-        "has_question_title" => Some(if title.contains('?') { 1.0 } else { 0.0 }),
-        "first_5s_char_count" => Some(f5_l.chars().count() as f64),
-        _ => None,
+fn extract_pt_words(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if is_pt_word_char(chars[i]) {
+            let start = i;
+            while i < n && is_pt_word_char(chars[i]) {
+                i += 1;
+            }
+            if i + 1 < n && chars[i] == '-' && is_pt_word_char(chars[i + 1]) {
+                i += 1;
+                while i < n && is_pt_word_char(chars[i]) {
+                    i += 1;
+                }
+            }
+            let w: String = chars[start..i].iter().collect();
+            out.push(w);
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn contains_with_word_boundaries(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut search_from = 0;
+    while let Some(rel) = haystack[search_from..].find(needle) {
+        let start = search_from + rel;
+        let end = start + needle.len();
+        let left_ok = haystack[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_word_boundary_char(c));
+        let right_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_word_boundary_char(c));
+        if left_ok && right_ok {
+            return true;
+        }
+        search_from = start + needle.chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+/// Matches Python `NUM_RE = re.compile(r"\b\d+(?:[.,]\d+)?%?\b")`.
+fn has_number_token(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let mut i = 0;
+    while i < n {
+        if chars[i].is_ascii_digit() {
+            let left_ok = i == 0 || !is_word_boundary_char(chars[i - 1]);
+            let mut j = i;
+            while j < n && chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j + 1 < n && (chars[j] == '.' || chars[j] == ',') && chars[j + 1].is_ascii_digit() {
+                j += 1;
+                while j < n && chars[j].is_ascii_digit() {
+                    j += 1;
+                }
+            }
+            if left_ok {
+                let after_digits_ok = j == n || !is_word_boundary_char(chars[j]);
+                if after_digits_ok {
+                    return true;
+                }
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Matches Python `MONEY_RE` on lowercased `f"{title} {transcript}"`.
+fn matches_money_ref(full_low: &str, contract: Option<&StylometryContract>) -> bool {
+    if full_low.contains("r$") || full_low.contains("us$") {
+        return true;
+    }
+    // $\s*\d
+    let bytes = full_low.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'$' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j].is_ascii_digit() {
+                return true;
+            }
+        }
+    }
+    let default_phrases = [
+        "salário mínimo",
+        "salario minimo",
+        "imposto de renda",
+        "orçamento público",
+        "orcamento publico",
+    ];
+    let phrases: Vec<&str> = match contract {
+        Some(c) if !c.money_phrases.is_empty() => c.money_phrases.iter().map(String::as_str).collect(),
+        _ => default_phrases.to_vec(),
+    };
+    if phrases.iter().any(|p| contains_with_word_boundaries(full_low, p)) {
+        return true;
+    }
+    let default_nouns = ["reais", "dólares", "dolares", "euros"];
+    let nouns: Vec<&str> = match contract {
+        Some(c) if !c.money_currency_nouns.is_empty() => {
+            c.money_currency_nouns.iter().map(String::as_str).collect()
+        }
+        _ => default_nouns.to_vec(),
+    };
+    // (milhão|milhao|milhões|milhoes|bilhão|bilhao|bilhões|bilhoes) de (reais|dólares|dolares)
+    for mag in [
+        "milhão de ",
+        "milhao de ",
+        "milhões de ",
+        "milhoes de ",
+        "bilhão de ",
+        "bilhao de ",
+        "bilhões de ",
+        "bilhoes de ",
+    ] {
+        for cur in ["reais", "dólares", "dolares"] {
+            let pat = format!("{mag}{cur}");
+            if contains_with_word_boundaries(full_low, &pat) {
+                return true;
+            }
+        }
+    }
+    // \b\d+(?:[.,]\d+)?\s*(?:mil\s+|milhões de\s+|bilhões de\s+)?(?:reais|dólares|dolares|euros)\b
+    let toks: Vec<&str> = full_low
+        .split(|c: char| c.is_whitespace())
+        .map(|t| t.trim_matches(|c: char| !is_word_boundary_char(c) && c != '.' && c != ','))
+        .filter(|t| !t.is_empty())
+        .collect();
+    for i in 0..toks.len() {
+        let t = toks[i];
+        let starts_num = t.chars().next().is_some_and(|c| c.is_ascii_digit());
+        if !starts_num {
+            continue;
+        }
+        let is_num = t
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == ',');
+        if !is_num {
+            continue;
+        }
+        let check_noun = |idx: usize| -> bool {
+            toks.get(idx).is_some_and(|w| nouns.contains(w))
+        };
+        if check_noun(i + 1) {
+            return true;
+        }
+        if toks.get(i + 1) == Some(&"mil") && check_noun(i + 2) {
+            return true;
+        }
+        if matches!(toks.get(i + 1), Some(&"milhões" | &"milhoes" | &"bilhões" | &"bilhoes"))
+            && toks.get(i + 2) == Some(&"de")
+            && check_noun(i + 3)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn compute_bateia_features(
+    title: &str,
+    transcript: &str,
+    duration_sec: f64,
+    contract: Option<&StylometryContract>,
+) -> BateiaFeatures {
+    let title_s = title.trim();
+    let trans_s = transcript.trim();
+    let t_words = extract_pt_words(trans_s);
+    let t_lower: Vec<String> = t_words.iter().map(|w| w.to_lowercase()).collect();
+    let title_words = extract_pt_words(title_s);
+
+    let f3_limit = contract.map_or(8, |c| c.first_3s_max_words);
+    let f5_limit = contract.map_or(14, |c| c.first_5s_max_words);
+    let f3_words = &t_words[..t_words.len().min(f3_limit)];
+    let f5_words = &t_words[..t_words.len().min(f5_limit)];
+    let f5_str = f5_words.join(" ");
+
+    let first_tok = f3_words.first().map(|w| w.to_lowercase()).unwrap_or_default();
+    let starts_with_filler = match contract {
+        Some(c) if !c.filler_starts.is_empty() => c.filler_starts.iter().any(|f| f == &first_tok),
+        _ => [
+            "entao", "então", "bom", "olha", "veja", "assim", "tipo", "eh", "é", "né", "ne",
+            "ta", "tá", "certo", "enfim", "aliás", "alias", "portanto", "pois", "e", "mas",
+            "aí", "ai", "gente", "pessoal", "galera", "opa", "fala",
+        ]
+        .contains(&first_tok.as_str()),
+    };
+
+    let full_low = format!("{title_s} {trans_s}").to_lowercase();
+    let mut full_word_set = std::collections::HashSet::with_capacity(t_lower.len() + title_words.len());
+    for w in &t_lower {
+        full_word_set.insert(w.as_str());
+    }
+    let title_lower: Vec<String> = title_words.iter().map(|w| w.to_lowercase()).collect();
+    for w in &title_lower {
+        full_word_set.insert(w.as_str());
+    }
+
+    let pop_hits = match contract {
+        Some(c) if !c.pop_culture_terms.is_empty() => c
+            .pop_culture_terms
+            .iter()
+            .filter(|t| full_word_set.contains(t.as_str()))
+            .count() as f64,
+        _ => 0.0,
+    };
+
+    let jargon_hits = match contract {
+        Some(c) if !c.dry_jargon_terms.is_empty() => c
+            .dry_jargon_terms
+            .iter()
+            .filter(|t| {
+                if t.contains(' ') {
+                    full_low.contains(t.as_str())
+                } else {
+                    full_word_set.contains(t.as_str())
+                }
+            })
+            .count() as f64,
+        _ => 0.0,
+    };
+
+    let avg_word_len = if t_words.is_empty() {
+        0.0
+    } else {
+        let total_len: usize = t_words.iter().map(|w| w.chars().count()).sum();
+        ((total_len as f64 / t_words.len() as f64) * 1000.0).round() / 1000.0
+    };
+
+    BateiaFeatures {
+        avg_word_len,
+        dry_jargon_hits: jargon_hits,
+        pop_culture_hits: pop_hits,
+        first_5s_word_count: f5_words.len() as f64,
+        has_question_first_5s: if f5_str.contains('?') { 1.0 } else { 0.0 },
+        starts_with_filler: if starts_with_filler { 1.0 } else { 0.0 },
+        has_number_first_5s: if has_number_token(&f5_str) { 1.0 } else { 0.0 },
+        has_money_ref: if matches_money_ref(&full_low, contract) { 1.0 } else { 0.0 },
+        duration_sec,
     }
 }
 
@@ -367,9 +599,58 @@ impl WorkerClient {
         if let Some(h) = self.health() {
             return Ok(h);
         }
+        let _ = fs::create_dir_all("/tmp/clip-ml-tmp");
+        let lock_path = PathBuf::from(format!("/tmp/clip-ml-tmp/lume_worker_{}.lock", self.port));
+        let wait_deadline = Instant::now() + Duration::from_secs(95);
+
+        struct LockGuard(PathBuf);
+        impl Drop for LockGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+
+        // Acquire atomic spawn lock; if another process holds it, wait for its /health
+        let _guard = loop {
+            if let Some(h) = self.health() {
+                return Ok(h);
+            }
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(mut f) => {
+                    let _ = writeln!(f, "{}", std::process::id());
+                    break LockGuard(lock_path);
+                }
+                Err(_) => {
+                    // Recover stale lockfiles older than 120s
+                    if let Ok(meta) = fs::metadata(&lock_path) {
+                        if let Ok(mod_t) = meta.modified() {
+                            if mod_t.elapsed().unwrap_or_default() > Duration::from_secs(120) {
+                                let _ = fs::remove_file(&lock_path);
+                                continue;
+                            }
+                        }
+                    }
+                    if Instant::now() >= wait_deadline {
+                        return Err(LumeError::Compute(
+                            "Timed out waiting for another worker startup lock (/health).".into(),
+                        ));
+                    }
+                    thread::sleep(Duration::from_millis(600));
+                }
+            }
+        };
+
+        // Re-check health after acquiring lock (double-checked locking)
+        if let Some(h) = self.health() {
+            return Ok(h);
+        }
+
         let py = venv_python(root);
         let script = root.join("scripts").join("lume_worker.py");
-        let _ = fs::create_dir_all("/tmp/clip-ml-tmp");
         let log_file = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -504,17 +785,19 @@ impl ModelHub {
     }
 }
 
-/// Extracts the last valid JSON object/array from stdout (robust against HuggingFace/tqdm log lines).
+/// Extracts the last valid JSON object/array from stdout by scanning backward (robust against log lines).
 pub fn parse_trailing_json<T: serde::de::DeserializeOwned>(stdout: &str) -> Result<T> {
     let trimmed = stdout.trim();
     if let Ok(v) = serde_json::from_str::<T>(trimmed) {
         return Ok(v);
     }
-    for (idx, ch) in trimmed.char_indices() {
-        if ch == '{' || ch == '[' {
-            if let Ok(v) = serde_json::from_str::<T>(&trimmed[idx..]) {
-                return Ok(v);
-            }
+    let starts: Vec<usize> = trimmed
+        .char_indices()
+        .filter_map(|(idx, ch)| if ch == '{' || ch == '[' { Some(idx) } else { None })
+        .collect();
+    for idx in starts.into_iter().rev() {
+        if let Ok(v) = serde_json::from_str::<T>(&trimmed[idx..]) {
+            return Ok(v);
         }
     }
     Err(LumeError::Compute(format!(

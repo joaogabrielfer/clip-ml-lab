@@ -152,4 +152,58 @@ Passive waiting on 1–3 small accounts alone will **not** produce a frontier-cl
 5. **High-Taste Guardrails Against Clickbait Drift:**
    - Optimize joint **TikTok Studio `saves/view` + `follows/view` + Beta-shrunk `./lume judge` owner taste preferences** so neither `Farol 4.0` nor the Edit Director drifts toward cheap engagement bait.
 
+---
+
+## 9. Technical Audit Findings & `Lume 4.0` Frontier ML Blueprint (2026-12-20)
+
+This section records the concrete statistical traps, `Farol 3.1` root-cause defects, and upgraded 8-model roadmap identified in the December 20, 2026 technical audit. **All Phase 1 hygiene/parity fixes are already shipped; Phase 2 & Phase 3 below are the execution blueprint for `Farol 4.0` and companion v2/v3 models.**
+
+### 9.1 `Farol 3.1` Root Causes to Fix in `Farol 4.0` (Zero New Data Required)
+1. **Transcript truncation (`scripts/score_v2_0.py`):** `_clip_card` truncates transcripts to `max_transcript_chars=420` and `_embed_prompt` caps at `520` chars / `256` tokens, slicing off the punchline of `>=60s` clips.
+2. **Rubric trailing-space artifact:** The rubric prompt ends with `"Responda apenas Sim ou Não: "`, causing subword tokenization artifacts when extracting `"Sim"`/`"Não"` logits (severe skew `-2.17` to `+0.80` → inverted weights on `scroll_stop_hook` `-0.0291` and `br_relatability` `-0.0616`).
+3. **Prompt-inclusive pooling & PCA loss:** `last_hidden_state[0]` blends 50% full-sequence mean (mixing static Portuguese boilerplate into every vector) + 50% final token, then discards `99.4%` of `2,560` dims via unsupervised PCA (`k=4..16`) before hand-tuned fixed branch weights (`PRIMARY_BLEND_3_1`).
+4. **Companion attenuation (`lume-talhe-1.1`):** Registry originally reported `ρ=+0.3781` at `n=37`, whereas `n=82` (`174` clips) attenuated to `ρ=+0.1643` views and `-0.0037` comments because flat global cuts/min conflates fast hooks (`0–5s`) with jarring mid-clip cuts.
+
+### 9.2 Six Zero-New-Data `Farol 4.0` Architectural Leaps (Local `Qwen3-4B`)
+1. **Dual-Space `N × N` Kernel Ridge & Exact Analytical LOO-CV:** Replace unsupervised PCA (`k=16` on `d=2560`) with Representer-Theorem dual-space RBF/cosine Gram matrices (`K = XXᵀ`, just `263×263`!), retaining 100% of dimensions and tuning `λ` via the exact Hat-matrix Leave-One-Out CV formula in `<5 ms`.
+2. **Mid-Upper Layer Probing (`0.60L–0.80L`) + `PromptEOL` + Shared KV-Cache:** Sweep intermediate layers (where rhetorical tension/stance peaks), replace prompt-inclusive mean pooling with single-token `PromptEOL` after a compression suffix (e.g. `"Resumo em uma palavra:"`), fix the rubric trailing space, and share one `past_key_values` KV-cache prefix across all rubric/persona questions (`9` forward passes → `~1.8` pass equivalents, **`~5×` speedup**).
+3. **Token-Level Surprisal `S(t)` & Predictive Entropy `H(t)` Curves:** From the same forward pass (zero extra compute), extract `S(t) = -log P(w_t | w_<t)` and `H(t)` across 5 temporal bins to detect the viral information-gap signature (low 0–2s entropy, high-surprisal twist in 2–5s, sustained mid-clip curiosity variance, payoff resolution drop).
+4. **Discrete-Time Survival (Hazard) Retention Head:** Replace scalar completion averages with per-bin exit hazard `h(t) = P(swipe at t | still watching at t-1)` over TikTok Studio second-by-second retention curves (`S(t) = ∏(1 - h(t))`), unifying 5s hold, length-conditioned completion, and exact drop-off detection.
+5. **Counterfactual Leave-One-Clause-Out (`LOCO`) Hook Surgery:** Score prefix perturbations (`drop first sentence`, `drop filler clause`, `start at peak-surprisal sentence`) and compute `Δf = f(clip_trimmed) - f(clip_raw)` to hand `Propose` and `Lapida` exact timestamped hook cuts (`Δf >= +8 pts`).
+6. **Split-Conformal Intervals `[L_i, U_i]` + Intraday Early-Velocity Forecasting:** Wrap `Farol` in split-conformal prediction calibrated on temporal holdout residuals (route high `L_i` → Exploit, wide/high `U_i` → `Quilate`/Explore, low `U_i` → auto-reject), and train a `1h/3h/6h → 7d log-views` forecaster so bandit rewards arrive in hours instead of a week.
+
+### 9.3 Statistical-Trap Fixes for Existing `Farol 4.0` Bets
+
+| Planned Bet | Small-N / Statistical Trap | Required ML Reformulation |
+| :--- | :--- | :--- |
+| **4-Gate TikTok Simulator** | Multiplying 4 noisy regressors amplifies variance (Jensen's inequality) & ignores right-censoring | Discrete-time survival hazard head `h(t)` + L2-regularized log-odds stacking strictly on OOF predictions |
+| **Context-Debiased Residuals & Topic Decay** | Naive cosine decay conflates topic fatigue with temporal drift & posting-hour luck | Hierarchical mixed-effects baseline (cyclic hour splines + 14d rolling channel baseline + learned decay `τ`) |
+| **Cross-Family Cloud Teacher Distillation** | Direct scalar distillation inherits teacher verbosity/length bias | Pairwise Ranking Margin + Temperature-Scaled KL on matched duration buckets + `σ_teachers` disagreement dampener |
+| **Channel-Conditioned Residual Adapter** | Per-channel heads either memorize identity or over-shrink small channels | Empirical Bayes / James-Stein shrinkage (`∝ 1/n_c`) + orthogonal topic-channel projection |
+| **Virtual Brazilian Audience Panel** | 5 personas on 4B suffer prompt-order/sycophancy correlation | Bradley-Terry pairwise comparisons + empty-clip null-logit calibration + preference-rank entropy |
+| **Multimodal 0–5s Audio + Keyframes** | Concatenating `d>4000` vectors on `n~262` recreates curse of dimensionality | Start with 10–15 compact physical causal scalars (rate accel, pitch/energy contrast, 0–2s optical flow, face ratio, subtitle latency) before dual-kernel fusion |
+| **Exploit + Smart Explore Bandit** | Epsilon-greedy wastes slots on Tier C; naive UCB assumes stationarity | Discounted / Sliding-Window Thompson Sampling constrained by split-conformal lower bounds |
+| **Timeline DSL + 20% Causal Experiments** | Raw 4B outputs break syntax; raw view averages have huge outlier variance | Constrained Grammar Decoding (JSON Schema / CFG) + **CUPED** evaluation (using `Farol` pre-edit score as covariate, cutting sample size 40–60%) |
+| **3k–5k Ephemeral Corpus** | 20 creators reacting to the same viral news event causes story-arc leakage | MinHash/cosine 7-day story-arc clustering before train/val splits + within-cluster pairwise ranking |
+
+### 9.4 Full 8-Model Frontier Upgrade Plan (Phases 2 & 3)
+
+| Model | Target Upgrade | Core Frontier Technique | Target Gate |
+| :--- | :--- | :--- | :--- |
+| **`Farol 3.1 → 4.0`** | Dual-space kernel + single-pass + hazards + conformal | `N×N` Kernel Ridge (exact LOO-CV), `0.60–0.80L` `PromptEOL`, KV-cache prefix sharing, surprisal curves, discrete-time hazards, split-conformal intervals | CV-to-blind gap `<2 pp`; blind temporal `>70%`; `~5×` throughput |
+| **`Bateia 1.3 → 2.0`** | Slang-robust sub-ms filter | Shared-contract Core-8 (done!) + compiled Char-Ngram / subword FastLinear + **Prosodic Dissonance** (Whisper energy vs lexical sentiment polarity for deadpan irony) | Zero Rust/Python drift (`<1e-4`, enforced in CI!) |
+| **`Veio 2.0 → 3.0`** | Debiased adaptive discovery | Positive-Unlabeled (`PU`) Learning (Elkan-Noto propensity) + Contextual `LinUCB` channel bandit + **YouTube Crowd Timestamp-Comment Density** (`MM:SS` comments/hr) | Eliminate selection-bias drift at `n > 300` episodes |
+| **`Propose 1.0 → 2.0`** | Optimal cut boundaries & diverse slates | **1D DP Saliency Optimization** over surprisal + prosody + silence, `LOCO` hook trimming, and **Determinantal Point Process (DPP)** slate selection | Higher first-pass usable clip rate & stronger 0–3s hook density |
+| **`Quilate 1.1 → 2.0`** | Uncertainty-gated tie-breaker | Trigger **only** inside `Farol`'s conformal band (~70% latency savings); 3-question micro-rubric + Dawid-Skene / Bradley-Terry log-odds + position-swap debiasing | `>65%` blind on uncertain pair slice |
+| **`Lapida 1.2 → 2.0`** | Outcome-grounded writer | Best-of-N + DPO / `MIPROv2` prompt optimization on real retention + Judge Studio preferences (`n=271`), NLI entailment factual gate, CFG Timeline DSL decoding | Factual gate `>98%` aligned with live 5s hold & completion |
+| **`Talhe 1.1 → 2.0`** | Phase-aligned pacing critic | Replace flat global cuts/min with **Cut-to-Prosody Phase Alignment**, Hook-vs-Body Pacing Ratio (`0–8s` vs body), and Optical-Flow energy synced to Studio drop-offs | `ρ > 0.30` on `n >= 100` clips |
+| **`Faísca 1.0 → 2.0`** | Causal reply uplift | **Causal Uplift / CATE** (`T-Learner` / `X-Learner` on randomized holdout vs treated) + Owner-Preference Pairwise DPO on `reply_ab` judgments | Scale randomized holdout to `n >= 60`; maximize incremental threads/min |
+
+### 9.5 Deferred Engineering Refactors (Low Urgency / Post-Training Day)
+* Compact large float arrays inside `models/*.json` (`~10.2 MB` / `93%` of LOC) into binary `.safetensors`/`.npz` alongside tiny metadata JSONs.
+* Consolidate shared feature/training helpers from `scripts/` (`59` flat files) into a clean `lume/` Python package and archive the 6 unreferenced legacy scripts.
+* Auto-generate `README.md` model/leaderboard tables directly from `models/registry.json` during `prism_bench.py` runs.
+* Replace hand-rolled CLI arg loops in `harness/src/main.rs` with `clap` once comfortable adding a crate dependency.
+
+
 

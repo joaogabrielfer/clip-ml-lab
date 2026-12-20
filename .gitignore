@@ -34,6 +34,7 @@ venv/
 
 # Local private config, scraped datasets, and runtime logs (kept local; never pushed to public repo)
 .env
+.audit_denylist.local
 data/*.jsonl
 data/*.json
 data/*.npz

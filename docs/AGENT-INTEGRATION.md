@@ -12,7 +12,7 @@ Read this document first before running commands. All local paths (`CLIP_ML_ARCH
 
 | Unified Tool (MCP / CLI) | What the Rust Harness Orchestrates Automatically |
 | :--- | :--- |
-| `lume_plan_day` / `./lume plan` | Ensures warm GPU worker → runs `Lume Veio 1.1` (`50+` videos + buzz + real dates + 24h deferral + Whisper fallback) + `Bateia`/`Farol` peak mining → starts Vault session (`run-YYYY-MM-DD`). |
+| `lume_plan_day` / `./lume plan` | Ensures warm GPU worker → runs `Lume Veio 2.0` (`50+` videos + buzz + real dates + 24h deferral + Whisper fallback) + `Bateia`/`Farol` peak mining → starts Vault session (`run-YYYY-MM-DD`). |
 | `lume_propose_clips` / `./lume propose` | **100% local clip proposer** (replaces daily proprietary scouts): 4-scale exhaustive `Bateia 1.3` scan → PT-BR sentence/pause boundary snapper → warm `Farol 3.1` rerank → warm `Lapida 1.2` grounded titles → auto-saves all Tier A/B ideas to SQLite `clip_backlog`. |
 | `lume_backlog` / `./lume backlog` | Lists or claims unused `Farol 3.1`-ranked clip ideas from the persistent SQLite `clip_backlog` (fed by daily `./lume propose` + weekly `./lume scout-audit`). |
 | `./lume scout-audit` | **1×/week contender (Sonnet Low) miss-audit & bake-off:** compares local `Veio` + `Propose` vs. a weekly Sonnet Low run on identical episodes, logs missed episodes/moments to `scout_miss_log` + `scout_audit_runs`, and saves all Tier A/B winners to `clip_backlog`. |

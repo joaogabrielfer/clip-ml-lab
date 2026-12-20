@@ -205,16 +205,19 @@ class AppState:
                     text=True,
                     timeout=300,
                 )
-                if proc.returncode != 0:
-                    err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip().splitlines()[-1]
-                    self.bench_status["error"] = err[:240]
-                else:
-                    self.bench_status["last"] = time.strftime("%H:%M")
-                    self.bench_status["error"] = None
+                with self.lock:
+                    if proc.returncode != 0:
+                        err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip().splitlines()[-1]
+                        self.bench_status["error"] = err[:240]
+                    else:
+                        self.bench_status["last"] = time.strftime("%H:%M")
+                        self.bench_status["error"] = None
             except Exception as exc:
-                self.bench_status["error"] = str(exc)[:240]
+                with self.lock:
+                    self.bench_status["error"] = str(exc)[:240]
             finally:
-                self.bench_status["running"] = False
+                with self.lock:
+                    self.bench_status["running"] = False
 
         threading.Thread(target=_worker, daemon=True, name="prism-bench").start()
         return {"started": True, "bench": dict(self.bench_status)}
@@ -284,29 +287,64 @@ def _collect_lab_logs(db_path: Path) -> dict[str, Any]:
                 logs["harvests"].append(json.loads(raw))
             except json.JSONDecodeError:
                 pass
-    # 2. Recent graded 1d prospective predictions (clip_id + score vs actual 24h views)
-    p_path = PROJECT_ROOT / "data" / "prediction_calibration_log.jsonl"
-    if p_path.exists():
-        lines = [l for l in p_path.read_text(encoding="utf-8", errors="ignore").splitlines() if l.strip()]
-        parsed = []
-        for raw in lines:
-            try:
-                r = json.loads(raw)
-                d1 = (r.get("outcomes") or {}).get("d1")
-                if d1:
-                    parsed.append({
-                        "logged_at": r.get("logged_at_utc"),
-                        "clip_id": r.get("clip_id"),
-                        "model": r.get("model_version"),
-                        "pred_score": r.get("predicted_score_0_100"),
-                        "tier": r.get("predicted_tier"),
-                        "actual_views_1d": d1.get("views"),
-                        "actual_comments_1d": d1.get("comments"),
-                        "error_pct": d1.get("error_pct"),
-                    })
-            except json.JSONDecodeError:
-                pass
-        logs["recent_predictions"] = parsed[-12:][::-1]
+    # 2. Recent graded 1d prospective predictions (SQLite single source of truth; legacy JSONL fallback only if empty)
+    if db_path.exists():
+        conn = sqlite3.connect(str(db_path))
+        try:
+            pcols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)").fetchall()}
+            ch_expr = "COALESCE(channel_id, 'primary')" if "channel_id" in pcols else "'primary'"
+            prows = conn.execute(
+                f"""
+                SELECT predicted_at_utc, clip_id, model_version, {ch_expr},
+                       predicted_score_0_100, predicted_tier, d1_views, d1_comments, d1_error_pct
+                FROM predictions
+                WHERE d1_views IS NOT NULL
+                ORDER BY predicted_at_utc DESC
+                LIMIT 12
+                """
+            ).fetchall()
+            logs["recent_predictions"] = [
+                {
+                    "logged_at": r[0],
+                    "clip_id": r[1],
+                    "model": r[2],
+                    "channel_id": r[3],
+                    "pred_score": r[4],
+                    "tier": r[5],
+                    "actual_views_1d": r[6],
+                    "actual_comments_1d": r[7],
+                    "error_pct": r[8],
+                }
+                for r in prows
+            ]
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+    if not logs["recent_predictions"]:
+        p_path = PROJECT_ROOT / "data" / "prediction_calibration_log.jsonl"
+        if p_path.exists():
+            lines = [l for l in p_path.read_text(encoding="utf-8", errors="ignore").splitlines() if l.strip()]
+            parsed = []
+            for raw in lines:
+                try:
+                    r = json.loads(raw)
+                    d1 = (r.get("outcomes") or {}).get("d1")
+                    if d1:
+                        parsed.append({
+                            "logged_at": r.get("logged_at_utc"),
+                            "clip_id": r.get("clip_id"),
+                            "model": r.get("model_version"),
+                            "channel_id": r.get("channel_id") or "primary",
+                            "pred_score": r.get("predicted_score_0_100"),
+                            "tier": r.get("predicted_tier"),
+                            "actual_views_1d": d1.get("views"),
+                            "actual_comments_1d": d1.get("comments"),
+                            "error_pct": d1.get("error_pct"),
+                        })
+                except json.JSONDecodeError:
+                    pass
+            logs["recent_predictions"] = parsed[-12:][::-1]
     # 3. Recent Lume Veio discoveries from SQLite
     if db_path.exists():
         conn = sqlite3.connect(str(db_path))
@@ -417,9 +455,10 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(msg)
                 return
             rel = path.lstrip("/") or "index.html"
-            target = (DIST_DIR / rel).resolve()
-            if not str(target).startswith(str(DIST_DIR.resolve())) or not target.is_file():
-                target = DIST_DIR / "index.html"
+            dist_root = DIST_DIR.resolve()
+            target = (dist_root / rel).resolve()
+            if not target.is_relative_to(dist_root) or not target.is_file():
+                target = dist_root / "index.html"
             data = target.read_bytes()
             ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
             self.send_response(200)
@@ -515,8 +554,11 @@ def make_handler(state: AppState) -> type[BaseHTTPRequestHandler]:
                 cfg = state.cfg()
                 if u.path == "/api/judgments":
                     client_id = str(body.get("client_id") or "")
-                    if client_id and client_id in state.seen_clients:
-                        return self._json(state.seen_clients[client_id])
+                    if client_id:
+                        with state.lock:
+                            cached = state.seen_clients.get(client_id)
+                        if cached is not None:
+                            return self._json(cached)
                     conn = state.conn()
                     try:
                         version_id, _w = current_weights(conn, cfg)
@@ -607,7 +649,17 @@ def lab_score(body: dict[str, Any]) -> dict[str, Any]:
         res["title_overlap"] = styl.get("title_transcript_overlap")
         out.append(res)
     cal = model.get("calibration", {})
-    return {"model": "prism-sieve-1.2", "results": out, "tier_stats": cal.get("tier_oof_stats", {}),
+    active_model_id = str(model.get("model_version") or "lume-bateia-1.3")
+    if REGISTRY_PATH.exists():
+        try:
+            reg = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+            for entry in reg.get("models", []):
+                if entry.get("status") == "active_fast_filter" and entry.get("id"):
+                    active_model_id = str(entry["id"])
+                    break
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {"model": active_model_id, "results": out, "tier_stats": cal.get("tier_oof_stats", {}),
             "tier_a_min_pct": cal.get("tier_a_min_pct"), "tier_b_min_pct": cal.get("tier_b_min_pct")}
 
 

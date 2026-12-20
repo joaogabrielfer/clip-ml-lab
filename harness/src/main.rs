@@ -176,7 +176,10 @@ fn cmd_fast_score(root: &Path, args: &[String]) -> i32 {
                 duration_sec = args[i + 1].parse::<f64>().unwrap_or(60.0);
                 i += 2;
             }
-            _ => i += 1,
+            unknown => {
+                eprintln!("lume: unknown or incomplete flag `{unknown}`");
+                return 2;
+            }
         }
     }
     if transcript.trim().is_empty() {
@@ -226,7 +229,10 @@ fn cmd_plan(root: &Path, args: &[String]) -> i32 {
                 whisper_fallback = false;
                 i += 1;
             }
-            _ => i += 1,
+            unknown => {
+                eprintln!("lume: unknown or incomplete flag `{unknown}`");
+                return 2;
+            }
         }
     }
     let orch = Orchestrator::new(root);
@@ -263,11 +269,23 @@ fn cmd_package(root: &Path, args: &[String]) -> i32 {
             "--title" if i + 1 < args.len() => { title = args[i + 1].clone(); i += 2; }
             "--transcript" if i + 1 < args.len() => { transcript = args[i + 1].clone(); i += 2; }
             "--transcript-file" if i + 1 < args.len() => {
-                transcript = fs::read_to_string(&args[i + 1]).unwrap_or_default();
+                match fs::read_to_string(&args[i + 1]) {
+                    Ok(content) => transcript = content,
+                    Err(err) => {
+                        eprintln!("lume package: failed to read --transcript-file `{}`: {err}", args[i + 1]);
+                        return 2;
+                    }
+                }
                 i += 2;
             }
             "--duration" if i + 1 < args.len() => {
-                duration_sec = args[i + 1].parse::<f64>().unwrap_or(60.0);
+                match args[i + 1].parse::<f64>() {
+                    Ok(d) if d.is_finite() && d > 0.0 => duration_sec = d,
+                    _ => {
+                        eprintln!("lume package: invalid --duration `{}` (expected positive number)", args[i + 1]);
+                        return 2;
+                    }
+                }
                 i += 2;
             }
             "--lang" if i + 1 < args.len() => { lang = args[i + 1].clone(); i += 2; }
@@ -277,7 +295,10 @@ fn cmd_package(root: &Path, args: &[String]) -> i32 {
             "--rewrite-titles" => { rewrite_titles = true; i += 1; }
             "--no-worker" => { warm_worker = false; i += 1; }
             "--release-vram" => { release_vram = true; i += 1; }
-            _ => i += 1,
+            unknown => {
+                eprintln!("lume package: unknown or incomplete flag `{unknown}`");
+                return 2;
+            }
         }
     }
     if clip_id.is_empty() || transcript.trim().is_empty() {
@@ -321,7 +342,10 @@ fn cmd_inspect(root: &Path, args: &[String]) -> i32 {
                 mp4_path = other.to_string();
                 i += 1;
             }
-            _ => i += 1,
+            unknown => {
+                eprintln!("lume: unknown or incomplete flag `{unknown}`");
+                return 2;
+            }
         }
     }
     if clip_id.is_empty() || mp4_path.is_empty() {
@@ -362,7 +386,10 @@ fn cmd_publish(root: &Path, args: &[String]) -> i32 {
             "--title" if i + 1 < args.len() => { title = Some(args[i + 1].clone()); i += 2; }
             "--duration" if i + 1 < args.len() => { duration_sec = args[i + 1].parse::<f64>().ok(); i += 2; }
             "--run-id" if i + 1 < args.len() => { run_id = Some(args[i + 1].clone()); i += 2; }
-            _ => i += 1,
+            unknown => {
+                eprintln!("lume: unknown or incomplete flag `{unknown}`");
+                return 2;
+            }
         }
     }
     if clip_id.is_empty() || remote_id.is_empty() {
@@ -391,7 +418,10 @@ fn cmd_engage(root: &Path, args: &[String]) -> i32 {
         match args[i].as_str() {
             "--channel" if i + 1 < args.len() => { channel_id = Some(args[i + 1].clone()); i += 2; }
             "--generate" => { generate = true; i += 1; }
-            _ => i += 1,
+            unknown => {
+                eprintln!("lume: unknown or incomplete flag `{unknown}`");
+                return 2;
+            }
         }
     }
     let orch = Orchestrator::new(root);
@@ -408,7 +438,10 @@ fn cmd_vault(root: &Path, args: &[String]) -> i32 {
             "--clip-id" if i + 1 < args.len() => { clip_id = Some(args[i + 1].clone()); i += 2; }
             "--channel" if i + 1 < args.len() => { channel_id = Some(args[i + 1].clone()); i += 2; }
             "--limit" if i + 1 < args.len() => { limit = args[i + 1].parse().unwrap_or(10); i += 2; }
-            _ => i += 1,
+            unknown => {
+                eprintln!("lume: unknown or incomplete flag `{unknown}`");
+                return 2;
+            }
         }
     }
     let orch = Orchestrator::new(root);
@@ -448,16 +481,32 @@ fn cmd_clean(root: &Path) -> i32 {
 
 fn cmd_self_improve(root: &Path) -> i32 {
     println!("[lume self-improve] Step 1/5: Syncing telemetry & grading 1d/1w predictions...");
-    let _ = run_py(root, false, "telemetry_db.py", &["--daily-snapshot".into()]);
-    let _ = run_py(root, false, "lume_veio.py", &["--grade-outcomes".into()]);
+    let r1a = run_py(root, false, "telemetry_db.py", &["--daily-snapshot".into()]);
+    if r1a != 0 {
+        eprintln!("[lume self-improve] Step 1a (telemetry_db.py) failed with exit {r1a}.");
+        return r1a;
+    }
+    let r1b = run_py(root, false, "lume_veio.py", &["--grade-outcomes".into()]);
+    if r1b != 0 {
+        eprintln!("[lume self-improve] Step 1b (lume_veio.py) failed with exit {r1b}.");
+        return r1b;
+    }
 
     println!("[lume self-improve] Step 2/5: Refreshing local Qwen3-4B embeddings, 4-beat arc & viral rubric...");
-    let _ = run_py(root, true, "extract_farol3_features.py", &[]);
+    let r2 = run_py(root, true, "extract_farol3_features.py", &[]);
+    if r2 != 0 {
+        eprintln!("[lume self-improve] Step 2 (extract_farol3_features.py) failed with exit {r2}.");
+        return r2;
+    }
 
     println!("[lume self-improve] Step 3/5: Auditing PMDC high-disagreement pairs...");
-    let _ = run_py(root, false, "lume_disagreement.py", &["--top".into(), "5".into()]);
+    let r3 = run_py(root, false, "lume_disagreement.py", &["--top".into(), "5".into()]);
+    if r3 != 0 {
+        eprintln!("[lume self-improve] Step 3 (lume_disagreement.py) failed with exit {r3}.");
+        return r3;
+    }
 
-    println!("[lume self-improve] Step 4/5: Running 6-track benchmark & 8 promotion gates...");
+    println!("[lume self-improve] Step 4/5: Running 7-track benchmark & 9 promotion gates...");
     let r4 = run_py(root, false, "prism_bench.py", &["--verify-gates".into()]);
     if r4 != 0 {
         eprintln!("[lume self-improve] Promotion gates failed — keeping current Champion.");
@@ -513,7 +562,7 @@ HUB & OVERVIEW:
   channels [--channel]   List or inspect configured multi-channel profiles (data/channels.json)
 
 DIRECT MODEL TOOLS:
-  scout      [args...]   Lume Veio 1.1     — Adaptive discovery, real dates, 24h queue & Whisper fallback
+  scout      [args...]   Lume Veio 2.0     — Dual-head discovery, real dates, 24h queue & Whisper fallback
   scan       [args...]   Lume Bateia Scan  — <0.2s sliding-window scanner on long transcripts
   fast-score [args...]   Lume Bateia Rust  — <0.1ms native Rust scorer (zero Python startup!)
   sieve      [args...]   Lume Bateia 1.3   — Teacher-distilled CPU filter (proposals, SRT, A/B)
@@ -756,13 +805,51 @@ mod tests {
     }
 
     #[test]
-    fn mcp_protocol_initialize_list_and_vault_call() {
+    fn native_rust_bateia_matches_python_golden_fixture() {
         let root = find_repo_root();
-        let init = mcp::handle_message(&root, &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}))
+        let hub = ModelHub::new(&root, policy::LumePolicy::load(&root));
+        let fixture_path = root.join("tests").join("fixtures").join("bateia_parity_golden.json");
+        let raw = fs::read_to_string(&fixture_path).expect("golden parity fixture exists");
+        let cases: Vec<serde_json::Value> = serde_json::from_str(&raw).expect("valid golden JSON");
+        assert!(!cases.is_empty());
+        for c in cases {
+            let name = c["name"].as_str().unwrap();
+            let title = c["title"].as_str().unwrap();
+            let transcript = c["transcript"].as_str().unwrap();
+            let duration_sec = c["duration_sec"].as_f64().unwrap();
+            let expected_raw = c["expected_raw_score"].as_f64().unwrap();
+            let expected_pct = c["expected_viral_score_0_100"].as_f64().unwrap();
+            let expected_tier = c["expected_tier"].as_str().unwrap();
+
+            let sc = hub
+                .bateia_score(title, transcript, duration_sec)
+                .expect("Bateia native Rust scoring succeeds");
+            assert!(
+                (sc.raw_score - expected_raw).abs() < 1e-3,
+                "{name}: raw_score drift rust={} vs python={expected_raw}",
+                sc.raw_score
+            );
+            assert!(
+                (sc.viral_score_0_100 - expected_pct).abs() < 1e-4,
+                "{name}: score drift rust={} vs python={expected_pct}",
+                sc.viral_score_0_100
+            );
+            assert_eq!(sc.tier, expected_tier, "{name}: tier mismatch");
+        }
+    }
+
+    #[test]
+    fn mcp_protocol_initialize_list_and_vault_call() {
+        let tmp_root = env::temp_dir().join(format!("lume_mcp_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(tmp_root.join("data")).unwrap();
+        let _ = Vault::open(&tmp_root.join("data").join("clip_telemetry.db")).unwrap();
+
+        let init = mcp::handle_message(&tmp_root, &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}))
             .expect("initialize replies");
         assert_eq!(init["result"]["serverInfo"]["name"], "lume");
 
-        let list = mcp::handle_message(&root, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+        let list = mcp::handle_message(&tmp_root, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
             .expect("tools/list replies");
         let tools = list["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 8);
@@ -771,7 +858,7 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "lume_backlog"));
 
         let call = mcp::handle_message(
-            &root,
+            &tmp_root,
             &json!({
                 "jsonrpc": "2.0",
                 "id": 3,
@@ -782,8 +869,9 @@ mod tests {
         .expect("tools/call replies");
         assert_eq!(call["result"]["isError"], false);
 
-        let notif = mcp::handle_message(&root, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        let notif = mcp::handle_message(&tmp_root, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         assert!(notif.is_none());
+        let _ = fs::remove_dir_all(&tmp_root);
     }
 
     #[test]

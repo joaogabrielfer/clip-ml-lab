@@ -14,7 +14,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "lume_plan_day",
-            "description": "Start or resume a daily Lume production run: ensures warm GPU worker, runs Lume Veio 1.1 adaptive discovery (channels + catalog + PT-BR search + buzz + real publish/live-end timestamps + automatic <24h next-day deferral queue), mines deduplicated <60s & >=60s peaks (captions first, ephemeral local Whisper ASR fallback when missing) with Bateia 1.3 + Farol 3.1 silver labels, and logs to The Vault.",
+            "description": "Start or resume a daily Lume production run: ensures warm GPU worker, runs Lume Veio 2.0 dual-head discovery (channels + catalog + PT-BR search + buzz + Empirical Bayes priors + real publish/live-end timestamps + automatic <24h next-day deferral queue), mines deduplicated <60s & >=60s peaks (captions first, ephemeral local Whisper ASR fallback when missing) with Bateia 1.3 + Farol 3.1 silver labels, and logs to The Vault.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -98,7 +98,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "lume_propose_clips",
-            "description": "100% local zero-token clip proposer replacing proprietary scouts: runs Veio 1.1 discovery (or explicit video_ids), exhaustively scans full transcripts across 4 scales with Bateia 1.3, snaps clip boundaries to clean PT-BR sentences/pauses, ranks with warm Champion Lume Farol 3.1 (channel-conditioned), drafts grounded titles with Lapida 1.2, and saves all Tier A/B ideas to the reusable SQLite clip_backlog.",
+            "description": "100% local zero-token clip proposer replacing proprietary scouts: runs Veio 2.0 discovery (or explicit video_ids), exhaustively scans full transcripts across 4 scales with Bateia 1.3, snaps clip boundaries to clean PT-BR sentences/pauses, ranks with warm Champion Lume Farol 3.1 (channel-conditioned), drafts grounded titles with Lapida 1.2, and saves all Tier A/B ideas to the reusable SQLite clip_backlog.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

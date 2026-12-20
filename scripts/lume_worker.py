@@ -30,6 +30,7 @@ from score_v2_0 import PROBE_PATH, load_v2_0_scorer, score_record_v2_0
 from stylometry import duration_bucket, extract_stylometry
 
 DEFAULT_PORT = 8766
+MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB safety cap against oversize payloads
 DEFAULT_SYSTEM_PT = (
     "Você é um editor especialista em vídeos curtos virais em português do Brasil (PT-BR). "
     "Responda com rigor factual e retorne APENAS o objeto JSON solicitado, sem texto extra."
@@ -111,15 +112,49 @@ class WorkerState:
         out["via_warm_worker"] = True
 
         if payload.get("log_prediction"):
-            log_prediction(
-                clip_id=clip_id,
-                model_version=out["model_version"],
-                predicted_score_0_100=out["viral_score_0_100"],
-                predicted_tier=out["tier"],
-                predicted_comment_spark=out.get("comment_spark_proxy"),
-                title=title,
-                duration_sec=dur,
-            )
+            # Write directly to SQLite predictions table (single source of truth with channel_id)
+            try:
+                from telemetry_db import connect_db
+
+                conn = connect_db()
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO predictions (
+                            clip_id, model_version, channel_id, predicted_score_0_100,
+                            predicted_tier, predicted_comment_spark, predicted_at_utc
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(clip_id, model_version) DO UPDATE SET
+                            channel_id=excluded.channel_id,
+                            predicted_score_0_100=excluded.predicted_score_0_100,
+                            predicted_tier=excluded.predicted_tier,
+                            predicted_comment_spark=excluded.predicted_comment_spark,
+                            predicted_at_utc=excluded.predicted_at_utc
+                        """,
+                        (
+                            clip_id,
+                            out["model_version"],
+                            channel_id,
+                            round(float(out["viral_score_0_100"]), 2),
+                            str(out["tier"]),
+                            out.get("comment_spark_proxy"),
+                            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        ),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            except Exception:
+                # Fallback to legacy tracker only if SQLite is unreachable
+                log_prediction(
+                    clip_id=clip_id,
+                    model_version=out["model_version"],
+                    predicted_score_0_100=out["viral_score_0_100"],
+                    predicted_tier=out["tier"],
+                    predicted_comment_spark=out.get("comment_spark_proxy"),
+                    title=title,
+                    duration_sec=dur,
+                )
         return out
 
     def generate_json(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -216,7 +251,10 @@ def make_handler(state: WorkerState) -> type[BaseHTTPRequestHandler]:
             if self.path not in ("/score", "/generate_json"):
                 return self._json({"error": "not found"}, 404)
             try:
-                n = int(self.headers.get("Content-Length") or 0)
+                raw_cl = self.headers.get("Content-Length") or "0"
+                n = int(raw_cl)
+                if n < 0 or n > MAX_BODY_BYTES:
+                    return self._json({"error": f"payload too large (max {MAX_BODY_BYTES} bytes)"}, 413)
                 body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
                 if self.path == "/generate_json":
                     return self._json(state.generate_json(body))
