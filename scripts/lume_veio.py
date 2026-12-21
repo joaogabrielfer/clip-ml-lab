@@ -39,6 +39,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -70,6 +71,9 @@ DEFAULT_WHISPER_MAX_SEC = 2700  # 45 min cap for long captionless lives
 DEFAULT_WHISPER_MAX_EPISODES = 2
 YT_LANG_ARGS = ["--extractor-args", "youtube:lang=pt"]
 YT_ID_RE = re.compile(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})")
+YT_CHANNEL_RE = re.compile(r"youtube\.com/(@[^/?#\s]+|(?:channel|c|user)/[^/?#\s]+)", re.IGNORECASE)
+# Seeds used per run. The least-used seeds go first, so every seed gets its turn.
+MAX_SEED_CHANNELS, MAX_SEED_QUERIES, MAX_SEED_VIDEOS = 10, 6, 12
 WORD_RE = re.compile(r"[a-zà-ÿ0-9]{4,}", re.I)
 
 PT_STOPWORDS = {
@@ -1360,6 +1364,34 @@ def _ensure_veio_seed_table(conn: sqlite3.Connection) -> None:
     )
 
 
+def channel_base_url(value: str) -> str | None:
+    """Canonical channel URL, or None when the value is not a channel (e.g. a single-video link)."""
+    val = value.strip()
+    if val.startswith("@") and "/" not in val:
+        return f"https://www.youtube.com/{val}"
+    m = YT_CHANNEL_RE.search(val)
+    return f"https://www.youtube.com/{m.group(1)}" if m else None
+
+
+def _title_names_speaker(title: str, speaker: str) -> bool:
+    def fold(text: str) -> str:
+        return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+
+    return all(tok in fold(title) for tok in fold(speaker).split())
+
+
+def mark_seeds_used(seed_ids: list[str], db_path: Path = DB_PATH) -> None:
+    """Counts one use per seed, which moves it behind the seeds that have not run yet."""
+    if not seed_ids:
+        return
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executemany("UPDATE veio_seed_sources SET times_used = times_used + 1 WHERE seed_id = ?", [(s,) for s in seed_ids])
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def upsert_seed_source(
     *,
     channel_id: str,
@@ -1375,6 +1407,11 @@ def upsert_seed_source(
     val = value.strip()
     if st not in ("guest_channel", "search_query", "seed_video") or not val:
         return {"ok": False, "error": "invalid_seed_type_or_value"}
+    if st == "guest_channel":
+        base_url = channel_base_url(val)
+        if base_url is None:
+            return {"ok": False, "error": "guest_channel_needs_a_channel_url"}
+        val = base_url
     sid = "seed_" + hashlib.sha1(f"{cid}:{st}:{val.lower()}".encode("utf-8")).hexdigest()[:12]
     now = _iso_utc(time.time())
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1415,7 +1452,7 @@ def list_seed_sources(
         params: list[Any] = [cid]
         if active_only:
             q += " AND active = 1"
-        q += " ORDER BY updated_at_utc DESC"
+        q += " ORDER BY times_used ASC, updated_at_utc DESC"
         return [dict(r) for r in conn.execute(q, params).fetchall()]
     except sqlite3.Error:
         return []
@@ -1477,7 +1514,7 @@ def load_episode_usage_stats(
             # Recent veio_discoveries rotation (gentle cooldown if shown recently without being picked)
             try:
                 for vid, disc_at, dec in conn.execute(
-                    "SELECT video_id, MAX(discovered_at_utc), MAX(COALESCE(decision, '')) FROM veio_discoveries GROUP BY video_id"
+                    "SELECT video_id, MAX(discovered_at_utc), MAX(COALESCE(editor_decision, '')) FROM veio_discoveries GROUP BY video_id"
                 ):
                     if not vid or not disc_at:
                         continue
@@ -1868,7 +1905,14 @@ def fetch_flat_playlist(target: str, start: int = 1, end: int = 20, timeout_sec:
         data = json.loads(proc.stdout)
     except json.JSONDecodeError:
         return []
-    return list(data.get("entries") or [])
+    entries = [e for e in data.get("entries") or [] if e]
+    # A channel page names the channel once, at the top level. Search pages have no single channel.
+    owner = data.get("channel") or data.get("uploader")
+    if owner and not target.startswith("ytsearch"):
+        for ent in entries:
+            if not (ent.get("channel") or ent.get("uploader")):
+                ent["channel"] = owner
+    return entries
 
 
 def _attach_farol_silver_labels(windows: list[dict[str, Any]], channel_id: str = DEFAULT_CHANNEL_ID) -> None:
@@ -2195,9 +2239,9 @@ def run_discovery(
 
     # Load Sonnet-discovered / manually seeded guest channels, search queries & seed videos
     seeds = list_seed_sources(cid, active_only=True, db_path=db_path)
-    seed_channels = [s["value"] for s in seeds if s["seed_type"] == "guest_channel"]
-    seed_queries = [s["value"] for s in seeds if s["seed_type"] == "search_query"]
-    seed_videos = [s for s in seeds if s["seed_type"] == "seed_video"]
+    seed_channels = [s for s in seeds if s["seed_type"] == "guest_channel" and channel_base_url(s["value"])][:MAX_SEED_CHANNELS]
+    seed_queries = [s for s in seeds if s["seed_type"] == "search_query"][:MAX_SEED_QUERIES]
+    seed_videos = [s for s in seeds if s["seed_type"] == "seed_video"][:MAX_SEED_VIDEOS]
 
     raw_entries: dict[str, dict[str, Any]] = {}
     entry_meta_ctx: dict[str, tuple[str, str, bool]] = {}  # vid -> (lane, surface, from_defer_queue)
@@ -2227,7 +2271,7 @@ def run_discovery(
         )
 
     # 0b. Inject active Sonnet-seeded / manually-seeded videos directly into the candidate pool
-    for sv in seed_videos[:12]:
+    for sv in seed_videos:
         vid = str(sv.get("value") or "").strip()
         if not vid or len(vid) != 11 or vid in hard_exhausted_ids or vid in raw_entries:
             continue
@@ -2244,28 +2288,39 @@ def run_discovery(
     buzz = fetch_social_buzz(primary_query) if (use_buzz and primary_query) else {"sources_checked": [], "n_mentions": 0, "top_keywords": []}
     buzz_kws = [x["keyword"] for x in buzz.get("top_keywords") or []]
 
-    # 2. Main channel focus (recent uploads + deep catalog) + Sonnet-discovered guest channels
-    all_channels = list(channels) + [sc for sc in seed_channels if sc not in channels]
-    for ch_idx, ch in enumerate(all_channels):
+    # 2. Main channel focus (recent uploads + deep catalog)
+    for ch in channels:
         if not ch.strip():
             continue
-        is_seed_ch = ch_idx >= len(channels)
-        for ent in p_fetch(ch.strip(), start=1, end=min(recent_per_channel, 6 if is_seed_ch else recent_per_channel)):
+        for ent in p_fetch(ch.strip(), start=1, end=recent_per_channel):
             vid = str(ent.get("id") or "")
             if ent.get("channel") or ent.get("uploader"):
                 known_channels.add(str(ent.get("channel") or ent.get("uploader")).lower())
             if not vid or vid in hard_exhausted_ids or vid in raw_entries:
                 continue
             raw_entries[vid] = dict(ent)
-            surf = "sonnet_seed_channel" if is_seed_ch else "channel_recent"
-            entry_meta_ctx[vid] = (infer_lane(ent, "search" if is_seed_ch else "recent"), surf, False)
-        if catalog_sample > 0 and not is_seed_ch:
+            entry_meta_ctx[vid] = (infer_lane(ent, "recent"), "channel_recent", False)
+        if catalog_sample > 0:
             for ent in p_fetch(ch.strip(), start=recent_per_channel + 15, end=recent_per_channel + 15 + catalog_sample):
                 vid = str(ent.get("id") or "")
                 if not vid or vid in hard_exhausted_ids or vid in raw_entries:
                     continue
                 raw_entries[vid] = dict(ent)
                 entry_meta_ctx[vid] = (infer_lane(ent, "catalog"), "channel_catalog", False)
+
+    # 2b. Guest channels: search inside the channel for the speaker, since most of its uploads feature other
+    # people. They stay out of known_channels, which marks the speaker's own channels for the ranker.
+    for sc in seed_channels:
+        base_url = channel_base_url(sc["value"])
+        target = f"{base_url}/search?query={urllib.parse.quote_plus(primary_query)}" if primary_query else f"{base_url}/videos"
+        for ent in p_fetch(target, start=1, end=8):
+            vid = str(ent.get("id") or "")
+            if len(vid) != 11 or vid in hard_exhausted_ids or vid in raw_entries:
+                continue
+            if primary_query and not _title_names_speaker(str(ent.get("title") or ""), primary_query):
+                continue
+            raw_entries[vid] = {**ent, "channel": ent.get("channel") or ent.get("uploader") or sc.get("label") or ""}
+            entry_meta_ctx[vid] = (infer_lane(ent, "search"), "sonnet_seed_channel", False)
 
     # 3. Adaptive Multi-Angle YouTube Search (+ Sonnet-absorbed guest search queries)
     adaptive_targets: list[tuple[str, str]] = []
@@ -2275,8 +2330,8 @@ def run_discovery(
             continue
         adaptive_targets.append((f"ytsearch{search_limit}:{qs}", "search"))
         adaptive_targets.append((f"ytsearchdate{max(8, search_limit // 2)}:{qs} entrevista podcast debate", "search_recent"))
-    for sq in seed_queries[:6]:
-        sqs = sq.strip()
+    for sq in seed_queries:
+        sqs = str(sq["value"]).strip()
         if sqs:
             adaptive_targets.append((f"ytsearch{min(8, search_limit)}:{sqs}", "sonnet_seed_query"))
     for kw in buzz_kws[:2]:
@@ -2468,6 +2523,7 @@ def run_discovery(
 
     if log_db:
         log_discoveries_to_db(ranked, db_path=db_path, channel_id=cid)
+        mark_seeds_used([s["seed_id"] for s in (*seed_channels, *seed_queries, *seed_videos)], db_path)
 
     return {
         "model_version": "lume-veio-2.0" if veio_v2_model is not None else "lume-veio-1.1",

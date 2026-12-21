@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 from datetime import datetime
@@ -297,3 +298,87 @@ def test_english_captions_never_replace_portuguese(tmp_path: Path):
     (tmp_path / "vid.pt-orig.srt").write_text("1")
     assert lv._pick_caption_file(tmp_path).name == "vid.pt-orig.srt"
     assert not any(lang.startswith("en") for lang in lv.CAPTION_LANGS)
+
+
+def _seed_rows(db: Path) -> dict[str, dict]:
+    return {s["value"]: s for s in lv.list_seed_sources("primary", db_path=db)}
+
+
+def test_guest_channel_seed_must_be_a_channel_link(tmp_path: Path):
+    db = tmp_path / "t.db"
+    bad = lv.upsert_seed_source(channel_id="primary", seed_type="guest_channel", value="https://www.youtube.com/watch?v=abcdefghijk", db_path=db)
+    assert bad == {"ok": False, "error": "guest_channel_needs_a_channel_url"}
+    for link in ("https://www.youtube.com/@podcast_x/videos", "https://youtube.com/@podcast_x", "@podcast_x"):
+        assert lv.upsert_seed_source(channel_id="primary", seed_type="guest_channel", value=link, db_path=db)["ok"]
+    assert list(_seed_rows(db)) == ["https://www.youtube.com/@podcast_x"]
+    assert lv.channel_base_url("https://www.youtube.com/channel/UC123/videos") == "https://www.youtube.com/channel/UC123"
+
+
+def test_guest_channels_are_searched_for_the_speaker(tmp_path: Path):
+    db = tmp_path / "t.db"
+    lv.upsert_seed_source(channel_id="primary", seed_type="guest_channel", value="@podcast_x", label="Podcast X", db_path=db)
+    targets: list[str] = []
+
+    def fake_playlist(target: str, start: int = 1, end: int = 20, timeout_sec: int = 45):
+        targets.append(target)
+        if "@podcast_x/search" in target:
+            return [
+                {"id": "speakerEp01", "title": "FULANA DE SOUZA - Podcast X #10", "duration": 7200, "view_count": 90000},
+                {"id": "otherGuest1", "title": "Outro convidado - Podcast X #11", "duration": 7200, "view_count": 900000},
+            ]
+        return []
+
+    res = lv.run_discovery(
+        channels=[], search_queries=["Fulána de Souza"], use_buzz=False, db_path=db, playlist_fetcher=fake_playlist, meta_fetcher=lambda url: None,
+        include_embargoed=True,
+    )
+    assert "https://www.youtube.com/@podcast_x/search?query=Ful%C3%A1na+de+Souza" in targets
+    found = {e["video_id"]: e for e in res["top_episodes"]}
+    assert set(found) == {"speakerEp01"}
+    assert found["speakerEp01"]["discovery_surface"] == "sonnet_seed_channel"
+    assert found["speakerEp01"]["channel"] == "Podcast X"
+
+
+def test_every_seed_gets_a_turn(tmp_path: Path):
+    db = tmp_path / "t.db"
+    for i in range(lv.MAX_SEED_QUERIES + 3):
+        lv.upsert_seed_source(channel_id="primary", seed_type="search_query", value=f"consulta {i}", db_path=db)
+    seen: list[str] = []
+
+    def fake_playlist(target: str, start: int = 1, end: int = 20, timeout_sec: int = 45):
+        seen.append(target)
+        return []
+
+    kwargs = dict(channels=[], search_queries=[], use_buzz=False, db_path=db, playlist_fetcher=fake_playlist, meta_fetcher=lambda url: None)
+    lv.run_discovery(**kwargs, log_db=False)
+    assert all(s["times_used"] == 0 for s in _seed_rows(db).values())
+    seen.clear()
+    lv.run_discovery(**kwargs)
+    lv.run_discovery(**kwargs)
+    assert len(set(seen)) == lv.MAX_SEED_QUERIES + 3
+
+
+def test_recently_shown_episodes_cool_down_until_the_editor_decides(tmp_path: Path):
+    db = tmp_path / "t.db"
+    conn = sqlite3.connect(str(db))
+    lv.ensure_veio_table(conn)
+    conn.execute("CREATE TABLE clips (clip_id TEXT, source_group TEXT)")
+    conn.executemany(
+        "INSERT INTO veio_discoveries (discovered_at_utc, video_id, editor_decision) VALUES ('2026-12-20T12:00:00+00:00', ?, ?)",
+        [("shownNoPick", None), ("shownPicked", "selected")],
+    )
+    conn.commit()
+    conn.close()
+    stats = lv.load_episode_usage_stats(db, "primary", now_ts=_ts("2026-12-20T22:00:00Z"))
+    assert stats["shownNoPick"]["last_shown_hours"] == 10.0
+    assert "shownPicked" not in stats
+
+
+def test_channel_page_entries_inherit_the_channel_name(monkeypatch: pytest.MonkeyPatch):
+    def fake_run(payload: dict):
+        return lambda *a, **k: lv.subprocess.CompletedProcess(a, 0, stdout=json.dumps(payload), stderr="")
+
+    monkeypatch.setattr(lv.subprocess, "run", fake_run({"channel": "Canal A", "entries": [{"id": "a"}, None, {"id": "b", "channel": "Convidado"}]}))
+    assert [e["channel"] for e in lv.fetch_flat_playlist("https://youtube.com/@canal_a")] == ["Canal A", "Convidado"]
+    monkeypatch.setattr(lv.subprocess, "run", fake_run({"uploader": "youtube", "entries": [{"id": "a"}]}))
+    assert "channel" not in lv.fetch_flat_playlist("ytsearch5:x")[0]

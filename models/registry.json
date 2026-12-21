@@ -320,7 +320,7 @@
       "archetype": "Veio",
       "version": "2.0",
       "symbolism": "Mineral vein — learned dual-head episode selection & viral-yield ranker with Hybrid Sonnet Seed Absorption, Empirical Bayes channel priors & graduated multi-clip fatigue",
-      "architecture": "L2-regularized dual-head episode ranker (P(selected) + E[log1p(best_clip_views_1w)]) + live SQLite Empirical Bayes per-channel yield priors + clip-repost & off-speaker penalties + veio_seed_sources auto-absorption + graduated 3/5/8 multi-clip caps + backlog-saturation cooldown + 24h deferral queue + ephemeral Whisper fallback",
+      "architecture": "L2-regularized dual-head episode ranker (P(selected) + E[log1p(best_clip_views_1w)]) + live SQLite Empirical Bayes per-channel yield priors + clip-repost & off-speaker penalties + veio_seed_sources auto-absorption (guest channels searched for the speaker, least-used seeds first) + graduated 3/5/8 multi-clip caps + backlog-saturation cooldown + 24h deferral queue + ephemeral Whisper fallback",
       "artifact": "models/lume_veio_2_0.json",
       "eval_artifact": null,
       "cli": "./lume scout",
@@ -336,16 +336,28 @@
   ],
   "planned_versions": [
     {
-      "display_name": "Lume Farol 3.2 (Cross-Family Muse 30B + Qwen4 Teacher & Post-Edit Potential)",
-      "id": "lume-farol-3.2",
-      "target_window": "Dec 24–27 (178/200 /storage renders, 309 Studio retention clips)",
-      "upgrade": "Cross-family frozen cloud teacher distillation (meta-models/Muse-Glimmer-1.5-30B dense 30B + Qwen4-35B-A3B + Qwen3-Embedding-8B), Dual Output (Raw Score + Post-Edit Potential), Virtual Brazilian Audience Panel polarization features, title-casing invariance & Stage-2 multimodal probe check"
+      "display_name": "Channel Heat (posting-time signal)",
+      "id": "channel-heat",
+      "target_window": "Next build (R2)",
+      "upgrade": "Age-adjusted views of the last 24h in ./lume plan, to time the strongest clips. Exploratory: pair accuracy 64.0 -> 73.7% when added to Farol 4.0.2 on 161 clips. Never ranks candidates against each other. Confirm on the next 60+ clips"
     },
     {
-      "display_name": "Lume Farol 4.0 (Native Multimodal Audio+Video+Text & 4-Gate TikTok Simulator)",
+      "display_name": "Lume Veio 3.1 (rank episodes by views)",
+      "id": "lume-veio-3.1",
+      "target_window": "Next build (R3)",
+      "upgrade": "Rank episodes by expected clip views instead of agreement with past editor picks. Guest episodes get about 50% more views than the speaker's own channel"
+    },
+    {
+      "display_name": "Lume Farol 4.0 (revision 4.0.2)",
       "id": "lume-farol-4.0",
-      "target_window": "Jan 2027 (3,000+ /storage multimodal corpus + >=50 exposed clips on Channels 2 & 3)",
-      "upgrade": "Native multimodal local student (Qwen3.5-4B VL + Whisper audio encoder + dense temporal video features distilled from Muse-Glimmer-1.5-30B ViT-G/14), Multiplicative 4-Gate TikTok Simulator, second-by-second retention drop-off predictor, multi-channel trunk + ./lume route & Composable Timeline DSL Edit Director (docs/FAROL-4-0-RESEARCH-BACKLOG.md)"
+      "target_window": "In shadow: needs 30+ live predictions",
+      "upgrade": "Staged, not promoted: no reliable gain over 3.1. See REPORTS/history/reach-diagnosis-20261221.md"
+    },
+    {
+      "display_name": "Next Lume Farol",
+      "id": "lume-farol-next",
+      "target_window": "At 600+ mature own clips (306 on Dec 21)",
+      "upgrade": "Retrain on more clips, 30B opening-line embedding alone, and a pretrained video-and-audio engagement model on rendered clips"
     },
     {
       "display_name": "Lume Faisca 1.1",

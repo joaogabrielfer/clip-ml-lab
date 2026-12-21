@@ -40,6 +40,7 @@ from typing import Any
 from channels_config import DEFAULT_CHANNEL_ID, get_channel_config, normalize_channel_id
 from hook_studio import DEFAULT_WORKER_URL, call_worker_json, run_rewrite_best_of_n
 from lume_veio import (
+    channel_base_url,
     BATEIA_MODEL_PATH,
     TRANSCRIPT_CACHE_DIR,
     fetch_ephemeral_captions_and_mine,
@@ -2219,11 +2220,12 @@ def run_scout_audit(
         if vid in veio_deferred_ids:
             cause = "embargo_deferred"
             action = "expected_24h_deferral_auto_released_tomorrow"
-        elif src_ch and src_ch.lower() not in " ".join(tracked_channels):
+        elif src_ch and re.sub(r"\W", "", src_ch.lower()) not in re.sub(r"\W", "", " ".join(tracked_channels)):
             cause = "external_guest_channel_query_gap"
             action = f"auto_absorbed_seed_query: {src_ch}"
             # Permanently absorb missed guest channel / query into Veio's local seed table!
-            if src_ch_url:
+            # The contender often puts the episode link in channel_url: only a real channel link is a channel seed.
+            if channel_base_url(src_ch_url):
                 if upsert_seed_source(channel_id=ch, seed_type="guest_channel", value=src_ch_url, label=src_ch, added_by=f"audit:{contender_name}", db_path=db_path).get("ok"):
                     seeds_absorbed += 1
             elif src_ch:
