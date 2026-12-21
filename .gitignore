@@ -43,6 +43,7 @@ data/*.sqlite*
 data/*.db-*
 data/comments_telemetry.db*
 data/staging/
+data/challengers/
 models/history/
 models/phase3_qlora_adapter/
 models/unseen_eval.json

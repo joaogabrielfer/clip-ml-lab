@@ -164,7 +164,18 @@ def _encode_vec(backbone, tokenizer, text: str, max_length: int) -> np.ndarray:
         return (vec / (vec.norm() + 1e-8)).cpu().numpy().astype(np.float64)
 
 
-def score_record_v2_0(artifact: dict[str, Any], backbone, tokenizer, rec: dict[str, Any]) -> dict[str, Any]:
+def score_record_v2_0(
+    artifact: dict[str, Any],
+    backbone,
+    tokenizer,
+    rec: dict[str, Any],
+    *,
+    scoring_profile: str | None = None,
+) -> dict[str, Any]:
+    if artifact.get("model_family") == "farol-4":
+        from score_farol_4_0 import score_record_farol_4
+
+        return score_record_farol_4(artifact, backbone, tokenizer, rec, scoring_profile=scoring_profile)
     vec = _encode_vec(backbone, tokenizer, _embed_prompt(rec), max_length=256)
 
     parts: list[np.ndarray] = []

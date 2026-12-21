@@ -104,8 +104,11 @@ class WorkerState:
             "text": {"title": title, "transcript": tr, "first_5s_text": f5, "language": lang},
             "stylometry": sty,
         }
+        scoring_profile = payload.get("scoring_profile")
+        if scoring_profile is not None:
+            scoring_profile = str(scoring_profile).strip() or None
         with self.lock:
-            out = score_record_v2_0(self.artifact, self.backbone, self.tokenizer, rec)
+            out = score_record_v2_0(self.artifact, self.backbone, self.tokenizer, rec, scoring_profile=scoring_profile)
             self.requests_served += 1
 
         out["latency_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
