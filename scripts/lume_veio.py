@@ -316,10 +316,23 @@ def ensure_veio_table(conn: sqlite3.Connection) -> None:
             published_at_utc TEXT,
             published_at_source TEXT,
             raw_release_ts REAL,
-            raw_upload_date TEXT
+            raw_upload_date TEXT,
+            heatmap_json TEXT,
+            chapters_json TEXT,
+            comment_clusters_json TEXT,
+            rms_peaks_json TEXT
         )
         """
     )
+    meta_cols = {r[1] for r in conn.execute("PRAGMA table_info(veio_video_meta)").fetchall()}
+    for col, col_def in (
+        ("heatmap_json", "TEXT"),
+        ("chapters_json", "TEXT"),
+        ("comment_clusters_json", "TEXT"),
+        ("rms_peaks_json", "TEXT"),
+    ):
+        if col not in meta_cols:
+            conn.execute(f"ALTER TABLE veio_video_meta ADD COLUMN {col} {col_def}")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS veio_defer_queue (
@@ -507,11 +520,319 @@ def _load_cached_video_meta(
     return out
 
 
+COMMENT_TS_RE = re.compile(r"\b(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)\b")
+
+
+def extract_heatmap_peaks(heatmap_raw: Any, *, min_value: float = 0.42, top_k: int = 16) -> list[dict[str, float]]:
+    """Extracts compact local maxima from yt-dlp YouTube `heatmap` (`[{start_time, end_time, value}]`)."""
+    if not isinstance(heatmap_raw, list) or not heatmap_raw:
+        return []
+    pts: list[tuple[float, float, float]] = []
+    for item in heatmap_raw:
+        if not isinstance(item, dict):
+            continue
+        st = _to_float(item.get("start_time"))
+        en = _to_float(item.get("end_time"))
+        val = _to_float(item.get("value"))
+        if st is None or val is None:
+            continue
+        pts.append((st, en if en is not None else st + 5.0, val))
+    if not pts:
+        return []
+    pts.sort(key=lambda x: x[0])
+    peaks: list[dict[str, float]] = []
+    for i, (st, en, val) in enumerate(pts):
+        if val < min_value:
+            continue
+        left_v = pts[i - 1][2] if i > 0 else -1.0
+        right_v = pts[i + 1][2] if i + 1 < len(pts) else -1.0
+        if val >= left_v and val >= right_v:
+            peaks.append({
+                "start_sec": round(st, 1),
+                "end_sec": round(en, 1),
+                "center_sec": round(0.5 * (st + en), 1),
+                "value": round(val, 4),
+            })
+    peaks.sort(key=lambda x: x["value"], reverse=True)
+    # Non-maximum suppression within 15s so adjacent heatmap buckets don't duplicate
+    kept: list[dict[str, float]] = []
+    for pk in peaks:
+        if any(abs(pk["center_sec"] - o["center_sec"]) < 15.0 for o in kept):
+            continue
+        kept.append(pk)
+        if len(kept) >= top_k:
+            break
+    return kept
+
+
+def extract_chapters(chapters_raw: Any) -> list[dict[str, Any]]:
+    """Normalizes yt-dlp `chapters` (`[{start_time, end_time, title}]`) into compact JSON list."""
+    if not isinstance(chapters_raw, list) or not chapters_raw:
+        return []
+    out: list[dict[str, Any]] = []
+    for ch in chapters_raw:
+        if not isinstance(ch, dict):
+            continue
+        st = _to_float(ch.get("start_time"))
+        en = _to_float(ch.get("end_time"))
+        title = str(ch.get("title") or "").strip()
+        if st is None:
+            continue
+        out.append({
+            "start_sec": round(st, 1),
+            "end_sec": round(en, 1) if en is not None else None,
+            "title": title[:120],
+        })
+    return out
+
+
+def extract_comment_timestamp_clusters(
+    comments: list[dict[str, Any]] | None,
+    *,
+    cluster_radius_sec: float = 12.0,
+    duration_sec: float | None = None,
+    top_k: int = 12,
+) -> list[dict[str, Any]]:
+    """Parses `MM:SS` / `H:MM:SS` timestamps from public YouTube comments and clusters them within `±12s`."""
+    if not comments:
+        return []
+    mentions: list[tuple[float, float, str]] = []
+    max_t = float(duration_sec) if (duration_sec is not None and duration_sec > 0) else 28800.0
+    for c in comments:
+        if not isinstance(c, dict):
+            continue
+        txt = str(c.get("text") or "").strip()
+        if not txt:
+            continue
+        likes = max(0.0, float(_to_float(c.get("like_count")) or 0.0))
+        weight = 1.0 + math.log1p(likes)
+        seen_in_comment: set[int] = set()
+        for m in COMMENT_TS_RE.finditer(txt):
+            h = int(m.group(1)) if m.group(1) else 0
+            mn = int(m.group(2))
+            sc = int(m.group(3))
+            sec = float(h * 3600 + mn * 60 + sc)
+            if sec < 5.0 or sec > max_t:
+                continue
+            bkt = int(sec // 5)
+            if bkt in seen_in_comment:
+                continue
+            seen_in_comment.add(bkt)
+            mentions.append((sec, weight, txt[:140]))
+    if not mentions:
+        return []
+    mentions.sort(key=lambda x: x[0])
+    clusters: list[list[tuple[float, float, str]]] = []
+    for item in mentions:
+        if clusters and (item[0] - clusters[-1][-1][0]) <= cluster_radius_sec:
+            clusters[-1].append(item)
+        else:
+            clusters.append([item])
+    out: list[dict[str, Any]] = []
+    for cl in clusters:
+        w_sum = sum(x[1] for x in cl)
+        center = sum(x[0] * x[1] for x in cl) / max(w_sum, 1e-6)
+        out.append({
+            "center_sec": round(center, 1),
+            "start_sec": round(max(0.0, cl[0][0] - cluster_radius_sec), 1),
+            "end_sec": round(cl[-1][0] + cluster_radius_sec, 1),
+            "count": len(cl),
+            "weighted_score": round(w_sum, 3),
+            "sample_quote": cl[0][2],
+        })
+    out.sort(key=lambda x: (x["weighted_score"], x["count"]), reverse=True)
+    return out[:top_k]
+
+
+def extract_ephemeral_rms_peaks(
+    audio_path: Path,
+    *,
+    offset_sec: float = 0.0,
+    window_sec: float = 4.0,
+    top_k: int = 12,
+    timeout_sec: int = 45,
+) -> list[dict[str, float]]:
+    """Extracts top acoustic RMS arousal peaks from an ephemeral `/tmp` audio file before deletion."""
+    if not audio_path.exists():
+        return []
+    sr = 8000
+    cmd = [
+        "ffmpeg", "-v", "error", "-i", str(audio_path),
+        "-ac", "1", "-ar", str(sr), "-f", "s16le", "-",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=timeout_sec)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if proc.returncode != 0 or len(proc.stdout) < sr * 2 * 4:
+        return []
+    import numpy as np
+
+    pcm = np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+    win = max(1, int(sr * window_sec))
+    n_wins = pcm.size // win
+    if n_wins < 3:
+        return []
+    frames = pcm[: n_wins * win].reshape(n_wins, win)
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-10)
+    db = 20.0 * np.log10(rms)
+    mu = float(np.mean(db))
+    sd = max(float(np.std(db)), 1e-4)
+    z = (db - mu) / sd
+    peaks: list[dict[str, float]] = []
+    for i in range(n_wins):
+        if z[i] < 0.85:
+            continue
+        left = z[i - 1] if i > 0 else -9.0
+        right = z[i + 1] if i + 1 < n_wins else -9.0
+        if z[i] >= left and z[i] >= right:
+            sec = offset_sec + (i + 0.5) * window_sec
+            peaks.append({
+                "sec": round(float(sec), 1),
+                "rms_db": round(float(db[i]), 2),
+                "z_score": round(float(z[i]), 3),
+            })
+    peaks.sort(key=lambda x: x["z_score"], reverse=True)
+    kept: list[dict[str, float]] = []
+    for pk in peaks:
+        if any(abs(pk["sec"] - o["sec"]) < 15.0 for o in kept):
+            continue
+        kept.append(pk)
+        if len(kept) >= top_k:
+            break
+    return kept
+
+
+def fetch_public_comment_clusters(
+    video_url: str,
+    *,
+    duration_sec: float | None = None,
+    max_comments: int = 60,
+    timeout_sec: int = 25,
+) -> list[dict[str, Any]]:
+    """Fetches public top comments via zero-cookie yt-dlp and clusters `MM:SS` viewer timestamps (±12s)."""
+    cmd = [
+        "yt-dlp",
+        "--skip-download",
+        "--no-warnings",
+        "--no-playlist",
+        "--write-comments",
+        "--extractor-args", f"youtube:lang=pt;max_comments={max_comments},all,0,0",
+        "-J",
+        video_url,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return []
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    return extract_comment_timestamp_clusters(
+        data.get("comments") if isinstance(data.get("comments"), list) else [],
+        duration_sec=duration_sec or _to_float(data.get("duration")),
+    )
+
+
+def save_video_signals(
+    video_id: str,
+    *,
+    heatmap: list[dict[str, Any]] | None = None,
+    chapters: list[dict[str, Any]] | None = None,
+    comment_clusters: list[dict[str, Any]] | None = None,
+    rms_peaks: list[dict[str, Any]] | None = None,
+    db_path: Path = DB_PATH,
+) -> None:
+    """Persists/updates crowd & acoustic signal JSON fields on `veio_video_meta`."""
+    vid = (video_id or "").strip()
+    if not vid or not db_path.exists():
+        return
+    conn = sqlite3.connect(str(db_path), timeout=30)
+    conn.execute("PRAGMA busy_timeout = 30000")
+    try:
+        ensure_veio_table(conn)
+        now_iso = _iso_utc(time.time())
+        conn.execute(
+            """
+            INSERT INTO veio_video_meta (video_id, fetched_at_utc, heatmap_json, chapters_json, comment_clusters_json, rms_peaks_json)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(video_id) DO UPDATE SET
+                heatmap_json = COALESCE(excluded.heatmap_json, veio_video_meta.heatmap_json),
+                chapters_json = COALESCE(excluded.chapters_json, veio_video_meta.chapters_json),
+                comment_clusters_json = COALESCE(excluded.comment_clusters_json, veio_video_meta.comment_clusters_json),
+                rms_peaks_json = COALESCE(excluded.rms_peaks_json, veio_video_meta.rms_peaks_json)
+            """,
+            (
+                vid,
+                now_iso,
+                json.dumps(heatmap, ensure_ascii=False) if heatmap is not None else None,
+                json.dumps(chapters, ensure_ascii=False) if chapters is not None else None,
+                json.dumps(comment_clusters, ensure_ascii=False) if comment_clusters is not None else None,
+                json.dumps(rms_peaks, ensure_ascii=False) if rms_peaks is not None else None,
+            ),
+        )
+        conn.commit()
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()
+
+
+def load_video_signals(video_id: str, db_path: Path = DB_PATH) -> dict[str, list[dict[str, Any]]]:
+    """Loads persisted heatmap peaks, chapters, comment timestamp clusters, and RMS peaks for a video."""
+    empty: dict[str, list[dict[str, Any]]] = {
+        "heatmap": [],
+        "chapters": [],
+        "comment_clusters": [],
+        "rms_peaks": [],
+    }
+    vid = (video_id or "").strip()
+    if not vid or not db_path.exists():
+        return empty
+    conn = sqlite3.connect(str(db_path), timeout=30)
+    conn.execute("PRAGMA busy_timeout = 30000")
+    conn.row_factory = sqlite3.Row
+    try:
+        ensure_veio_table(conn)
+        row = conn.execute(
+            "SELECT heatmap_json, chapters_json, comment_clusters_json, rms_peaks_json FROM veio_video_meta WHERE video_id = ?",
+            (vid,),
+        ).fetchone()
+        if not row:
+            return empty
+        out = dict(empty)
+        for key, col in (
+            ("heatmap", "heatmap_json"),
+            ("chapters", "chapters_json"),
+            ("comment_clusters", "comment_clusters_json"),
+            ("rms_peaks", "rms_peaks_json"),
+        ):
+            raw = row[col]
+            if raw:
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, list):
+                        out[key] = parsed
+                except json.JSONDecodeError:
+                    pass
+        return out
+    except sqlite3.Error:
+        return empty
+    finally:
+        conn.close()
+
+
 def _save_video_meta_cache(metas: list[dict[str, Any]], db_path: Path, now_ts: float) -> None:
     if not metas or not db_path.exists():
         return
     now_iso = _iso_utc(now_ts)
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(db_path), timeout=30)
+    conn.execute("PRAGMA busy_timeout = 30000")
     try:
         ensure_veio_table(conn)
         for m in metas:
@@ -519,12 +840,19 @@ def _save_video_meta_cache(metas: list[dict[str, Any]], db_path: Path, now_ts: f
             if not vid:
                 continue
             pub_ts, pub_src, live_st = resolve_publish_timestamp(m)
+            hm = extract_heatmap_peaks(m.get("heatmap"))
+            chs = extract_chapters(m.get("chapters"))
+            ccl = extract_comment_timestamp_clusters(
+                m.get("comments") if isinstance(m.get("comments"), list) else None,
+                duration_sec=_to_float(m.get("duration")),
+            )
             conn.execute(
                 """
                 INSERT INTO veio_video_meta
                 (video_id, fetched_at_utc, title, channel, duration_sec, views, live_status, was_live,
-                 published_at_ts, published_at_utc, published_at_source, raw_release_ts, raw_upload_date)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 published_at_ts, published_at_utc, published_at_source, raw_release_ts, raw_upload_date,
+                 heatmap_json, chapters_json, comment_clusters_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(video_id) DO UPDATE SET
                     fetched_at_utc = excluded.fetched_at_utc,
                     title = COALESCE(excluded.title, veio_video_meta.title),
@@ -537,7 +865,10 @@ def _save_video_meta_cache(metas: list[dict[str, Any]], db_path: Path, now_ts: f
                     published_at_utc = excluded.published_at_utc,
                     published_at_source = excluded.published_at_source,
                     raw_release_ts = excluded.raw_release_ts,
-                    raw_upload_date = excluded.raw_upload_date
+                    raw_upload_date = excluded.raw_upload_date,
+                    heatmap_json = COALESCE(excluded.heatmap_json, veio_video_meta.heatmap_json),
+                    chapters_json = COALESCE(excluded.chapters_json, veio_video_meta.chapters_json),
+                    comment_clusters_json = COALESCE(excluded.comment_clusters_json, veio_video_meta.comment_clusters_json)
                 """,
                 (
                     vid,
@@ -553,6 +884,9 @@ def _save_video_meta_cache(metas: list[dict[str, Any]], db_path: Path, now_ts: f
                     pub_src,
                     _to_float(m.get("release_timestamp")),
                     str(m.get("upload_date") or "") or None,
+                    json.dumps(hm, ensure_ascii=False) if hm else None,
+                    json.dumps(chs, ensure_ascii=False) if chs else None,
+                    json.dumps(ccl, ensure_ascii=False) if ccl else None,
                 ),
             )
         conn.commit()
@@ -1546,6 +1880,13 @@ def _download_ephemeral_audio_and_whisper(
         except (OSError, subprocess.TimeoutExpired):
             pass
 
+    # Extract ephemeral RMS acoustic peaks from /tmp audio BEFORE Whisper/cleanup (zero retained media!)
+    rms_peaks: list[dict[str, float]] = []
+    try:
+        rms_peaks = extract_ephemeral_rms_peaks(audio_path, offset_sec=offset_sec)
+    except Exception:
+        rms_peaks = []
+
     transcriber = PROJECT_ROOT / "scripts" / "whisper_transcribe.py"
     w_cmd = [
         _venv_python(),
@@ -1571,6 +1912,8 @@ def _download_ephemeral_audio_and_whisper(
         # Strictly delete temporary audio immediately after transcription
         shutil.rmtree(audio_dir, ignore_errors=True)
 
+    if rms_peaks:
+        meta["rms_peaks"] = rms_peaks
     if meta.get("ok") and out_vtt.exists() and int(meta.get("segments") or 0) > 0:
         return out_vtt, meta
     return None, meta
@@ -1688,11 +2031,14 @@ def fetch_ephemeral_captions_and_mine(
         if saved_vtt_path:
             res["transcript_vtt_path"] = saved_vtt_path
         if whisper_meta and whisper_used:
+            if vid and whisper_meta.get("rms_peaks"):
+                save_video_signals(vid, rms_peaks=whisper_meta["rms_peaks"])
             res["whisper_meta"] = {
                 "model": whisper_meta.get("model"),
                 "device": whisper_meta.get("device"),
                 "segments": whisper_meta.get("segments"),
                 "audio_duration_sec": whisper_meta.get("audio_duration_sec"),
+                "rms_peaks_count": len(whisper_meta.get("rms_peaks") or []),
                 "offset_sec": whisper_meta.get("offset_sec"),
                 "elapsed_sec": whisper_meta.get("elapsed_sec"),
             }

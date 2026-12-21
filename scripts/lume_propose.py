@@ -43,7 +43,10 @@ from lume_veio import (
     BATEIA_MODEL_PATH,
     TRANSCRIPT_CACHE_DIR,
     fetch_ephemeral_captions_and_mine,
+    fetch_public_comment_clusters,
+    load_video_signals,
     run_discovery,
+    save_video_signals,
     upsert_seed_source,
 )
 from scan_transcript import (
@@ -57,8 +60,16 @@ from storage_guard import PROJECT_ROOT
 from stylometry import NUM_RE, duration_bucket, extract_stylometry
 from telemetry_db import DB_PATH, connect_db
 
-LOCAL_PROPOSE_VERSION = "lume-propose-1.0"
+LOCAL_PROPOSE_VERSION = "lume-propose-2.0"
 STAGING_DIR = PROJECT_ROOT / "data" / "staging"
+
+RHETORICAL_TURN_MARKERS = (
+    "mas ", "porém", "porem", "só que", "so que", "na verdade", "o problema é",
+    "o problema e", "enquanto isso", "por outro lado", "agora pensa", "imagina",
+    "olha só", "olha so", "escuta", "você acha", "voce acha", "sabe por quê",
+    "sabe por que", "não faz sentido", "nao faz sentido", "a questão é", "a questao e",
+    "bilhões", "bilhoes", "milhões", "milhoes", "salário", "salario", "trabalhador",
+)
 
 # PT-BR linguistic cues for sentence/clause boundary snapping
 ORPHAN_START_WORDS = {
@@ -376,6 +387,141 @@ def _assemble_span(units: list[dict[str, Any]], i_start: int, i_end: int) -> dic
     }
 
 
+def _compute_episode_idf(units: list[dict[str, Any]]) -> dict[str, float]:
+    """Computes episode-local IDF weights over non-stopword tokens for lexical novelty scoring."""
+    df: dict[str, int] = {}
+    n_docs = max(len(units), 1)
+    for u in units:
+        seen = {t for t in TOKEN_RE.findall((u.get("text") or "").lower()) if len(t) >= 4 and t not in _PT_STOPWORDS}
+        for tok in seen:
+            df[tok] = df.get(tok, 0) + 1
+    return {tok: math.log((n_docs + 1.0) / (cnt + 1.0)) + 1.0 for tok, cnt in df.items()}
+
+
+def _score_novelty_and_rhetoric(
+    span: dict[str, Any],
+    idf_map: dict[str, float],
+    units: list[dict[str, Any]],
+) -> float:
+    """Scores semantic/lexical novelty + rhetorical turn strength (catches debate/story peaks Bateia underrates)."""
+    txt = str(span.get("transcript") or "")
+    low = txt.lower()
+    toks = [t for t in TOKEN_RE.findall(low) if len(t) >= 4 and t not in _PT_STOPWORDS]
+    uniq = set(toks)
+    if not uniq:
+        return 0.0
+    # Mean IDF of unique content words + lexical richness
+    mean_idf = sum(idf_map.get(t, 1.5) for t in uniq) / len(uniq)
+    ttr = len(uniq) / max(len(toks), 1)
+    # Rhetorical turn & emotional markers
+    q_cnt = min(3, txt.count("?"))
+    exc_cnt = min(3, txt.count("!"))
+    num_cnt = min(3, len(NUM_RE.findall(txt)))
+    turn_hits = sum(1 for m in RHETORICAL_TURN_MARKERS if m in low)
+    # Speaker shifts inside window (debate back-and-forth!)
+    s_i, e_i = int(span["start_idx"]), int(span["end_idx"])
+    shifts = sum(1 for u in units[s_i : e_i + 1] if u.get("speaker_shift"))
+    # Opening tension bonus
+    open_low = str(span.get("first_5s_text") or "").lower()
+    open_bonus = 6.0 if ("?" in open_low or any(open_low.startswith(op) for op in STRONG_OPENERS)) else 0.0
+    score = (
+        16.0 * mean_idf
+        + 18.0 * ttr
+        + 5.5 * q_cnt
+        + 3.0 * exc_cnt
+        + 4.5 * num_cnt
+        + 3.5 * min(turn_hits, 5)
+        + 4.0 * min(shifts, 3)
+        + open_bonus
+    )
+    return round(min(100.0, score), 2)
+
+
+def _crowd_signal_score(
+    start_sec: float,
+    end_sec: float,
+    video_signals: dict[str, list[dict[str, Any]]] | None,
+) -> tuple[float, list[str]]:
+    """Computes crowd & acoustic peak overlap score (`0..100`) from heatmap, chapters, comments, and RMS peaks."""
+    if not video_signals:
+        return 0.0, []
+    score = 0.0
+    sources: list[str] = []
+    margin = 10.0
+
+    for pk in video_signals.get("heatmap") or []:
+        c = float(pk.get("center_sec") or pk.get("start_sec") or 0.0)
+        if (start_sec - margin) <= c <= (end_sec + margin):
+            val = float(pk.get("value") or 0.5)
+            score = max(score, 40.0 + 55.0 * min(1.0, val))
+            if "heatmap" not in sources:
+                sources.append("heatmap")
+
+    for cl in video_signals.get("comment_clusters") or []:
+        c = float(cl.get("center_sec") or 0.0)
+        if (start_sec - 12.0) <= c <= (end_sec + 12.0):
+            w = float(cl.get("weighted_score") or 1.0)
+            score += min(38.0, 14.0 + 10.0 * math.log1p(w))
+            if "comment_cluster" not in sources:
+                sources.append("comment_cluster")
+
+    for ch in video_signals.get("chapters") or []:
+        st = float(ch.get("start_sec") or 0.0)
+        # Window opens cleanly near a chapter transition (-6s..+14s)
+        if -6.0 <= (start_sec - st) <= 14.0:
+            score += 18.0
+            if "chapter" not in sources:
+                sources.append("chapter")
+            break
+
+    for rp in video_signals.get("rms_peaks") or []:
+        sec = float(rp.get("sec") or 0.0)
+        if (start_sec - 4.0) <= sec <= (end_sec + 4.0):
+            zs = float(rp.get("z_score") or 1.0)
+            score += min(24.0, 8.0 + 7.0 * zs)
+            if "rms_peak" not in sources:
+                sources.append("rms_peak")
+            break
+
+    return round(min(100.0, score), 2), sources
+
+
+def detect_cold_open_question(
+    units: list[dict[str, Any]],
+    start_idx: int,
+    end_idx: int,
+) -> dict[str, Any] | None:
+    """Detects a punchy cold-open question right before `start_idx` or inside the opening 15s."""
+    t0 = float(units[start_idx]["start"])
+    # 1. Check 1-2 units immediately preceding start_idx (within 12s) for an interviewer/host question
+    for k in range(max(0, start_idx - 2), start_idx):
+        u = units[k]
+        if (t0 - float(u["start"])) <= 12.0 and "?" in str(u.get("text") or ""):
+            q_txt = str(u["text"]).strip()
+            if len(q_txt.split()) >= 4:
+                return {
+                    "found": True,
+                    "mode": "preceding_question",
+                    "start_sec": round(float(u["start"]), 1),
+                    "end_sec": round(float(u["end"]), 1),
+                    "text": q_txt[:180],
+                }
+    # 2. Check opening 15s inside the clip for a self-contained hook question
+    for k in range(start_idx, min(end_idx + 1, start_idx + 4)):
+        u = units[k]
+        if (float(u["start"]) - t0) <= 15.0 and "?" in str(u.get("text") or ""):
+            q_txt = str(u["text"]).strip()
+            if len(q_txt.split()) >= 4:
+                return {
+                    "found": True,
+                    "mode": "opening_hook_question",
+                    "start_sec": round(float(u["start"]), 1),
+                    "end_sec": round(float(u["end"]), 1),
+                    "text": q_txt[:180],
+                }
+    return None
+
+
 def propose_windows_for_episode(
     transcript_path: Path,
     *,
@@ -383,10 +529,12 @@ def propose_windows_for_episode(
     bateia_model: dict[str, Any],
     used_windows: list[tuple[float, float]] | None = None,
     skip_intro_sec: float = 35.0,
-    top_lt60: int = 8,
-    top_ge60: int = 8,
+    top_lt60: int = 20,
+    top_ge60: int = 20,
+    video_signals: dict[str, list[dict[str, Any]]] | None = None,
+    enable_propose_v2: bool = True,
 ) -> list[dict[str, Any]]:
-    """Exhaustively scans 100% of an episode across 4 scales and snaps edges to clean PT-BR boundaries."""
+    """Exhaustively scans 100% of an episode across 4 scales with multi-signal pools & rhetorical-turn snapping."""
     cues = load_transcript_cues(transcript_path)
     if not cues:
         return []
@@ -397,13 +545,14 @@ def propose_windows_for_episode(
     used = used_windows or []
     total_end = units[-1]["end"]
     n_u = len(units)
+    idf_map = _compute_episode_idf(units) if enable_propose_v2 else {}
 
     # 1. Exhaustive multi-scale coarse scan (zero lost-in-the-middle)
     scales = [
-        ("lt60", 34.0, 24.0, 55.0, 10.0, 42),
-        ("lt60", 48.0, 26.0, 57.0, 12.0, 55),
-        ("ge60", 68.0, 61.0, 88.0, 14.0, 95),
-        ("ge60", 80.0, 62.0, 94.0, 16.0, 110),
+        ("lt60", 34.0, 24.0, 56.0, 10.0, 40),
+        ("lt60", 48.0, 26.0, 58.0, 12.0, 52),
+        ("ge60", 68.0, 61.0, 88.0, 14.0, 90),
+        ("ge60", 80.0, 62.0, 96.0, 16.0, 105),
     ]
 
     coarse_by_bucket: dict[str, list[dict[str, Any]]] = {"lt60": [], "ge60": []}
@@ -441,7 +590,11 @@ def propose_windows_for_episode(
                 bateia_model,
                 cid,
             )
-            coarse_score = float(bsc["viral_score_0_100"]) + 0.12 * float(span["boundary"]["boundary_score_0_100"])
+            bateia_s = float(bsc["viral_score_0_100"])
+            b_sc = float(span["boundary"]["boundary_score_0_100"])
+            coarse_score = bateia_s + 0.12 * b_sc
+            nov_score = _score_novelty_and_rhetoric(span, idf_map, units) if enable_propose_v2 else 0.0
+            crowd_sc, crowd_srcs = _crowd_signal_score(span["start_sec"], span["end_sec"], video_signals) if enable_propose_v2 else (0.0, [])
             coarse_by_bucket[bname].append({
                 "u_start": u_idx,
                 "u_end": j,
@@ -450,42 +603,82 @@ def propose_windows_for_episode(
                 "start_sec": span["start_sec"],
                 "end_sec": span["end_sec"],
                 "coarse_score": coarse_score,
-                "bateia_score": float(bsc["viral_score_0_100"]),
+                "bateia_score": bateia_s,
+                "novelty_score": nov_score,
+                "crowd_score": crowd_sc,
+                "crowd_sources": crowd_srcs,
             })
             t += step_sec
 
-    # 2. Pick top non-overlapping coarse peaks per bucket, then snap boundaries (+/-10s)
+    # 2. Multi-Signal Seed Selection (Bateia + Crowd + Semantic/Rhetorical Novelty) & Rhetorical-Turn Snapping
     snapped_candidates: list[dict[str, Any]] = []
+    snap_radius = 12.5 if enable_propose_v2 else 10.5
+    idx_delta = 6 if enable_propose_v2 else 4
+
     for bname, limit in (("lt60", top_lt60), ("ge60", top_ge60)):
-        pool = sorted(coarse_by_bucket[bname], key=lambda x: x["coarse_score"], reverse=True)
+        raw_pool = coarse_by_bucket[bname]
         picked_seeds: list[dict[str, Any]] = []
         seed_spans: list[tuple[float, float]] = []
-        for item in pool:
-            if len(picked_seeds) >= limit:
-                break
-            if overlaps_any(item["start_sec"], item["end_sec"], seed_spans, min_overlap_sec=8.0):
-                continue
-            picked_seeds.append(item)
-            seed_spans.append((item["start_sec"], item["end_sec"]))
+
+        def _take_from(sorted_items: list[dict[str, Any]], quota: int, pool_tag: str) -> None:
+            taken = 0
+            for item in sorted_items:
+                if len(picked_seeds) >= limit or taken >= quota:
+                    break
+                if overlaps_any(item["start_sec"], item["end_sec"], seed_spans, min_overlap_sec=8.0):
+                    continue
+                tagged = dict(item)
+                tagged["proposal_pool"] = pool_tag
+                picked_seeds.append(tagged)
+                seed_spans.append((item["start_sec"], item["end_sec"]))
+                taken += 1
+
+        if enable_propose_v2 and limit >= 6:
+            q_crowd = max(2, int(round(limit * 0.25)))
+            q_nov = max(3, int(round(limit * 0.30)))
+            q_bat = max(3, limit - q_crowd - q_nov)
+            # Pool B: Crowd & Acoustic peaks (heatmap + comment clusters + chapters + RMS)
+            crowd_pool = sorted(
+                [x for x in raw_pool if x["crowd_score"] > 0.0],
+                key=lambda x: (x["crowd_score"] + 0.35 * x["bateia_score"]),
+                reverse=True,
+            )
+            _take_from(crowd_pool, q_crowd, "crowd")
+            # Pool A: Classic Bateia Core
+            bat_pool = sorted(raw_pool, key=lambda x: x["coarse_score"], reverse=True)
+            _take_from(bat_pool, q_bat, "bateia")
+            # Pool C: Semantic / Rhetorical Novelty (catches narrative/debate moments Bateia misses)
+            nov_pool = sorted(
+                raw_pool,
+                key=lambda x: (0.65 * x["novelty_score"] + 0.35 * x["bateia_score"]),
+                reverse=True,
+            )
+            _take_from(nov_pool, q_nov, "novelty")
+            # Fill any remaining slots (e.g., if episode had no YouTube heatmap/comments) alternating novelty & Bateia
+            if len(picked_seeds) < limit:
+                _take_from(bat_pool, limit - len(picked_seeds), "bateia")
+            if len(picked_seeds) < limit:
+                _take_from(nov_pool, limit - len(picked_seeds), "novelty")
+        else:
+            bat_pool = sorted(raw_pool, key=lambda x: x["coarse_score"], reverse=True)
+            _take_from(bat_pool, limit, "bateia")
 
         for seed in picked_seeds:
             s0, e0 = seed["u_start"], seed["u_end"]
             min_d, max_d = seed["min_d"], seed["max_d"]
 
-            # Candidate start indices within +/-10s around s0
             cand_starts: list[int] = []
-            for ds in range(-4, 5):
+            for ds in range(-idx_delta, idx_delta + 1):
                 si = s0 + ds
-                if 0 <= si < n_u and abs(units[si]["start"] - units[s0]["start"]) <= 10.5:
+                if 0 <= si < n_u and abs(units[si]["start"] - units[s0]["start"]) <= snap_radius:
                     cand_starts.append(si)
             if s0 not in cand_starts:
                 cand_starts.append(s0)
 
-            # Candidate end indices within +/-10s around e0
             cand_ends: list[int] = []
-            for de in range(-4, 5):
+            for de in range(-idx_delta, idx_delta + 1):
                 ei = e0 + de
-                if 0 <= ei < n_u and abs(units[ei]["end"] - units[e0]["end"]) <= 10.5:
+                if 0 <= ei < n_u and abs(units[ei]["end"] - units[e0]["end"]) <= snap_radius:
                     cand_ends.append(ei)
             if e0 not in cand_ends:
                 cand_ends.append(e0)
@@ -493,7 +686,6 @@ def propose_windows_for_episode(
             best_obj = -1e9
             best_pack: dict[str, Any] | None = None
             for si in cand_starts:
-                # Prioritize clean starts when many exist
                 for ei in cand_ends:
                     if ei <= si + 1:
                         continue
@@ -503,7 +695,7 @@ def propose_windows_for_episode(
                     if overlaps_any(units[si]["start"], units[ei]["end"], used, min_overlap_sec=8.0):
                         continue
                     span = _assemble_span(units, si, ei)
-                    if len(span["transcript"].split()) < 38:
+                    if len(span["transcript"].split()) < 36:
                         continue
                     cid = f"{video_id}_{int(span['start_sec'])}_{int(span['end_sec'])}"
                     bsc = _score_bateia_window(
@@ -516,18 +708,30 @@ def propose_windows_for_episode(
                     )
                     b_score = float(span["boundary"]["boundary_score_0_100"])
                     bateia_s = float(bsc["viral_score_0_100"])
-                    # Strongly prefer clean rhetorical edges without losing Bateia viral punch
-                    obj = 0.58 * bateia_s + 0.42 * b_score
+                    # Rhetorical-turn expansion bonus: speaker-shift / question opener / closer payoff
+                    rhet_bonus = 0.0
+                    if enable_propose_v2:
+                        if units[si].get("speaker_shift") or "?" in str(units[si].get("text") or ""):
+                            rhet_bonus += 3.5
+                        if units[ei].get("next_speaker_shift") or units[ei].get("ends_sentence"):
+                            rhet_bonus += 3.0
+                        if si > 0 and "?" in str(units[si - 1].get("text") or ""):
+                            rhet_bonus += 2.5
+                    obj = 0.56 * bateia_s + 0.44 * b_score + rhet_bonus
                     if span["boundary"]["clean_start"]:
                         obj += 4.0
                     if span["boundary"]["clean_end"]:
                         obj += 4.5
                     if obj > best_obj:
                         best_obj = obj
+                        coq = detect_cold_open_question(units, si, ei) if enable_propose_v2 else None
+                        nov_s = _score_novelty_and_rhetoric(span, idf_map, units) if enable_propose_v2 else 0.0
+                        c_sc, c_srcs = _crowd_signal_score(span["start_sec"], span["end_sec"], video_signals) if enable_propose_v2 else (0.0, [])
                         best_pack = {
                             "video_id": video_id,
                             "clip_id": cid,
                             "bucket_group": bname,
+                            "proposal_pool": seed.get("proposal_pool", "bateia"),
                             "window": f"{sec_to_hms(span['start_sec'])}-{sec_to_hms(span['end_sec'])}",
                             "start_sec": span["start_sec"],
                             "end_sec": span["end_sec"],
@@ -537,6 +741,11 @@ def propose_windows_for_episode(
                             "opening_5s": span["first_5s_text"][:220],
                             "proposed_title": bsc["pseudo_title"],
                             "bateia_score_0_100": round(bateia_s, 1),
+                            "novelty_score_0_100": round(nov_s, 1),
+                            "crowd_signal_score": round(c_sc, 1),
+                            "crowd_sources": c_srcs,
+                            "rhetorical_turn_bonus": round(rhet_bonus, 2),
+                            "cold_open_question": coq,
                             "comment_spark_proxy": round(float(bsc["comment_spark_proxy"]), 3),
                             "boundary_score_0_100": b_score,
                             "clean_start": bool(span["boundary"]["clean_start"]),
@@ -547,8 +756,11 @@ def propose_windows_for_episode(
             if best_pack:
                 snapped_candidates.append(best_pack)
 
-    # Final episode-level dedup keeping highest objective per overlap cluster
-    snapped_candidates.sort(key=lambda x: x["snap_objective"], reverse=True)
+    # Final episode-level dedup keeping highest combined priority per overlap cluster
+    snapped_candidates.sort(
+        key=lambda x: float(x["snap_objective"]) + 0.15 * float(x.get("crowd_signal_score") or 0.0) + 0.12 * float(x.get("novelty_score_0_100") or 0.0),
+        reverse=True,
+    )
     final: list[dict[str, Any]] = []
     final_spans: list[tuple[float, float]] = []
     for c in snapped_candidates:
@@ -566,19 +778,23 @@ def score_with_farol_worker(
     transcript: str,
     duration_sec: float,
     channel_id: str = DEFAULT_CHANNEL_ID,
+    scoring_profile: str | None = None,
     worker_url: str = DEFAULT_WORKER_URL,
     timeout: int = 30,
 ) -> dict[str, Any] | None:
-    """Scores a candidate clip with warm Champion Lume Farol 3.1 via HTTP GPU worker."""
-    payload = json.dumps({
+    """Scores a candidate clip with warm Lume Farol via HTTP GPU worker (supports `scoring_profile='content_only'`)."""
+    body: dict[str, Any] = {
         "clip_id": clip_id,
         "channel_id": normalize_channel_id(channel_id),
-        "title": title,
+        "title": "" if scoring_profile == "content_only" else title,
         "transcript": transcript,
         "duration_sec": float(duration_sec),
         "lang": "pt",
         "log_prediction": False,
-    }).encode("utf-8")
+    }
+    if scoring_profile:
+        body["scoring_profile"] = scoring_profile
+    payload = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         f"{worker_url.rstrip('/')}/score",
         data=payload,
@@ -673,32 +889,41 @@ def _attach_farol_and_titles(
     """Scores full transcripts with Farol 3.1, generates Lapida 1.2 grounded titles for top-N, and re-scores."""
     gpu_live = use_gpu_worker and worker_is_online(worker_url)
     for c in candidates:
+        if c.get("pre_lapida_profile") == "content_only" and c.get("farol_score_0_100") is not None:
+            continue
         if gpu_live:
+            # Stage-2 pre-Lapida: use `content_only` profile to avoid pseudo_title depression!
             fs = score_with_farol_worker(
                 clip_id=c["clip_id"],
-                title=c["proposed_title"],
+                title="",
                 transcript=c["transcript"],
                 duration_sec=c["duration_sec"],
                 channel_id=channel_id,
+                scoring_profile="content_only",
                 worker_url=worker_url,
             )
             if fs:
                 c["farol_score_0_100"] = round(float(fs.get("viral_score_0_100") or 0.0), 1)
                 c["farol_tier"] = str(fs.get("tier") or "B")
                 c["farol_model_version"] = str(fs.get("model_version") or "lume-farol-3.1")
-                c["scoring_profile"] = str(fs.get("scoring_profile") or "primary")
-                c["p_breakout_3k"] = fs.get("p_breakout_3k")
+                c["scoring_profile"] = str(fs.get("scoring_profile") or "content_only")
+                c["pre_lapida_profile"] = "content_only"
+                c["p_breakout_3k"] = fs.get("p_breakout_3k") or fs.get("breakout_prob_3k")
                 c["studio_fyp_z"] = fs.get("studio_fyp_z")
                 c["predicted_save_z"] = fs.get("predicted_save_z")
                 c["predicted_retention_z"] = fs.get("predicted_retention_z")
                 c["br_generalist_z"] = fs.get("br_generalist_z")
                 continue
         # Graceful CPU fallback when GPU worker is intentionally off (e.g. unit tests)
-        c.setdefault("farol_score_0_100", round(float(c.get("bateia_score_0_100") or 50.0), 1))
+        base_cpu = float(c.get("bateia_score_0_100") or 50.0)
+        crowd_b = 0.08 * float(c.get("crowd_signal_score") or 0.0)
+        nov_b = 0.06 * max(0.0, float(c.get("novelty_score_0_100") or 50.0) - 50.0)
+        c.setdefault("farol_score_0_100", round(min(99.0, base_cpu + crowd_b + nov_b), 1))
         sc_val = float(c["farol_score_0_100"])
         c.setdefault("farol_tier", "A" if sc_val >= 65.0 else ("B" if sc_val >= 40.0 else "C"))
         c.setdefault("farol_model_version", "lume-bateia-1.3-fallback")
-        c.setdefault("scoring_profile", "cpu_fallback")
+        c.setdefault("scoring_profile", "content_only_cpu_fallback")
+        c.setdefault("pre_lapida_profile", "content_only")
         c.setdefault("p_breakout_3k", None)
         c.setdefault("studio_fyp_z", None)
 
@@ -1206,29 +1431,108 @@ def export_backlog_json(channel_id: str = DEFAULT_CHANNEL_ID, db_path: Path = DB
 # End-to-End Local Propose Pipeline (`./lume propose`)
 # ---------------------------------------------------------------------------
 
+def _backfill_tier_a_from_backlog(
+    selected: list[dict[str, Any]],
+    *,
+    channel_id: str,
+    count: int,
+    target_tier_a: int,
+    max_per_video: int = 4,
+    db_path: Path = DB_PATH,
+) -> tuple[list[dict[str, Any]], int]:
+    """Backfills unused Tier-A gems from `clip_backlog` when fresh episodes yield fewer than `target_tier_a`."""
+    cur_tier_a = sum(1 for c in selected if str(c.get("farol_tier") or "").upper() == "A")
+    need_a = max(0, int(target_tier_a) - cur_tier_a)
+    need_total = max(0, int(count) - len(selected))
+    if need_a == 0 and need_total == 0:
+        return selected, 0
+
+    avail = list_backlog(channel_id=channel_id, status="available", limit=60, db_path=db_path, sync_used_windows=True)
+    tier_a_avail = [b for b in avail if str(b.get("farol_tier") or "").upper() == "A"]
+    if not tier_a_avail:
+        return selected, 0
+
+    # Apply the same 7d topic-saturation penalty so backlog backfill stays fresh & diverse
+    tier_a_avail = apply_7d_topic_saturation_penalty(tier_a_avail, channel_id=channel_id, db_path=db_path)
+
+    out = list(selected)
+    per_vid: dict[str, int] = {}
+    spans_by_vid: dict[str, list[tuple[float, float]]] = {}
+    for c in out:
+        vid = str(c.get("video_id") or "")
+        per_vid[vid] = per_vid.get(vid, 0) + 1
+        spans_by_vid.setdefault(vid, []).append((float(c["start_sec"]), float(c["end_sec"])))
+
+    added = 0
+    for b in tier_a_avail:
+        if cur_tier_a >= target_tier_a and len(out) >= count:
+            break
+        vid = str(b.get("video_id") or "")
+        if not vid or per_vid.get(vid, 0) >= max_per_video:
+            continue
+        st, en = float(b["start_sec"]), float(b["end_sec"])
+        if overlaps_any(st, en, spans_by_vid.get(vid, []), min_overlap_sec=6.0):
+            continue
+        item = dict(b)
+        item["clip_id"] = str(b.get("backlog_id") or f"{vid}_{int(st)}_{int(en)}")
+        item["from_backlog_backfill"] = True
+        if len(out) < count:
+            out.append(item)
+        else:
+            # Replace lowest-ranked non-Tier-A item while preserving >=60s quota
+            non_a = [
+                (idx, c) for idx, c in enumerate(out)
+                if str(c.get("farol_tier") or "").upper() != "A"
+            ]
+            if not non_a:
+                break
+            # Prefer replacing same duration bucket first so >=60s balance never drops
+            is_ge60 = float(item["duration_sec"]) >= 60.0
+            same_bkt = [(idx, c) for idx, c in non_a if (float(c["duration_sec"]) >= 60.0) == is_ge60]
+            pool_rep = same_bkt if same_bkt else non_a
+            rep_idx = min(pool_rep, key=lambda pair: float(pair[1].get("slate_rank_score") or pair[1].get("farol_score_0_100") or 0.0))[0]
+            old = out[rep_idx]
+            old_vid = str(old.get("video_id") or "")
+            per_vid[old_vid] = max(0, per_vid.get(old_vid, 1) - 1)
+            out[rep_idx] = item
+        per_vid[vid] = per_vid.get(vid, 0) + 1
+        spans_by_vid.setdefault(vid, []).append((st, en))
+        cur_tier_a += 1
+        added += 1
+
+    out.sort(key=lambda x: float(x.get("slate_rank_score") or x.get("farol_score_0_100") or 0.0), reverse=True)
+    return out, added
+
+
 def run_local_propose(
     *,
     channel_id: str = DEFAULT_CHANNEL_ID,
     count: int = 9,
     mine_top: int = 4,
+    target_tier_a: int = 5,
+    max_episodes: int = 10,
     video_ids: list[str] | None = None,
     scout_json: Path | None = None,
     transcript_dirs: list[Path] | None = None,
     use_gpu_worker: bool = True,
     rewrite_titles: bool = True,
     save_backlog: bool = True,
+    backfill_from_backlog: bool = True,
+    fetch_comments: bool = False,
     no_buzz: bool = False,
     whisper_fallback: bool = True,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    """Runs the complete 100% local scout + clip proposal pipeline and populates `clip_backlog`."""
+    """Runs Propose 2.0: adaptive multi-signal mining until `target_tier_a` (up to `max_episodes`) + Tier-A backfill."""
     t0 = time.perf_counter()
     ch = normalize_channel_id(channel_id)
     bateia_model = load_model(BATEIA_MODEL_PATH)
     used_path = resolve_used_windows_path(ch)
+    eff_max_eps = max(mine_top, max_episodes)
 
     episodes: list[dict[str, Any]] = []
     veio_summary: dict[str, Any] | None = None
+    explicit_source = bool(video_ids or (scout_json and scout_json.exists()))
 
     if video_ids:
         for vid in video_ids:
@@ -1245,7 +1549,7 @@ def run_local_propose(
     elif scout_json and scout_json.exists():
         raw = json.loads(scout_json.read_text(encoding="utf-8"))
         ranked = raw.get("top_episodes") or raw.get("ranked_videos") or raw.get("discovered_episodes") or []
-        episodes = [e for e in ranked if e.get("ready_to_cut", True)][:mine_top]
+        episodes = [e for e in ranked if e.get("ready_to_cut", True)][:eff_max_eps]
     else:
         ch_cfg = get_channel_config(ch)
         q_raw = str(ch_cfg.get("speaker_query") or "").strip()
@@ -1267,10 +1571,9 @@ def run_local_propose(
             "ready_count": sum(1 for v in ranked_eps if v.get("ready_to_cut", True)),
             "deferred_count": len(deferred_eps),
         }
-        # Prefer episodes that aren't already saturated in clip_backlog (>=3 unused clips waiting)
         ready_eps = [v for v in ranked_eps if v.get("ready_to_cut", True)]
         fresh_eps = [v for v in ready_eps if int(v.get("available_backlog_clips") or 0) < 3]
-        episodes = (fresh_eps + [v for v in ready_eps if v not in fresh_eps])[:mine_top]
+        episodes = (fresh_eps + [v for v in ready_eps if v not in fresh_eps])[:eff_max_eps]
 
     # Collect already-claimed/published backlog windows so we never re-propose them
     conn = connect_db(db_path)
@@ -1288,10 +1591,10 @@ def run_local_propose(
     all_candidates: list[dict[str, Any]] = []
     episode_reports: list[dict[str, Any]] = []
 
-    for ep in episodes:
+    def _mine_episode(ep: dict[str, Any]) -> list[dict[str, Any]]:
         vid = str(ep.get("video_id") or "").strip()
         if not vid:
-            continue
+            return []
         url = str(ep.get("url") or f"https://www.youtube.com/watch?v={vid}")
         vtt_path = find_local_transcript(vid, transcript_dirs)
         transcript_source = "cached_vtt"
@@ -1309,7 +1612,14 @@ def run_local_propose(
 
         if vtt_path is None or not (vtt_path.exists() and vtt_path.stat().st_size > 80):
             episode_reports.append({"video_id": vid, "ok": False, "reason": "no_transcript"})
-            continue
+            return []
+
+        sigs = load_video_signals(vid, db_path=db_path)
+        if fetch_comments and not sigs.get("comment_clusters"):
+            ccl = fetch_public_comment_clusters(url, duration_sec=ep.get("duration_sec"))
+            if ccl:
+                save_video_signals(vid, comment_clusters=ccl, db_path=db_path)
+                sigs["comment_clusters"] = ccl
 
         used = load_used_windows(used_path, vid) if used_path else []
         used.extend(claimed_by_vid.get(vid, []))
@@ -1319,15 +1629,16 @@ def run_local_propose(
             video_id=vid,
             bateia_model=bateia_model,
             used_windows=used,
-            top_lt60=8,
-            top_ge60=8,
+            top_lt60=20,
+            top_ge60=20,
+            video_signals=sigs,
+            enable_propose_v2=True,
         )
         for c in ep_cands:
             c["video_url"] = url
             c["video_title"] = str(ep.get("title") or vid)
             c["source_channel"] = str(ep.get("channel") or "")
             c["source_lane"] = str(ep.get("source_lane") or ep.get("surface") or "veio_local")
-        all_candidates.extend(ep_cands)
         episode_reports.append({
             "video_id": vid,
             "title": str(ep.get("title") or vid),
@@ -1335,23 +1646,73 @@ def run_local_propose(
             "transcript_source": transcript_source,
             "snapped_candidates": len(ep_cands),
             "used_windows_skipped": len(used),
+            "signals_available": {k: len(v) for k, v in sigs.items()},
         })
+        return ep_cands
+
+    # Adaptive Tier-A mining loop: mine initial `mine_top` episodes, then expand up to `max_episodes` if Tier-A < target
+    initial_n = len(episodes) if (explicit_source and video_ids) else min(len(episodes), max(1, mine_top))
+    for ep in episodes[:initial_n]:
+        all_candidates.extend(_mine_episode(ep))
 
     scored = _attach_farol_and_titles(
         all_candidates,
         channel_id=ch,
         use_gpu_worker=use_gpu_worker,
-        rewrite_titles=rewrite_titles,
-        rewrite_top_n=max(count + 4, 12),
+        rewrite_titles=False,  # Defer Lapida title rewrites until adaptive mining completes
+        rewrite_top_n=0,
     )
+    adaptive_expansions = 0
+    if not (explicit_source and video_ids):
+        next_idx = initial_n
+        while next_idx < len(episodes):
+            fresh_tier_a = sum(
+                1 for c in scored
+                if str(c.get("farol_tier") or "").upper() == "A" and c.get("triage_passed") is not False
+            )
+            if fresh_tier_a >= target_tier_a:
+                break
+            extra_cands = _mine_episode(episodes[next_idx])
+            next_idx += 1
+            adaptive_expansions += 1
+            if extra_cands:
+                extra_scored = _attach_farol_and_titles(
+                    extra_cands,
+                    channel_id=ch,
+                    use_gpu_worker=use_gpu_worker,
+                    rewrite_titles=False,
+                    rewrite_top_n=0,
+                )
+                scored.extend(extra_scored)
+
+    # Now run Stage-1.5 triage + Lapida 1.2 grounded title rewrites + post-Lapida channel-profile Farol rescore on top pool
+    if rewrite_titles:
+        scored = _attach_farol_and_titles(
+            scored,
+            channel_id=ch,
+            use_gpu_worker=use_gpu_worker,
+            rewrite_titles=True,
+            rewrite_top_n=max(count + 4, 12),
+        )
     scored = apply_7d_topic_saturation_penalty(scored, channel_id=ch, db_path=db_path)
     selected = select_balanced_slate(scored, count=count, min_ge60_ratio=0.45, max_per_video=4)
+
+    backfill_added = 0
+    if backfill_from_backlog:
+        selected, backfill_added = _backfill_tier_a_from_backlog(
+            selected,
+            channel_id=ch,
+            count=count,
+            target_tier_a=target_tier_a,
+            max_per_video=4,
+            db_path=db_path,
+        )
+
     discards_logged = log_propose_discards(scored, selected, channel_id=ch, db_path=db_path) if save_backlog else 0
 
     backlog_stats = {"inserted": 0, "updated": 0, "skipped": 0, "saved_ids": []}
     backlog_file: str | None = None
     if save_backlog and scored:
-        # Save ALL Tier A/B candidates (not just top-9) so overflow gems build a rich reusable backlog!
         backlog_stats = upsert_backlog_items(
             scored[: max(count * 3, 24)],
             channel_id=ch,
@@ -1362,6 +1723,7 @@ def run_local_propose(
         backlog_file = str(export_backlog_json(channel_id=ch, db_path=db_path))
 
     ge60_cnt = sum(1 for c in selected if float(c["duration_sec"]) >= 60.0)
+    tier_a_cnt = sum(1 for c in selected if str(c.get("farol_tier") or "").upper() == "A")
     elapsed = round(time.perf_counter() - t0, 2)
     out = {
         "engine": LOCAL_PROPOSE_VERSION,
@@ -1370,6 +1732,10 @@ def run_local_propose(
         "elapsed_sec": elapsed,
         "veio_summary": veio_summary,
         "episodes_processed": episode_reports,
+        "adaptive_expansions": adaptive_expansions,
+        "target_tier_a": target_tier_a,
+        "tier_a_count": tier_a_cnt,
+        "backfill_added": backfill_added,
         "total_candidates_scored": len(scored),
         "selected_count": len(selected),
         "ge60_count": ge60_cnt,
@@ -1857,7 +2223,11 @@ def main() -> None:
     parser.add_argument("--mode", choices=["propose", "backlog", "audit", "audit-history"], default="propose")
     parser.add_argument("--channel", default=DEFAULT_CHANNEL_ID, help="Channel ID (default: primary)")
     parser.add_argument("--count", type=int, default=9, help="Target clip proposals (default: 9)")
-    parser.add_argument("--mine-top", type=int, default=4, help="Top Veio episodes to mine (default: 4)")
+    parser.add_argument("--mine-top", type=int, default=4, help="Initial Veio episodes to mine (default: 4)")
+    parser.add_argument("--target-tier-a", type=int, default=5, help="Adaptive target count of Tier-A clips (default: 5)")
+    parser.add_argument("--max-episodes", type=int, default=10, help="Max episodes to mine adaptively until target Tier-A reached (default: 10)")
+    parser.add_argument("--no-backfill", action="store_true", help="Disable automatic Tier-A backfill from clip_backlog")
+    parser.add_argument("--fetch-comments", action="store_true", help="Fetch public YouTube comment timestamp clusters (±12s) when missing")
     parser.add_argument("--video-id", action="append", default=[], help="Explicit YouTube video ID(s) to mine")
     parser.add_argument("--scout-json", type=Path, help="Existing Veio scout JSON to propose from")
     parser.add_argument("--transcript-dir", action="append", type=Path, default=[], help="Optional read-only dir(s) to reuse cached VTT/SRT transcripts")
@@ -1884,12 +2254,16 @@ def main() -> None:
             channel_id=args.channel,
             count=args.count,
             mine_top=args.mine_top,
+            target_tier_a=args.target_tier_a,
+            max_episodes=args.max_episodes,
             video_ids=args.video_id or None,
             scout_json=args.scout_json,
             transcript_dirs=args.transcript_dir or None,
             use_gpu_worker=not args.no_gpu,
             rewrite_titles=not args.no_titles,
             save_backlog=not args.no_backlog,
+            backfill_from_backlog=not args.no_backfill,
+            fetch_comments=args.fetch_comments,
             no_buzz=args.no_buzz,
             whisper_fallback=not args.no_whisper,
         )
