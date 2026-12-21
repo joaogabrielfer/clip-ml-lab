@@ -3,7 +3,7 @@
 
 Storage & safety policy (strictly enforced):
 - Runs storage_guard.assert_storage_ok() before starting.
-- Downloads ONLY tiny low-bitrate audio (`-f worstaudio`, ~250-500 KB per 60s clip) into `/tmp/clip-ml-tmp/<run_id>/` (RAM).
+- Downloads ONLY tiny low-bitrate audio (original-language track, ~250-500 KB per 60s clip) into `/tmp/clip-ml-tmp/<run_id>/` (RAM).
 - Decodes to 16 kHz mono float32 PCM in RAM via ffmpeg and deletes the temporary audio file IMMEDIATELY inside a `finally:` block.
 - Prefetches audio concurrently across worker threads while the GPU/CPU Whisper model transcribes continuously.
 - Runs `cleanup_media.py` audit at exit guaranteeing 0 residual media files on disk or /tmp.
@@ -25,6 +25,10 @@ import numpy as np
 
 from storage_guard import assert_storage_ok, managed_tmp_dir, purge_forbidden_media
 from stylometry import extract_stylometry
+
+# Smallest audio-only track in the ORIGINAL language. `worstaudio` must never be used: yt-dlp ranks language first,
+# so on auto-dubbed YouTube videos the "worst" track is always an AI dub, never the real speaker.
+ORIGINAL_AUDIO_ARGS = ("-f", "ba[ext=m4a]/ba", "-S", "lang,+size,+br")
 
 
 def preload_venv_cuda_libs() -> bool:
@@ -74,7 +78,7 @@ def download_tiny_audio(url: str, vid: str, work_dir: Path) -> Path | None:
     out_tmpl = str(work_dir / f"{vid}.%(ext)s")
     cmd = [
         "yt-dlp",
-        "-f", "worstaudio[ext=m4a]/worstaudio/bestaudio",
+        *ORIGINAL_AUDIO_ARGS,
         "--no-playlist",
         "--no-warnings",
         "--socket-timeout", "20",

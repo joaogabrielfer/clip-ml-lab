@@ -191,7 +191,7 @@ enum Commands {
     Channels(PassthroughArgs),
     /// Run repo hygiene, sterilization & storage guard checks
     Doctor,
-    /// Run full CI suite (audit + pytest + cargo test)
+    /// Run full CI suite (audit + pytest + cargo test + real GPU worker startup)
     Check,
     /// Run repository integrity & sterilization audit
     Audit(PassthroughArgs),
@@ -554,24 +554,32 @@ fn cmd_doctor(root: &Path) -> i32 {
 }
 
 fn cmd_check(root: &Path) -> i32 {
-    println!("[lume check] 1/3 Repository audit...");
+    println!("[lume check] 1/4 Repository audit...");
     let r1 = run_py(root, false, "audit_repo.py", &[]);
     if r1 != 0 {
         return r1;
     }
 
-    println!("[lume check] 2/3 Python pytest suite...");
+    println!("[lume check] 2/4 Python pytest suite...");
     let r2 = run_cmd(root, "python3", &["-m", "pytest", "-q"]);
     if r2 != 0 {
         return r2;
     }
 
-    println!("[lume check] 3/3 Rust harness tests...");
-    run_cmd(
+    println!("[lume check] 3/4 Rust harness tests...");
+    let r3 = run_cmd(
         root,
         "cargo",
         &["test", "--manifest-path", "harness/Cargo.toml"],
-    )
+    );
+    if r3 != 0 {
+        return r3;
+    }
+
+    println!(
+        "[lume check] 4/4 Real GPU worker startup (skipped when the GPU is absent or busy)..."
+    );
+    run_py(root, false, "smoke_worker.py", &[])
 }
 
 fn cmd_clean(root: &Path) -> i32 {

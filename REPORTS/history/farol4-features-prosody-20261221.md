@@ -46,3 +46,9 @@ Faults 3 and 4 would also have broken `Farol 4.0` on promotion. Shadow errors ar
 **Verified on the GPU:** worker starts, Champion score identical with and without shadow, `Farol 4.0` row written to `predictions`, `Lapida` JSON generation works, `~+1.0 s` per packaged clip, no extra VRAM. On all 306 own clips the runtime scorer ranks like the out-of-fold scores (`ρ = 0.96`) with a matching score distribution.
 
 **Regression tests:** every local import in `scripts/` and `lume_core/` must resolve (`test_script_imports.py`), breakout calibration is built by the trainer's own fitter, and the packed-forward test attaches the model the way the worker does.
+
+## 4. Follow-up: wrong-language transcripts
+
+- **Audio:** the Whisper fallback asked yt-dlp for `worstaudio`. yt-dlp ranks language first, so on auto-dubbed videos that is always an AI dub: the old selector picked a dub on 5/5 dubbed episodes checked, the new one (`lang,+size,+br`) the original on all of them. Single-language and TikTok videos resolve as before.
+- **Captions:** the miner requested `pt,pt-BR,en` and took the first file alphabetically, so `en` beat `pt`. 1 of 55 cached episode transcripts was English and produced 4 Tier-A backlog ideas. Scored on the Portuguese text of the same windows, 3 of the 4 are Tier C (`98.5 → 24.3`, `97.3 → 22.8`, `78.3 → 35.0`; the fourth `100.0 → 76.8`, still A). Only Portuguese captions are accepted now; otherwise Whisper transcribes the original track.
+- **Lesson:** `Farol` gives machine-translated English very high scores. It has no language guard.

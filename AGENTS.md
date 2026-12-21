@@ -22,7 +22,7 @@ The type-safe Rust harness **`./lume`** (`harness/Cargo.toml`, v2.0) is the sing
 * **Lab Hub, Benchmarking & CI:**
   * `./lume web [--lan]` / `./lume judge [--lan]` — Local web dashboard & human-in-the-loop judging.
   * `./lume status` / `./lume models` / `./lume channels` / `./lume doctor` — Instant harness/policy/Champion status, registry listing, multi-channel profiles (`--channel <id>` supported across `plan | package | inspect | publish | engage | vault | intraday | studio-ingest | curves | scout`), and repo/storage audit.
-  * `./lume check` — Full CI suite (`audit_repo.py` + `pytest -q` + `cargo test`). Run before every commit.
+  * `./lume check` — Full CI suite (`audit_repo.py` + `pytest -q` + `cargo test` + real GPU worker startup via `smoke_worker.py`, skipped when the GPU is absent or busy). Run before every commit.
   * `./lume bench` — 7-track zero-leakage benchmark & 9 promotion gates.
   * `./lume cloud` / `./lume cloud-eval` — Frozen `8B`/`35B` Modal cloud teacher extraction & zero-leakage local student distillation.
   * `./lume self-improve` / `./lume clean` — Gate-protected continuous improvement cycle & cache/media purge.

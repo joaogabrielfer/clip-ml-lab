@@ -129,18 +129,12 @@ def test_orthogonal_eb_channel_centering_shrinks_small_channels() -> None:
     assert abs(y_c[0]) > 0.0  # shrunk toward global mean, not identically zero
 
 
-def test_split_conformal_coverage_and_scorer_dispatch() -> None:
+def make_toy_farol4() -> tuple[dict, dict, dict]:
+    """Small `(artifact, features, record)` fitted with the trainer's own functions."""
     rng = np.random.default_rng(11)
     cal_s = rng.normal(size=80)
     cal_y = np.clip(0.5 + 0.2 * cal_s + rng.normal(scale=0.12, size=80), 0.0, 1.0)
     ccfg = fit_split_conformal(cal_s, cal_y, nominal_coverage=0.85)
-    test_s = rng.normal(size=80)
-    test_y = np.clip(0.5 + 0.2 * test_s + rng.normal(scale=0.12, size=80), 0.0, 1.0)
-    _, ints = apply_split_conformal(ccfg, test_s)
-    cov = np.mean([(lo <= y <= hi) for (lo, hi), y in zip(ints, test_y)])
-    assert 0.72 <= cov <= 0.98
-
-    # End-to-end pure-CPU Farol 4.0 scorer check (content_only vs primary vs cross_creator)
     xk = rng.normal(size=(16, 12))
     yk = rng.normal(size=16)
     km = serialize_kernel_model(fit_dual_kernel_ridge_loo(xk, yk, lambdas=(1.0,)))
@@ -183,6 +177,22 @@ def test_split_conformal_coverage_and_scorer_dispatch() -> None:
         "rubric_cal_probs": {k: 0.52 for k in RUBRIC_KEYS_6},
     }
     rec = {"clip_id": "t1", "channel_id": "primary", "duration_sec": 45.0, "text": {"title": "Oi", "transcript": "um dois tres"}, "stylometry": {"word_count": 3.0}}
+    return art, feats, rec
+
+
+def test_split_conformal_coverage_and_scorer_dispatch() -> None:
+    rng = np.random.default_rng(11)
+    cal_s = rng.normal(size=80)
+    cal_y = np.clip(0.5 + 0.2 * cal_s + rng.normal(scale=0.12, size=80), 0.0, 1.0)
+    ccfg = fit_split_conformal(cal_s, cal_y, nominal_coverage=0.85)
+    test_s = rng.normal(size=80)
+    test_y = np.clip(0.5 + 0.2 * test_s + rng.normal(scale=0.12, size=80), 0.0, 1.0)
+    _, ints = apply_split_conformal(ccfg, test_s)
+    cov = np.mean([(lo <= y <= hi) for (lo, hi), y in zip(ints, test_y)])
+    assert 0.72 <= cov <= 0.98
+
+    # End-to-end pure-CPU Farol 4.0 scorer check (content_only vs primary vs cross_creator)
+    art, feats, rec = make_toy_farol4()
     out_p = score_record_farol_4_from_features(art, rec, feats)
     out_co = score_record_farol_4_from_features(art, rec, feats, scoring_profile="content_only")
     out_cc = score_record_farol_4_from_features(art, {**rec, "channel_id": "multi_voice_hub"}, feats)

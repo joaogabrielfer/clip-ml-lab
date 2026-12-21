@@ -50,7 +50,7 @@ Only ML models carry archetypes (`Lume <Archetype> <MAJOR>.<MINOR>`); everything
 ./lume cloud --model Qwen/Qwen3-Embedding-8B --gpu L40S   # free $30/mo Modal cloud extraction
 ./lume cloud-eval --slug qwen3-embedding-8b               # zero-leakage bake-off & distillation
 ./lume self-improve     # gated continuous improvement + PMDC disagreement sampling
-./lume check            # full CI suite (repo audit + pytest + cargo test)
+./lume check            # full CI suite (repo audit + pytest + cargo test + GPU worker startup)
 ```
 
 ---

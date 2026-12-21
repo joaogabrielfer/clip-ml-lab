@@ -6,6 +6,7 @@ import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import lume_veio as lv  # noqa: E402
+import transcribe_ephemeral as te  # noqa: E402
 import whisper_transcribe as wt  # noqa: E402
 
 
@@ -169,6 +171,7 @@ def test_whisper_fallback_mines_captionless_episode_and_caches_vtt(tmp_path: Pat
         stderr = ""
 
     monkeypatch.setattr(lv.subprocess, "run", lambda *a, **k: DummyProc())
+    monkeypatch.setattr(lv, "_attach_farol_silver_labels", lambda *a, **k: None)  # never call a live GPU worker
 
     # Build a synthetic multi-cue WEBVTT (>90s of PT-BR speech) via fake Whisper runner
     sample_sentences = [
@@ -267,3 +270,30 @@ def test_veio_2_0_learned_ranker_beats_repost_channels():
     assert s_good["veio_model_version"] == "lume-veio-2.0"
     assert s_good["veio_v2_select_prob"] > s_rep["veio_v2_select_prob"]
     assert s_good["veio_score"] > s_rep["veio_score"]
+
+
+def test_audio_download_always_asks_for_the_original_language(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # `worstaudio` ranks AI dubs below the original, so it picked the English dub on every auto-dubbed episode.
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, *_a, **_k):
+        calls.append(list(cmd))
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(lv.subprocess, "run", fake_run)
+    lv._download_ephemeral_audio_and_whisper("https://youtu.be/x", tmp_path, duration_sec=9000.0)
+    te.download_tiny_audio("https://youtu.be/x", "x", tmp_path)
+    assert len(calls) == 3  # section download, its full-track retry, and the Shorts transcriber
+    for cmd in calls:
+        assert cmd[cmd.index("-S") + 1].split(",")[0] == "lang"
+        assert "worstaudio" not in " ".join(cmd)
+
+
+def test_english_captions_never_replace_portuguese(tmp_path: Path):
+    (tmp_path / "vid.en.vtt").write_text("WEBVTT")
+    assert lv._pick_caption_file(tmp_path) is None  # translation only -> Whisper on the original audio
+    (tmp_path / "vid.pt.vtt").write_text("WEBVTT")
+    assert lv._pick_caption_file(tmp_path).name == "vid.pt.vtt"
+    (tmp_path / "vid.pt-orig.srt").write_text("1")
+    assert lv._pick_caption_file(tmp_path).name == "vid.pt-orig.srt"
+    assert not any(lang.startswith("en") for lang in lv.CAPTION_LANGS)

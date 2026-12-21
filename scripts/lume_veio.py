@@ -53,11 +53,15 @@ from score_candidates import load_model
 from storage_guard import PROJECT_ROOT, managed_tmp_dir
 from stylometry import extract_stylometry
 from telemetry_db import DB_PATH
+from transcribe_ephemeral import ORIGINAL_AUDIO_ARGS
 
 ENV_PATH = PROJECT_ROOT / ".env"
 BATEIA_MODEL_PATH = PROJECT_ROOT / "models" / "ranker_v2.json"
 VEIO_V2_MODEL_PATH = PROJECT_ROOT / "models" / "lume_veio_2_0.json"
 VEIO_V3_MODEL_PATH = PROJECT_ROOT / "models" / "lume_veio_3_0.json"
+# Portuguese only, best first. English captions of these episodes are machine translations, so a missing Portuguese
+# track goes to Whisper instead.
+CAPTION_LANGS = ("pt-BR", "pt-orig", "pt")
 TRANSCRIPT_CACHE_DIR = PROJECT_ROOT / "data" / "staging" / "veio_transcripts"
 BRT_TZ = timezone(timedelta(hours=-3))
 DEFAULT_EMBARGO_HOURS = 24.0
@@ -1905,6 +1909,16 @@ def _attach_farol_silver_labels(windows: list[dict[str, Any]], channel_id: str =
             worker_up = False
 
 
+def _pick_caption_file(work_dir: Path) -> Path | None:
+    """Best downloaded caption file by `CAPTION_LANGS` order (files are named `<video_id>.<lang>.<ext>`)."""
+    for lang in CAPTION_LANGS:
+        for ext in ("vtt", "srt"):
+            found = sorted(work_dir.glob(f"*.{lang}.{ext}"))
+            if found:
+                return found[0]
+    return None
+
+
 def _download_ephemeral_audio_and_whisper(
     video_url: str,
     work_dir: Path,
@@ -1922,7 +1936,7 @@ def _download_ephemeral_audio_and_whisper(
     offset_sec = 0.0
     dl_cmd = [
         "yt-dlp",
-        "-f", "worstaudio[ext=m4a]/worstaudio/bestaudio",
+        *ORIGINAL_AUDIO_ARGS,
         "--no-playlist",
         "--no-warnings",
         "-o", str(audio_dir / "audio.%(ext)s"),
@@ -1947,7 +1961,7 @@ def _download_ephemeral_audio_and_whisper(
         offset_sec = 0.0
         retry_cmd = [
             "yt-dlp",
-            "-f", "worstaudio[ext=m4a]/worstaudio/bestaudio",
+            *ORIGINAL_AUDIO_ARGS,
             "--no-playlist",
             "--no-warnings",
             "-o", str(audio_dir / "audio.%(ext)s"),
@@ -2061,7 +2075,7 @@ def fetch_ephemeral_captions_and_mine(
             "--skip-download",
             "--write-sub",
             "--write-auto-sub",
-            "--sub-lang", "pt,pt-BR,en",
+            "--sub-lang", ",".join(CAPTION_LANGS),
             "--sub-format", "vtt/srt/best",
             "--no-warnings",
             "-o", str(work / "%(id)s.%(ext)s"),
@@ -2072,9 +2086,8 @@ def fetch_ephemeral_captions_and_mine(
         except (OSError, subprocess.TimeoutExpired):
             pass
 
-        sub_files = sorted(list(work.glob("*.vtt")) + list(work.glob("*.srt")))
-        captions_ok = bool(sub_files)
-        transcript_path: Path | None = sub_files[0] if sub_files else None
+        transcript_path: Path | None = _pick_caption_file(work)
+        captions_ok = transcript_path is not None
         transcript_source = "youtube_captions" if captions_ok else "none"
         whisper_used = False
         whisper_meta: dict[str, Any] | None = None
