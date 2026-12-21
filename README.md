@@ -13,17 +13,24 @@ All interactive dashboards, benchmarks, logs, human judging, and roadmap live in
 
 ## The `Lume` Model Family ([`models/registry.json`](models/registry.json))
 
-Only ML models carry archetypes (`Lume <Archetype> <MAJOR>.<MINOR>`); everything runs through `./lume`:
+Only ML models carry archetypes (`Lume <Archetype> <MAJOR>.<MINOR>`); everything runs through `./lume` (auto-synced via `python3 -m lume_core.readme_sync --write`):
 
-| Model | Role | Verified Performance | CLI |
-| :--- | :--- | :--- | :--- |
-| **Lume Farol 3.1** | Flagship 7-branch channel-conditioned local 4B viral predictor (noise-robust TikTok Studio FYP Gate + 34-channel BR Radical Left Specialist + `4-Beat Arc` + `5-Dim Rubric` + Tail-Weighted `P>=3k`) (**Champion**) | **`69.08%`** 5-Fold CV · **`74.70%`** `>=60s` · EVQA **`+0.3985`** · ECE **`0.0217`** · **`22.0×`** lift · **`62.77%`** blind (`>=60s: 80.00%`) · unseen BR Left **`61.56%`** · `P>=3k` AUC **`0.8373`** | `./lume score` · `./lume package` |
-| **Lume Bateia 1.3** | Teacher-distilled sub-millisecond CPU coarse filter (`<0.1 ms` native Rust, single-source-of-truth contract with golden parity tests) | `61.65%` CV · `69.25%` `>=60s` · **`79.3%`** live `1d` prospective | `./lume fast-score` · `./lume sieve` |
-| **Lume Quilate 1.1** | Symmetric head-to-head A/B semantic tie-breaker upgraded to local `Qwen3.5-4B` | `60.0%` blind `>=60s` (`1.0-qlora` rejected & gated off) | `./lume duel` |
-| **Lume Lapida 1.2** | Grounded Best-of-N hook/title studio & strict-JSON triage reusing warm `Qwen3-4B` in `./lume worker` (zero extra VRAM), reranked by `Farol 3.1` | **`91.7%`** factual gate · **`+8.40`** `Farol` lift · **`100%`** triage JSON · `4.6s`/clip | `./lume hook` |
-| **Lume Talhe 1.1** | Data-learned post-edit `.mp4` QA critic (`n=107` policy) + opening-5s prosody + native Rust Stage-2 Multimodal Fusion (`70/30` `Farol` + `Talhe`) | Attenuated on flat cuts/min as N grew (`ρ=+0.164` at `n=82` vs `+0.378` at `n=37`); `Talhe 2.0` shifts to cut-to-prosody phase alignment | `./lume inspect` · `./lume cut` |
-| **Lume Faísca 1.0** | Natural PT-BR comment replies + Target Scorer + Quality Ranker + causal holdout | Target AUC `0.766` (PR-AUC `>=3`: `0.530` vs `0.379`) · Ranker owner OOF `63.9%` vs `38.9%` | `./lume engage` · `./lume reply` |
-| **Lume Veio 2.0** | Learned dual-head episode selection & viral-yield ranker (`P(select)` + `E[1w_yield]`) with Empirical Bayes channel priors & Whisper fallback | **`0.8863`** 5-Fold CV AUC (`+0.271` vs `1.1`) · **`95.0%`** Precision@20 · **`3.79`** expected log-yield (`n=154`) | `./lume plan` · `./lume scout` |
+<!-- LUME:MODELS:START -->
+| Model (`id`) | Status | Role | Verified Performance | CLI |
+| :--- | :--- | :--- | :--- | :--- |
+| **Lume Farol 3.1** (`lume-farol-3.1`) | **Champion** | flagship 7-branch channel-conditioned local 4B viral predictor with noise-robust TikTok Stud... | CV `69.08%` · `>=60s`: `74.70%` · EVQA `+0.3985` · Blind `62.77%` · `P>=3k` AUC `0.8373` · BR-Left `61.56%` | `./lume score · ./lume package` |
+| **Lume Bateia 1.3** (`lume-bateia-1.3`) | `active_fast_filter` | teacher-distilled ultra-fast CPU coarse filter (<0.1ms native Rust) that sifts out Tier C gr... | CV `59.81%` · `>=60s`: `68.30%` · Blind `81.90%` | `./lume fast-score · ./lume sieve` |
+| **Lume Quilate 1.1** (`lume-quilate-1.1`) | `active_tie_breaker` | head-to-head A-vs-B semantic tie-breaker upgraded to local Qwen3.5-4B (position-debiased log... | Blind `51.14%` | `./lume duel` |
+| **Lume Lapida 1.2** (`lume-lapida-1.2`) | `active_studio` | $0 grounded hook/title studio & strict-JSON transcript triage reusing the warm Qwen3-4B-Inst... | Factual gate `91.70%` | `./lume hook · ./lume package --rewrite-titles` |
+| **Lume Talhe 1.1** (`lume-talhe-1.1`) | `active_post_edit_critic` | data-learned post-edit film critic & Stage-2 Multimodal Fusion engine (dead air, loudness, j... | `clips_audited=37` · `spearman_vpm_vs_views=0.3781` · `spearman_static_vs_views=-0.354` | `./lume inspect · ./lume cut` |
+| **Lume Faisca 1.0** (`lume-faisca-1.0`) | `draft_mode_human_review` | calm, ultra-natural PT-BR comment replies (3-5/day) + Target Scorer + Quality Ranker + causa... | `target_auc_ge1=0.7661` · `ranker_oof_owner=0.6389` | `./lume reply` |
+| **Lume Veio 2.0** (`lume-veio-2.0`) | `active_discovery_engine` | learned dual-head episode selection & viral-yield ranker with Hybrid Sonnet Seed Absorption,... | P@20 `95.00%` | `./lume scout` |
+<!-- LUME:MODELS:END -->
+
+<!-- LUME:LEADERBOARD:START -->
+> Auto-synced from `models/prismbench_leaderboard.json` (**PrismBench 2.0**, Champion `lume-farol-3.1`, `n=297` mature clips, gates `11/13`):
+> Own 5-Fold CV `69.80%` (`>=60s`: `74.89%`) · Blind Temporal Holdout `66.27%` · Zero leakage (`id_overlap=0`, `source_overlap=0`).
+<!-- LUME:LEADERBOARD:END -->
 
 ---
 
@@ -57,8 +64,9 @@ clip-ml-lab/
 ├── AGENTS.md            # Operating rules & scientific invariants for autonomous agents
 ├── ARCHITECTURE.md      # Data schemas, normalization, and validation protocol
 ├── docs/                # Agent integration playbook
+├── lume_core/           # Shared Python core (compact NPZ artifact loader, metrics, README sync)
 ├── scripts/             # Python ML kernels, telemetry DB, local web server & benchmark runner
-├── models/              # Authoritative registry.json, lightweight probe artifacts & leaderboard JSON
+├── models/              # Authoritative registry.json, compact metadata JSON + .weights.npz sidecars
 ├── web/                 # Minimal Svelte 5 local web dashboard (./lume web)
 ├── tests/               # Pytest unit & contract tests
 └── REPORTS/             # Frontier benchmark blueprint & auto-generated leaderboard

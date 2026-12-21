@@ -14,6 +14,7 @@ import bisect
 import json
 import math
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,10 @@ from build_phase3_dataset import _clip_card
 from prediction_tracker import log_prediction
 from storage_guard import PROJECT_ROOT
 from stylometry import duration_bucket, extract_stylometry
+
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+from lume_core.artifacts import load_model_artifact
 
 DEFAULT_3_1 = PROJECT_ROOT / "models" / "lume_farol_3_1.json"
 DEFAULT_3_0 = PROJECT_ROOT / "models" / "lume_farol_3_0.json"
@@ -128,7 +133,7 @@ def load_v2_0_scorer(probe_path: Path = PROBE_PATH):
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
-    artifact = json.loads(probe_path.read_text(encoding="utf-8"))
+    artifact = load_model_artifact(probe_path)
     base_model = artifact["base_embedding_model"]
 
     bnb_cfg = BitsAndBytesConfig(

@@ -10,10 +10,253 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use clap::error::ErrorKind;
+use clap::{Args, CommandFactory, Parser, Subcommand};
+
 use models::{ModelHub, venv_python};
 use pipeline::{EngageInput, InspectInput, Orchestrator, PackageInput, PlanInput, PublishInput};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "lume",
+    version = VERSION,
+    about = "Lume Harness — Type-Safe Rust ML Orchestrator, Vault & MCP Server",
+    disable_help_subcommand = false
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Args, Debug)]
+struct PassthroughArgs {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+struct FastScoreArgs {
+    #[arg(long, default_value = "")]
+    title: String,
+    #[arg(long, default_value = "")]
+    transcript: String,
+    #[arg(long)]
+    transcript_file: Option<String>,
+    #[arg(long, default_value_t = 60.0)]
+    duration: f64,
+}
+
+#[derive(Args, Debug)]
+struct PlanArgs {
+    #[arg(long)]
+    channel: Option<String>,
+    #[arg(long)]
+    run_id: Option<String>,
+    #[arg(long)]
+    mine_top: Option<usize>,
+    #[arg(long)]
+    embargo_hours: Option<f64>,
+    #[arg(long)]
+    no_worker: bool,
+    #[arg(long)]
+    no_buzz: bool,
+    #[arg(long)]
+    no_whisper_fallback: bool,
+}
+
+#[derive(Args, Debug)]
+struct PackageArgs {
+    #[arg(long)]
+    clip_id: String,
+    #[arg(long)]
+    channel: Option<String>,
+    #[arg(long, default_value = "")]
+    title: String,
+    #[arg(long, default_value = "")]
+    transcript: String,
+    #[arg(long)]
+    transcript_file: Option<String>,
+    #[arg(long, default_value_t = 60.0)]
+    duration: f64,
+    #[arg(long, default_value = "pt")]
+    lang: String,
+    #[arg(long)]
+    run_id: Option<String>,
+    #[arg(long, alias = "source-group")]
+    video_id: Option<String>,
+    #[arg(long)]
+    source_lane: Option<String>,
+    #[arg(long)]
+    rewrite_titles: bool,
+    #[arg(long)]
+    no_worker: bool,
+    #[arg(long)]
+    release_vram: bool,
+}
+
+#[derive(Args, Debug)]
+struct InspectArgs {
+    mp4_path: String,
+    #[arg(long)]
+    clip_id: String,
+    #[arg(long)]
+    channel: Option<String>,
+    #[arg(long)]
+    run_id: Option<String>,
+    #[arg(long)]
+    vision: bool,
+    #[arg(long)]
+    no_archive: bool,
+}
+
+#[derive(Args, Debug)]
+struct PublishArgs {
+    #[arg(long)]
+    clip_id: String,
+    #[arg(long)]
+    channel: Option<String>,
+    #[arg(long)]
+    remote_id: String,
+    #[arg(long)]
+    remote_url: Option<String>,
+    #[arg(long)]
+    source_lane: Option<String>,
+    #[arg(long, alias = "source-group")]
+    video_id: Option<String>,
+    #[arg(long)]
+    title: Option<String>,
+    #[arg(long)]
+    duration: Option<f64>,
+    #[arg(long)]
+    run_id: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct EngageArgs {
+    #[arg(long)]
+    channel: Option<String>,
+    #[arg(long)]
+    generate: bool,
+}
+
+#[derive(Args, Debug)]
+struct VaultArgs {
+    #[arg(long)]
+    clip_id: Option<String>,
+    #[arg(long)]
+    channel: Option<String>,
+    #[arg(long, default_value_t = 10)]
+    limit: usize,
+}
+
+#[derive(Args, Debug)]
+struct SelfImproveArgs {
+    #[arg(long)]
+    train_challenger: bool,
+    #[arg(long)]
+    challenger_script: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Print harness version
+    Version,
+    /// Start native Rust stdio MCP server (8 typed workflow tools)
+    Mcp,
+    /// Start daily run: warm GPU worker -> Veio discovery + Farol mining -> Vault
+    Plan(PlanArgs),
+    /// 100% local scout & clip proposer: sentence-snapped Bateia -> Farol -> Lapida -> Backlog
+    Propose(PassthroughArgs),
+    /// Inspect/claim Farol-ranked reusable video backlog (SQLite + staging JSON)
+    Backlog(PassthroughArgs),
+    /// Weekly Sonnet Low head-to-head benchmark & miss-audit logger
+    ScoutAudit(PassthroughArgs),
+    /// Pre-render gate: Farol + Bateia + optional Lapida + MANDATORY DB log
+    Package(PackageArgs),
+    /// Post-render QA: Talhe + Stage-2 Fusion + prosody_json + DB log + auto-archive .mp4
+    Inspect(InspectArgs),
+    /// Close loop: link remote_id + inherit Vault state + log Veio selected feedback
+    Publish(PublishArgs),
+    /// Free GPU VRAM -> Lume Faisca daily comment-reply queue (control_holdout safe)
+    Engage(EngageArgs),
+    /// Inspect The Vault (<1ms native SQLite: policy, runs & per-clip event trace)
+    Vault(VaultArgs),
+    /// Instant overview of Harness Policy, Champion, Gates & GPU Worker
+    Status,
+    /// List all Lume models & planned roadmap from models/registry.json
+    Models,
+    /// List or inspect configured multi-channel profiles (data/channels.json)
+    Channels(PassthroughArgs),
+    /// Run repo hygiene, sterilization & storage guard checks
+    Doctor,
+    /// Run full CI suite (audit + pytest + cargo test)
+    Check,
+    /// Run repository integrity & sterilization audit
+    Audit(PassthroughArgs),
+    /// Run Python pytest suite
+    Test,
+    /// Purge caches & verify zero residual media files
+    Clean,
+    /// Lume Bateia Rust — <0.1ms native Rust scorer (zero Python startup!)
+    FastScore(FastScoreArgs),
+    /// Warm GPU daemon — Keeps Qwen3-4B loaded in VRAM (Farol + Lapida)
+    Worker(PassthroughArgs),
+    /// Modal GPU Teacher — Extract 8B/30B/35B embeddings on Modal cloud
+    Cloud(PassthroughArgs),
+    /// Cloud Bake-Off — Zero-leakage multi-teacher distillation evaluator
+    CloudEval(PassthroughArgs),
+    /// PMDC sampler — Highest-disagreement pairs (Farol vs Bateia)
+    #[command(alias = "pmdc")]
+    Disagreement(PassthroughArgs),
+    /// Lume Veio — Dual-head discovery, real dates, 24h queue & Whisper fallback
+    #[command(alias = "veio")]
+    Scout(PassthroughArgs),
+    /// Lume Bateia Scan — <0.2s sliding-window scanner on long transcripts
+    Scan(PassthroughArgs),
+    /// Lume Bateia — Teacher-distilled CPU filter (proposals, SRT, A/B)
+    #[command(alias = "bateia")]
+    Sieve(PassthroughArgs),
+    /// Lume Farol — Champion local GPU viral predictor
+    #[command(alias = "farol")]
+    Score(PassthroughArgs),
+    /// Lume Quilate — Head-to-head A/B semantic tie-breaker (GPU)
+    #[command(alias = "quilate")]
+    Duel(PassthroughArgs),
+    /// Lume Lapida — Grounded hook/title writer & triage
+    #[command(alias = "lapida")]
+    Hook(PassthroughArgs),
+    /// Lume Talhe — Data-learned post-edit .mp4 pacing, audio & prosody critic
+    #[command(alias = "talhe")]
+    Cut(PassthroughArgs),
+    /// Lume Faisca — Grounded PT-BR comment replies & Target Scorer queue
+    #[command(alias = "faisca")]
+    Reply(PassthroughArgs),
+    /// PrismBench 2.0 multi-track evaluation suite & promotion gates
+    #[command(alias = "prova")]
+    Bench(PassthroughArgs),
+    /// Launch local web dashboard (Benchmarks, Models, Logs, Roadmap, Julgar)
+    #[command(alias = "lab")]
+    Web(PassthroughArgs),
+    /// Jump straight into the human-in-the-loop judging view
+    #[command(alias = "crivo")]
+    Judge(PassthroughArgs),
+    /// Daily telemetry snapshot & 1d/1w prediction grading
+    Daily(PassthroughArgs),
+    /// Intraday early-velocity telemetry snapshot
+    Intraday(PassthroughArgs),
+    /// Ingest TikTok Studio retention & active-hours analytics
+    StudioIngest(PassthroughArgs),
+    /// Show weekly views trajectory, retention coverage & audience peak hours
+    Curves(PassthroughArgs),
+    /// Grade matured predictions
+    Grade,
+    /// Twice-weekly external harvest & dataset refresh
+    Harvest(PassthroughArgs),
+    /// Full gate-protected continuous improvement cycle
+    SelfImprove(SelfImproveArgs),
+}
 
 fn find_repo_root() -> PathBuf {
     if let Ok(exe) = env::current_exe() {
@@ -190,195 +433,53 @@ fn cmd_models(root: &Path) -> i32 {
     }
 }
 
-fn cmd_fast_score(root: &Path, args: &[String]) -> i32 {
-    let mut title = String::new();
-    let mut transcript = String::new();
-    let mut duration_sec: f64 = 60.0;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--title" if i + 1 < args.len() => {
-                title = args[i + 1].clone();
-                i += 2;
-            }
-            "--transcript" if i + 1 < args.len() => {
-                transcript = args[i + 1].clone();
-                i += 2;
-            }
-            "--transcript-file" if i + 1 < args.len() => {
-                transcript = fs::read_to_string(&args[i + 1]).unwrap_or_default();
-                i += 2;
-            }
-            "--duration" if i + 1 < args.len() => {
-                duration_sec = args[i + 1].parse::<f64>().unwrap_or(60.0);
-                i += 2;
-            }
-            unknown => {
-                eprintln!("lume: unknown or incomplete flag `{unknown}`");
-                return 2;
-            }
-        }
-    }
+fn cmd_fast_score(root: &Path, args: FastScoreArgs) -> i32 {
+    let transcript = if let Some(path) = args.transcript_file {
+        fs::read_to_string(&path).unwrap_or_default()
+    } else {
+        args.transcript
+    };
     if transcript.trim().is_empty() {
         eprintln!("Usage: ./lume fast-score --title \"...\" --transcript \"...\" [--duration 60]");
         return 2;
     }
     let hub = ModelHub::new(root, policy::LumePolicy::load(root));
-    print_json_result(hub.bateia_score(&title, &transcript, duration_sec))
+    print_json_result(hub.bateia_score(&args.title, &transcript, args.duration))
 }
 
-fn cmd_plan(root: &Path, args: &[String]) -> i32 {
-    let mut channel_id = None;
-    let mut run_id = None;
-    let mut mine_top = None;
-    let mut warm_worker = true;
-    let mut no_buzz = false;
-    let mut embargo_hours = None;
-    let mut whisper_fallback = true;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--channel" if i + 1 < args.len() => {
-                channel_id = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--run-id" if i + 1 < args.len() => {
-                run_id = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--mine-top" if i + 1 < args.len() => {
-                mine_top = args[i + 1].parse::<usize>().ok();
-                i += 2;
-            }
-            "--embargo-hours" if i + 1 < args.len() => {
-                embargo_hours = args[i + 1].parse::<f64>().ok();
-                i += 2;
-            }
-            "--no-worker" => {
-                warm_worker = false;
-                i += 1;
-            }
-            "--no-buzz" => {
-                no_buzz = true;
-                i += 1;
-            }
-            "--no-whisper-fallback" => {
-                whisper_fallback = false;
-                i += 1;
-            }
-            unknown => {
-                eprintln!("lume: unknown or incomplete flag `{unknown}`");
-                return 2;
-            }
-        }
-    }
+fn cmd_plan(root: &Path, args: PlanArgs) -> i32 {
     let orch = Orchestrator::new(root);
     print_json_result(orch.plan_day(PlanInput {
-        channel_id,
-        run_id,
-        mine_top,
-        warm_worker,
-        no_buzz,
-        embargo_hours,
-        whisper_fallback,
+        channel_id: args.channel,
+        run_id: args.run_id,
+        mine_top: args.mine_top,
+        warm_worker: !args.no_worker,
+        no_buzz: args.no_buzz,
+        embargo_hours: args.embargo_hours,
+        whisper_fallback: !args.no_whisper_fallback,
     }))
 }
 
-fn cmd_package(root: &Path, args: &[String]) -> i32 {
-    let mut clip_id = String::new();
-    let mut channel_id = None;
-    let mut title = String::new();
-    let mut transcript = String::new();
-    let mut duration_sec: f64 = 60.0;
-    let mut lang = "pt".to_string();
-    let mut run_id = None;
-    let mut video_id = None;
-    let mut source_lane = None;
-    let mut rewrite_titles = false;
-    let mut warm_worker = true;
-    let mut release_vram = false;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--clip-id" if i + 1 < args.len() => {
-                clip_id = args[i + 1].clone();
-                i += 2;
-            }
-            "--channel" if i + 1 < args.len() => {
-                channel_id = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--title" if i + 1 < args.len() => {
-                title = args[i + 1].clone();
-                i += 2;
-            }
-            "--transcript" if i + 1 < args.len() => {
-                transcript = args[i + 1].clone();
-                i += 2;
-            }
-            "--transcript-file" if i + 1 < args.len() => {
-                match fs::read_to_string(&args[i + 1]) {
-                    Ok(content) => transcript = content,
-                    Err(err) => {
-                        eprintln!(
-                            "lume package: failed to read --transcript-file `{}`: {err}",
-                            args[i + 1]
-                        );
-                        return 2;
-                    }
-                }
-                i += 2;
-            }
-            "--duration" if i + 1 < args.len() => {
-                match args[i + 1].parse::<f64>() {
-                    Ok(d) if d.is_finite() && d > 0.0 => duration_sec = d,
-                    _ => {
-                        eprintln!(
-                            "lume package: invalid --duration `{}` (expected positive number)",
-                            args[i + 1]
-                        );
-                        return 2;
-                    }
-                }
-                i += 2;
-            }
-            "--lang" if i + 1 < args.len() => {
-                lang = args[i + 1].clone();
-                i += 2;
-            }
-            "--run-id" if i + 1 < args.len() => {
-                run_id = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--video-id" | "--source-group" if i + 1 < args.len() => {
-                video_id = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--source-lane" if i + 1 < args.len() => {
-                source_lane = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--rewrite-titles" => {
-                rewrite_titles = true;
-                i += 1;
-            }
-            "--no-worker" => {
-                warm_worker = false;
-                i += 1;
-            }
-            "--release-vram" => {
-                release_vram = true;
-                i += 1;
-            }
-            unknown => {
-                eprintln!("lume package: unknown or incomplete flag `{unknown}`");
+fn cmd_package(root: &Path, args: PackageArgs) -> i32 {
+    if !args.duration.is_finite() || args.duration <= 0.0 {
+        eprintln!(
+            "lume package: invalid --duration `{}` (expected positive number)",
+            args.duration
+        );
+        return 2;
+    }
+    let transcript = if let Some(path) = args.transcript_file {
+        match fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(err) => {
+                eprintln!("lume package: failed to read --transcript-file `{path}`: {err}");
                 return 2;
             }
         }
-    }
-    if clip_id.is_empty() || transcript.trim().is_empty() {
+    } else {
+        args.transcript
+    };
+    if args.clip_id.is_empty() || transcript.trim().is_empty() {
         eprintln!(
             "Usage: ./lume package --clip-id <id> --title \"...\" --transcript-file clip.txt --duration 65 [--video-id <yt>] [--source-lane <lane>] [--rewrite-titles] [--release-vram]"
         );
@@ -386,209 +487,63 @@ fn cmd_package(root: &Path, args: &[String]) -> i32 {
     }
     let orch = Orchestrator::new(root);
     print_json_result(orch.package_clip(PackageInput {
-        clip_id,
-        channel_id,
-        title,
+        clip_id: args.clip_id,
+        channel_id: args.channel,
+        title: args.title,
         transcript,
-        duration_sec,
-        lang,
-        run_id,
-        video_id,
-        source_lane,
-        rewrite_titles,
-        warm_worker,
-        release_vram,
+        duration_sec: args.duration,
+        lang: args.lang,
+        run_id: args.run_id,
+        video_id: args.video_id,
+        source_lane: args.source_lane,
+        rewrite_titles: args.rewrite_titles,
+        warm_worker: !args.no_worker,
+        release_vram: args.release_vram,
     }))
 }
 
-fn cmd_inspect(root: &Path, args: &[String]) -> i32 {
-    let mut clip_id = String::new();
-    let mut channel_id = None;
-    let mut mp4_path = String::new();
-    let mut run_id = None;
-    let mut vision = false;
-    let mut archive_on_pass = true;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--clip-id" if i + 1 < args.len() => {
-                clip_id = args[i + 1].clone();
-                i += 2;
-            }
-            "--channel" if i + 1 < args.len() => {
-                channel_id = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--run-id" if i + 1 < args.len() => {
-                run_id = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--vision" => {
-                vision = true;
-                i += 1;
-            }
-            "--no-archive" => {
-                archive_on_pass = false;
-                i += 1;
-            }
-            other if !other.starts_with("--") && mp4_path.is_empty() => {
-                mp4_path = other.to_string();
-                i += 1;
-            }
-            unknown => {
-                eprintln!("lume: unknown or incomplete flag `{unknown}`");
-                return 2;
-            }
-        }
-    }
-    if clip_id.is_empty() || mp4_path.is_empty() {
-        eprintln!(
-            "Usage: ./lume inspect <clip.mp4> --clip-id <id> [--channel <id>] [--vision] [--no-archive]"
-        );
-        return 2;
-    }
+fn cmd_inspect(root: &Path, args: InspectArgs) -> i32 {
     let orch = Orchestrator::new(root);
     print_json_result(orch.inspect_render(InspectInput {
-        clip_id,
-        channel_id,
-        mp4_path,
-        run_id,
-        vision,
-        archive_on_pass,
+        clip_id: args.clip_id,
+        channel_id: args.channel,
+        mp4_path: args.mp4_path,
+        run_id: args.run_id,
+        vision: args.vision,
+        archive_on_pass: !args.no_archive,
     }))
 }
 
-fn cmd_publish(root: &Path, args: &[String]) -> i32 {
-    let mut clip_id = String::new();
-    let mut channel_id = None;
-    let mut remote_id = String::new();
-    let mut remote_url = None;
-    let mut source_lane = None;
-    let mut video_id = None;
-    let mut title = None;
-    let mut duration_sec = None;
-    let mut run_id = None;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--clip-id" if i + 1 < args.len() => {
-                clip_id = args[i + 1].clone();
-                i += 2;
-            }
-            "--channel" if i + 1 < args.len() => {
-                channel_id = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--remote-id" if i + 1 < args.len() => {
-                remote_id = args[i + 1].clone();
-                i += 2;
-            }
-            "--remote-url" if i + 1 < args.len() => {
-                remote_url = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--source-lane" if i + 1 < args.len() => {
-                source_lane = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--video-id" | "--source-group" if i + 1 < args.len() => {
-                video_id = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--title" if i + 1 < args.len() => {
-                title = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--duration" if i + 1 < args.len() => {
-                duration_sec = args[i + 1].parse::<f64>().ok();
-                i += 2;
-            }
-            "--run-id" if i + 1 < args.len() => {
-                run_id = Some(args[i + 1].clone());
-                i += 2;
-            }
-            unknown => {
-                eprintln!("lume: unknown or incomplete flag `{unknown}`");
-                return 2;
-            }
-        }
-    }
-    if clip_id.is_empty() || remote_id.is_empty() {
-        eprintln!(
-            "Usage: ./lume publish --clip-id <id> --remote-id <id> [--channel <id>] [--source-lane <lane>] [--video-id <yt>]"
-        );
-        return 2;
-    }
+fn cmd_publish(root: &Path, args: PublishArgs) -> i32 {
     let orch = Orchestrator::new(root);
     print_json_result(orch.record_publish(PublishInput {
-        clip_id,
-        channel_id,
-        remote_id,
-        remote_url,
-        source_lane,
-        video_id,
-        title,
-        duration_sec,
-        run_id,
+        clip_id: args.clip_id,
+        channel_id: args.channel,
+        remote_id: args.remote_id,
+        remote_url: args.remote_url,
+        source_lane: args.source_lane,
+        video_id: args.video_id,
+        title: args.title,
+        duration_sec: args.duration,
+        run_id: args.run_id,
     }))
 }
 
-fn cmd_engage(root: &Path, args: &[String]) -> i32 {
-    let mut channel_id = None;
-    let mut generate = false;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--channel" if i + 1 < args.len() => {
-                channel_id = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--generate" => {
-                generate = true;
-                i += 1;
-            }
-            unknown => {
-                eprintln!("lume: unknown or incomplete flag `{unknown}`");
-                return 2;
-            }
-        }
-    }
+fn cmd_engage(root: &Path, args: EngageArgs) -> i32 {
     let orch = Orchestrator::new(root);
     print_json_result(orch.engage_queue(EngageInput {
-        channel_id,
-        generate,
+        channel_id: args.channel,
+        generate: args.generate,
     }))
 }
 
-fn cmd_vault(root: &Path, args: &[String]) -> i32 {
-    let mut clip_id: Option<String> = None;
-    let mut channel_id: Option<String> = None;
-    let mut limit: usize = 10;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--clip-id" if i + 1 < args.len() => {
-                clip_id = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--channel" if i + 1 < args.len() => {
-                channel_id = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--limit" if i + 1 < args.len() => {
-                limit = args[i + 1].parse().unwrap_or(10);
-                i += 2;
-            }
-            unknown => {
-                eprintln!("lume: unknown or incomplete flag `{unknown}`");
-                return 2;
-            }
-        }
-    }
+fn cmd_vault(root: &Path, args: VaultArgs) -> i32 {
     let orch = Orchestrator::new(root);
-    print_json_result(orch.vault_overview(clip_id.as_deref(), limit, channel_id.as_deref()))
+    print_json_result(orch.vault_overview(
+        args.clip_id.as_deref(),
+        args.limit,
+        args.channel.as_deref(),
+    ))
 }
 
 fn cmd_doctor(root: &Path) -> i32 {
@@ -627,33 +582,17 @@ fn cmd_clean(root: &Path) -> i32 {
         "sh",
         &[
             "-c",
-            "find scripts tests -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true",
+            "find lume_core scripts tests -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true",
         ],
     );
     r1
 }
 
-fn cmd_self_improve(root: &Path, args: &[String]) -> i32 {
-    let mut train_challenger = false;
-    let mut challenger_script = "train_lume_farol_3_1.py".to_string();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--train-challenger" => {
-                train_challenger = true;
-                i += 1;
-            }
-            "--challenger-script" if i + 1 < args.len() => {
-                challenger_script = args[i + 1].clone();
-                train_challenger = true;
-                i += 2;
-            }
-            unknown => {
-                eprintln!("lume self-improve: unknown or incomplete flag `{unknown}`");
-                return 2;
-            }
-        }
-    }
+fn cmd_self_improve(root: &Path, args: SelfImproveArgs) -> i32 {
+    let train_challenger = args.train_challenger || args.challenger_script.is_some();
+    let challenger_script = args
+        .challenger_script
+        .unwrap_or_else(|| "train_lume_farol_3_1.py".to_string());
 
     println!("[lume self-improve] Step 1/5: Syncing telemetry & grading 1d/1w predictions...");
     let r1a = run_py(root, false, "telemetry_db.py", &["--daily-snapshot".into()]);
@@ -759,80 +698,44 @@ fn cmd_cloud(root: &Path, args: &[String]) -> i32 {
     }
 }
 
-fn print_help() {
-    println!(
-        r#"Lume Harness v{VERSION} — Type-Safe Rust ML Orchestrator & MCP Server
-
-USAGE:
-  ./lume <command> [args...]
-
-UNIFIED ORCHESTRATOR (Single Front Door for Agents & Humans):
-  mcp                    Start native Rust stdio MCP server (8 typed workflow tools)
-  plan       [args...]   Start daily run: warm GPU worker -> Veio discovery + Farol mining -> Vault
-  propose    [args...]   100% local scout & clip proposer: sentence-snapped Bateia -> Farol 3.1 -> Lapida 1.2 -> Backlog
-  backlog    [args...]   Inspect/claim Farol-ranked reusable video backlog (SQLite + staging JSON)
-  scout-audit [args...]  Weekly Sonnet Low head-to-head benchmark & miss-audit logger (saves winners to Backlog)
-  package    [args...]   Pre-render gate: Farol 3.1 + Bateia 1.3 + optional Lapida 1.2 + MANDATORY DB log
-  inspect    [args...]   Post-render QA: Talhe 1.1 + Stage-2 Fusion + prosody_json + DB log + auto-archive .mp4
-  publish    [args...]   Close loop: link remote_id + inherit Vault state + log Veio selected feedback
-  engage     [args...]   Free GPU VRAM -> Lume Faisca daily comment-reply queue (control_holdout safe)
-  vault      [args...]   Inspect The Vault (<1ms native SQLite: policy, runs & per-clip event trace)
-
-HUB & OVERVIEW:
-  web   [--lan]          Launch local web dashboard (Benchmarks, Models, Logs, Roadmap, Julgar)
-  judge [--lan]          Jump straight into the human-in-the-loop judging view
-  status                 Instant overview of Harness Policy, Champion, Gates & GPU Worker
-  models                 List all Lume models & planned roadmap from models/registry.json
-  channels [--channel]   List or inspect configured multi-channel profiles (data/channels.json)
-
-DIRECT MODEL TOOLS:
-  scout      [args...]   Lume Veio 2.0     — Dual-head discovery, real dates, 24h queue & Whisper fallback
-  scan       [args...]   Lume Bateia Scan  — <0.2s sliding-window scanner on long transcripts
-  fast-score [args...]   Lume Bateia Rust  — <0.1ms native Rust scorer (zero Python startup!)
-  sieve      [args...]   Lume Bateia 1.3   — Teacher-distilled CPU filter (proposals, SRT, A/B)
-  score      [args...]   Lume Farol 3.1    — Champion 7-branch channel-conditioned GPU predictor + Studio FYP Gate
-  worker     [--port]    Warm GPU daemon   — Keeps Qwen3-4B loaded in VRAM (Farol 3.1 + Lapida 1.2)
-  duel       [args...]   Lume Quilate 1.1  — Head-to-head A/B semantic tie-breaker (GPU)
-  hook       [args...]   Lume Lapida 1.2   — Grounded hook/title writer & triage (warm Qwen3-4B worker)
-  cut        [args...]   Lume Talhe 1.1    — Data-learned post-edit .mp4 pacing, audio & prosody critic
-  reply      [args...]   Lume Faisca 1.0   — Grounded PT-BR comment replies & Target Scorer queue
-
-BENCHMARKING, CLOUD & CI:
-  bench        [args...] Evaluation suite  — 7-track zero-leakage benchmark & 9 promotion gates
-  cloud        [args...] Modal GPU Teacher — Extract 8B/35B embeddings on free $30/mo Modal tier
-  cloud-eval   [args...] Cloud Bake-Off    — Zero-leakage multi-teacher distillation evaluator
-  disagreement [args...] PMDC sampler      — Highest-disagreement pairs (Farol vs Bateia)
-  self-improve [--train-challenger] [--challenger-script <name.py>]
-                         Full gate-protected continuous improvement cycle (stages challenger in data/challengers/)
-  check                  Run full CI suite (audit + pytest + cargo test)
-  doctor                 Run repo hygiene, sterilization & storage guard checks
-  clean                  Purge caches & verify zero residual media files
-  daily | intraday | grade | harvest       Telemetry snapshot, grading & twice-weekly harvest
-  studio-ingest <file> | curves            Ingest TikTok Studio retention/active-hours & show curves"#
-    );
-}
-
 fn dispatch(root: &Path, args: &[String]) -> i32 {
     if args.is_empty() {
-        print_help();
+        let _ = Cli::command().print_help();
+        println!();
         return 0;
     }
-    let cmd = args[0].as_str();
-    let rest = &args[1..];
-    match cmd {
-        "-h" | "--help" | "help" => {
-            print_help();
-            0
+
+    let mut argv = Vec::with_capacity(args.len() + 1);
+    argv.push("lume".to_string());
+    argv.extend_from_slice(args);
+
+    let cli = match Cli::try_parse_from(&argv) {
+        Ok(c) => c,
+        Err(e) => {
+            let kind = e.kind();
+            let _ = e.print();
+            return match kind {
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => 0,
+                _ => 2,
+            };
         }
-        "-V" | "--version" | "version" => {
+    };
+
+    let Some(cmd) = cli.command else {
+        let _ = Cli::command().print_help();
+        println!();
+        return 0;
+    };
+
+    match cmd {
+        Commands::Version => {
             println!("lume {VERSION}");
             0
         }
-        // Unified Orchestrator & MCP Server
-        "mcp" => mcp::run_stdio_server(root),
-        "plan" => cmd_plan(root, rest),
-        "propose" => {
-            if !rest.iter().any(|a| a == "--no-gpu") {
+        Commands::Mcp => mcp::run_stdio_server(root),
+        Commands::Plan(a) => cmd_plan(root, a),
+        Commands::Propose(p) => {
+            if !p.args.iter().any(|a| a == "--no-gpu") {
                 let orch = Orchestrator::new(root);
                 let _ = orch
                     .hub
@@ -840,17 +743,17 @@ fn dispatch(root: &Path, args: &[String]) -> i32 {
                     .ensure_running(root, orch.policy.worker_idle_timeout_sec);
             }
             let mut full = vec!["--mode".into(), "propose".into()];
-            full.extend_from_slice(rest);
+            full.extend_from_slice(&p.args);
             run_py(root, false, "lume_propose.py", &full)
         }
-        "backlog" => {
+        Commands::Backlog(p) => {
             let mut full = vec!["--mode".into(), "backlog".into()];
-            full.extend_from_slice(rest);
+            full.extend_from_slice(&p.args);
             run_py(root, false, "lume_propose.py", &full)
         }
-        "scout-audit" => {
-            let is_history = rest.iter().any(|a| a == "--history");
-            if !is_history && !rest.iter().any(|a| a == "--no-gpu") {
+        Commands::ScoutAudit(p) => {
+            let is_history = p.args.iter().any(|a| a == "--history");
+            if !is_history && !p.args.iter().any(|a| a == "--no-gpu") {
                 let orch = Orchestrator::new(root);
                 let _ = orch
                     .hub
@@ -861,47 +764,45 @@ fn dispatch(root: &Path, args: &[String]) -> i32 {
                 "--mode".into(),
                 if is_history { "audit-history" } else { "audit" }.into(),
             ];
-            for a in rest {
+            for a in &p.args {
                 if a != "--history" {
                     full.push(a.clone());
                 }
             }
             run_py(root, false, "lume_propose.py", &full)
         }
-        "package" => cmd_package(root, rest),
-        "inspect" => cmd_inspect(root, rest),
-        "publish" => cmd_publish(root, rest),
-        "engage" => cmd_engage(root, rest),
-        "vault" => cmd_vault(root, rest),
-        // Hub & Hygiene
-        "status" => cmd_status(root),
-        "models" => cmd_models(root),
-        "channels" => run_py(root, false, "channels_config.py", rest),
-        "doctor" => cmd_doctor(root),
-        "check" => cmd_check(root),
-        "audit" => run_py(root, false, "audit_repo.py", rest),
-        "test" => run_cmd(root, "python3", &["-m", "pytest", "-q"]),
-        "clean" => cmd_clean(root),
-        // Direct Model Tools
-        "fast-score" => cmd_fast_score(root, rest),
-        "worker" => run_py(root, true, "lume_worker.py", rest),
-        "cloud" => cmd_cloud(root, rest),
-        "cloud-eval" => run_py(root, false, "eval_cloud_teacher.py", rest),
-        "disagreement" | "pmdc" => run_py(root, false, "lume_disagreement.py", rest),
-        "scout" | "veio" => run_py(root, false, "lume_veio.py", rest),
-        "scan" => run_py(root, false, "scan_transcript.py", rest),
-        "sieve" | "bateia" => {
+        Commands::Package(a) => cmd_package(root, a),
+        Commands::Inspect(a) => cmd_inspect(root, a),
+        Commands::Publish(a) => cmd_publish(root, a),
+        Commands::Engage(a) => cmd_engage(root, a),
+        Commands::Vault(a) => cmd_vault(root, a),
+        Commands::Status => cmd_status(root),
+        Commands::Models => cmd_models(root),
+        Commands::Channels(p) => run_py(root, false, "channels_config.py", &p.args),
+        Commands::Doctor => cmd_doctor(root),
+        Commands::Check => cmd_check(root),
+        Commands::Audit(p) => run_py(root, false, "audit_repo.py", &p.args),
+        Commands::Test => run_cmd(root, "python3", &["-m", "pytest", "-q"]),
+        Commands::Clean => cmd_clean(root),
+        Commands::FastScore(a) => cmd_fast_score(root, a),
+        Commands::Worker(p) => run_py(root, true, "lume_worker.py", &p.args),
+        Commands::Cloud(p) => cmd_cloud(root, &p.args),
+        Commands::CloudEval(p) => run_py(root, false, "eval_cloud_teacher.py", &p.args),
+        Commands::Disagreement(p) => run_py(root, false, "lume_disagreement.py", &p.args),
+        Commands::Scout(p) => run_py(root, false, "lume_veio.py", &p.args),
+        Commands::Scan(p) => run_py(root, false, "scan_transcript.py", &p.args),
+        Commands::Sieve(p) => {
             let mut full = vec!["--model".into(), "models/ranker_v2.json".into()];
-            full.extend_from_slice(rest);
+            full.extend_from_slice(&p.args);
             run_py(root, false, "score_candidates.py", &full)
         }
-        "score" | "farol" => run_py(root, true, "score_v2_0.py", rest),
-        "duel" | "quilate" => run_py(root, true, "judge_v3.py", rest),
-        "hook" | "lapida" => run_py(root, false, "hook_studio.py", rest),
-        "cut" | "talhe" => run_py(root, false, "analyze_edit.py", rest),
-        "reply" | "faisca" => run_py(root, false, "reply_studio.py", rest),
-        "prova" | "bench" => {
-            let mut full = rest.to_vec();
+        Commands::Score(p) => run_py(root, true, "score_v2_0.py", &p.args),
+        Commands::Duel(p) => run_py(root, true, "judge_v3.py", &p.args),
+        Commands::Hook(p) => run_py(root, false, "hook_studio.py", &p.args),
+        Commands::Cut(p) => run_py(root, false, "analyze_edit.py", &p.args),
+        Commands::Reply(p) => run_py(root, false, "reply_studio.py", &p.args),
+        Commands::Bench(p) => {
+            let mut full = p.args.clone();
             if !full
                 .iter()
                 .any(|a| a == "--verify-gates" || a == "--no-save")
@@ -910,48 +811,44 @@ fn dispatch(root: &Path, args: &[String]) -> i32 {
             }
             run_py(root, false, "prism_bench.py", &full)
         }
-        "web" | "lab" => {
+        Commands::Web(p) => {
             let mut full = vec!["--section".into(), "modelos".into()];
-            full.extend_from_slice(rest);
+            full.extend_from_slice(&p.args);
             run_py(root, false, "judge_app.py", &full)
         }
-        "judge" | "crivo" => {
+        Commands::Judge(p) => {
             let mut full = vec!["--section".into(), "julgar".into()];
-            full.extend_from_slice(rest);
+            full.extend_from_slice(&p.args);
             run_py(root, false, "judge_app.py", &full)
         }
-        "daily" => {
+        Commands::Daily(p) => {
             let mut full = vec!["--daily-snapshot".into()];
-            full.extend_from_slice(rest);
+            full.extend_from_slice(&p.args);
             run_py(root, false, "telemetry_db.py", &full)
         }
-        "intraday" => {
+        Commands::Intraday(p) => {
             let mut full = vec!["--intraday-snapshot".into()];
-            full.extend_from_slice(rest);
+            full.extend_from_slice(&p.args);
             run_py(root, false, "telemetry_db.py", &full)
         }
-        "studio-ingest" => {
+        Commands::StudioIngest(p) => {
             let mut full = Vec::new();
-            if let Some(first) = rest.first()
+            if let Some(first) = p.args.first()
                 && !first.starts_with("--")
             {
                 full.push("--ingest-studio".into());
             }
-            full.extend_from_slice(rest);
+            full.extend_from_slice(&p.args);
             run_py(root, false, "telemetry_db.py", &full)
         }
-        "curves" => {
+        Commands::Curves(p) => {
             let mut full = vec!["--view-curves".into()];
-            full.extend_from_slice(rest);
+            full.extend_from_slice(&p.args);
             run_py(root, false, "telemetry_db.py", &full)
         }
-        "grade" => run_py(root, false, "prediction_tracker.py", &["--grade".into()]),
-        "harvest" => run_py(root, false, "weekly_harvest.py", rest),
-        "self-improve" => cmd_self_improve(root, rest),
-        other => {
-            eprintln!("lume: unknown command `{other}`. Run `./lume --help` for usage.");
-            2
-        }
+        Commands::Grade => run_py(root, false, "prediction_tracker.py", &["--grade".into()]),
+        Commands::Harvest(p) => run_py(root, false, "weekly_harvest.py", &p.args),
+        Commands::SelfImprove(a) => cmd_self_improve(root, a),
     }
 }
 
@@ -1169,5 +1066,45 @@ mod tests {
         );
         assert_eq!(dispatch(&root, &["--version".into()]), 0);
         assert_eq!(dispatch(&root, &["--help".into()]), 0);
+    }
+
+    #[test]
+    fn clap_parses_typed_and_passthrough_subcommands() {
+        let cli = Cli::try_parse_from([
+            "lume",
+            "package",
+            "--clip-id",
+            "c1",
+            "--title",
+            "Test",
+            "--transcript",
+            "Texto de teste",
+            "--duration",
+            "65",
+            "--source-group",
+            "yt123",
+            "--rewrite-titles",
+            "--release-vram",
+        ])
+        .expect("package flags parse");
+        match cli.command {
+            Some(Commands::Package(a)) => {
+                assert_eq!(a.clip_id, "c1");
+                assert_eq!(a.video_id.as_deref(), Some("yt123"));
+                assert!(a.rewrite_titles);
+                assert!(a.release_vram);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let alias_cli =
+            Cli::try_parse_from(["lume", "farol", "--probe", "models/lume_farol_3_1.json"])
+                .expect("farol alias parses passthrough args");
+        match alias_cli.command {
+            Some(Commands::Score(p)) => {
+                assert_eq!(p.args, vec!["--probe", "models/lume_farol_3_1.json"]);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

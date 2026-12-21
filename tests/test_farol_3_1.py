@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from lume_core.artifacts import load_model_artifact  # noqa: E402
 import score_v2_0 as sv2  # noqa: E402
 from stylometry import extract_stylometry  # noqa: E402
 
@@ -18,7 +20,7 @@ from stylometry import extract_stylometry  # noqa: E402
 def test_farol_3_1_artifact_schema_and_channel_conditioned_scoring(monkeypatch):
     art_path = ROOT / "models" / "lume_farol_3_1.json"
     assert art_path.exists(), "models/lume_farol_3_1.json must exist"
-    art = json.loads(art_path.read_text(encoding="utf-8"))
+    art = load_model_artifact(art_path)
 
     assert art["model_version"] == "lume-farol-3.1"
     assert art["studio_fyp_branch"] is not None

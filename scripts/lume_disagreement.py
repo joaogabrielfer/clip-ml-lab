@@ -14,12 +14,19 @@ import argparse
 import bisect
 import json
 import math
+import sys
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from prism_bench import DATA_DIR, MODELS_DIR, _load_own_mature
 from score_candidates import load_model, score_record
+
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from lume_core.artifacts import load_model_artifact
 
 FAROL_3_0_PATH = MODELS_DIR / "lume_farol_3_0.json"
 FAROL_2_3_PATH = MODELS_DIR / "lume_farol_2_3.json"
@@ -150,7 +157,7 @@ def find_disagreement_pairs(top_k: int = 10) -> dict[str, Any]:
     if not FAROL_PATH.exists() or not BATEIA_PATH.exists() or not EMB_CACHE.exists():
         return {"status": "missing_artifacts", "pairs": []}
 
-    farol = json.loads(FAROL_PATH.read_text(encoding="utf-8"))
+    farol = load_model_artifact(FAROL_PATH)
     bateia = load_model(BATEIA_PATH)
     npz = np.load(EMB_CACHE, allow_pickle=False)
     emb_map = {str(cid): vec for cid, vec in zip(npz["clip_ids"], npz["embeddings"])}

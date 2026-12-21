@@ -30,7 +30,7 @@ jobs:
         run: python3 scripts/audit_repo.py
 
       - name: Lint Python with ruff
-        run: ruff check scripts tests
+        run: ruff check lume_core scripts tests
 
       - name: Run full pytest suite
         run: python3 -m pytest -q

@@ -31,6 +31,7 @@ import math
 import random
 import re
 import sqlite3
+import sys
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -2439,7 +2440,11 @@ def run_challenger_eval(
     """M1b-4: Evaluates a staged challenger JSON artifact against the active Champion without mutating models/."""
     if not challenger_path.exists():
         raise FileNotFoundError(f"Challenger artifact not found: {challenger_path}")
-    art = json.loads(challenger_path.read_text(encoding="utf-8"))
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    from lume_core.artifacts import load_model_artifact
+
+    art = load_model_artifact(challenger_path)
     mid = challenger_id or str(art.get("model_version") or challenger_path.stem)
     ref_lb = json.loads(LEADERBOARD_JSON.read_text(encoding="utf-8")) if LEADERBOARD_JSON.exists() else {}
     ref_id = str(ref_lb.get("active_champion") or "lume-farol-3.1")
@@ -2526,6 +2531,7 @@ def main() -> int:
     parser.add_argument("--verify-gates", action="store_true", help="Exit non-zero if any promotion gate fails.")
     parser.add_argument("--challenger", type=Path, default=None, help="Optional staged challenger JSON to evaluate side-by-side against active Champion.")
     parser.add_argument("--challenger-id", type=str, default=None, help="Optional model ID override for --challenger.")
+    parser.add_argument("--sync-readme", action="store_true", help="Auto-sync README.md tables from registry.json & leaderboard.json.")
     args = parser.parse_args()
 
     if args.challenger is not None:
@@ -2536,6 +2542,12 @@ def main() -> int:
         return 0
 
     lb = run_prismbench(seed=args.seed, save_outputs=not args.no_save)
+    if args.sync_readme and not args.no_save:
+        if str(PROJECT_ROOT) not in sys.path:
+            sys.path.insert(0, str(PROJECT_ROOT))
+        from lume_core.readme_sync import sync_readme
+
+        sync_readme(write=True)
     compact = {
         "benchmark_version": lb["benchmark_version"],
         "elapsed_sec": lb["elapsed_sec"],
