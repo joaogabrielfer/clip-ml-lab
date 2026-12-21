@@ -430,6 +430,7 @@ try:
         layer_frac: float = -1.0,
         pooling: str = "auto",
         force_rebuild: bool = False,
+        out_prefix: str = "cloud",
     ) -> None:
         import io
         import json
@@ -448,8 +449,8 @@ try:
 
         slug = model_slug(model)
         data_dir = PROJECT_ROOT / "data"
-        full_path = data_dir / f"cloud_{slug}_embeddings.npz"
-        hook_path = data_dir / f"cloud_{slug}_hook_embeddings.npz"
+        full_path = data_dir / f"{out_prefix}_{slug}_embeddings.npz"
+        hook_path = data_dir / f"{out_prefix}_{slug}_hook_embeddings.npz"
 
         existing_full: dict[str, np.ndarray] = {}
         existing_hook: dict[str, np.ndarray] = {}

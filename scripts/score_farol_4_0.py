@@ -79,6 +79,7 @@ def score_record_farol_4_from_features(
     feats: dict[str, Any],
     *,
     scoring_profile: str | None = None,
+    av_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Pure-CPU scoring given pre-extracted Farol 4.0 features (unit-testable with zero GPU!)."""
     cfg = artifact["extraction_config"]
@@ -123,7 +124,34 @@ def score_record_farol_4_from_features(
         "survival": 0.0,
         "taste": 0.0,
         "br_gen": 0.0,
+        "distill_k": 0.0,
+        "distill_kl": 0.0,
+        "ext_distill_k": 0.0,
+        "av_physical": 0.0,
     }
+    if heads.get("distill_kernel") and "distill_k" in norms:
+        comps["distill_k"] = _z(_predict_kernel_one(heads["distill_kernel"], xhb), norms["distill_k"])
+    if heads.get("distill_kl_ridge") and "distill_kl" in norms:
+        # Concatenated student representation: [viral_k, hook_body_k, compact, distill_k, x_compact]
+        x_kl = np.concatenate([
+            np.array([comps["viral_k"], comps["hook_body_k"], comps["compact"], comps["distill_k"]], dtype=np.float64),
+            x_compact,
+        ])
+        comps["distill_kl"] = _z(_predict_std_ridge_one(heads["distill_kl_ridge"], x_kl), norms["distill_kl"])
+    if heads.get("ext_distill_kernel") and "ext_distill_k" in norms:
+        ext_lks = list((heads.get("ext_distill_meta") or {}).get("layer_keys") or layer_keys)
+        x_ext = np.concatenate([_l2_norm_1d(np.asarray(layers[lk], dtype=np.float64)) for lk in ext_lks])
+        comps["ext_distill_k"] = _z(_predict_kernel_one(heads["ext_distill_kernel"], x_ext), norms["ext_distill_k"])
+    if av_metrics and heads.get("av_physical_ridge") and "av_physical" in norms:
+        av_names = list((heads.get("av_physical_meta") or {}).get("feature_names") or [])
+        pros = av_metrics.get("prosody") if isinstance(av_metrics.get("prosody"), dict) else {}
+        av_vec = np.array([
+            np.nan if (av_metrics.get(fn) if av_metrics.get(fn) is not None else pros.get(fn)) is None
+            else float(av_metrics.get(fn) if av_metrics.get(fn) is not None else pros.get(fn))
+            for fn in av_names
+        ], dtype=np.float64)
+        if av_vec.size == len(av_names) and av_vec.size > 0:
+            comps["av_physical"] = _z(_predict_std_ridge_one(heads["av_physical_ridge"], av_vec), norms["av_physical"])
     if heads.get("bateia_core") and "bateia_core" in norms:
         bc = heads["bateia_core"]
         b_vals = [
@@ -167,6 +195,10 @@ def score_record_farol_4_from_features(
     prof = artifact["profiles"][prof_name]
     bw = prof["blend_weights"]
     raw_score = sum(float(w) * comps.get(k, 0.0) for k, w in bw.items())
+    # Stage-2 optional L2-shrunk audiovisual physical scalar fusion (0.0 in Stage-1 when av_metrics is None)
+    av_blend_w = float((heads.get("av_physical_meta") or {}).get("stage2_blend_weight") or 0.0)
+    if av_metrics and av_blend_w > 0.0 and "av_physical" not in bw:
+        raw_score = (1.0 - av_blend_w) * raw_score + av_blend_w * comps["av_physical"]
 
     cal = prof["calibration"]
     oof_s = cal["oof_sorted_scores"]
