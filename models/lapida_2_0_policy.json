@@ -1,0 +1,53 @@
+{
+  "model_id": "lume-lapida-2.0",
+  "updated_at_utc": "2026-12-21T17:44:47+00:00",
+  "n_mature_clips_analyzed": 306,
+  "n_studio_5s_clips": 46,
+  "nli_gate_config": {
+    "min_entailment_score": 0.45,
+    "block_invented_numbers": true,
+    "block_magnitude_swap": true,
+    "block_ungrounded_entities": true,
+    "block_polarity_contradiction": true
+  },
+  "mipro_empirical_lifts": {
+    "ideal_len_5_9": {
+      "n_true": 228,
+      "n_false": 78,
+      "log_views_lift": 0.5583,
+      "ret_5s_lift_pp": -0.12
+    },
+    "has_question": {
+      "n_true": 117,
+      "n_false": 189,
+      "log_views_lift": 0.0664,
+      "ret_5s_lift_pp": -1.94
+    },
+    "has_number": {
+      "n_true": 46,
+      "n_false": 260,
+      "log_views_lift": -0.3765,
+      "ret_5s_lift_pp": 1.08
+    },
+    "has_contrast": {
+      "n_true": 21,
+      "n_false": 285,
+      "log_views_lift": -0.5122,
+      "ret_5s_lift_pp": null
+    }
+  },
+  "mipro_pt_directives": [
+    "Mantenha entre 5 e 9 palavras curtas e diretas (linguagem falada natural de PT-BR).",
+    "Ancore 100% das entidades, números e magnitudes (mil/milhões/bilhões) literalmente na transcrição.",
+    "Inclua pelo menos 2 variantes como pergunta direta e específica que convide resposta nos comentários.",
+    "Proibido verbos sensacionalistas inventados ('confessa', 'destrói', 'revela') ou clichês de IA."
+  ],
+  "nli_benchmark": {
+    "n_real_titles": 322,
+    "real_title_pass_rate": 0.6211,
+    "n_verified_grounded": 76,
+    "verified_grounded_pass_rate": 1.0,
+    "n_adversarial": 320,
+    "adversarial_block_rate": 1.0
+  }
+}

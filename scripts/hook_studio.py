@@ -30,6 +30,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from lapida_2_0 import POLICY_OUT_PATH as LAPIDA2_POLICY_PATH, check_nli_entailment_gate
 from scan_transcript import load_used_windows, scan_episode
 from score_candidates import DEFAULT_MODEL, build_candidate_from_args, load_model, score_record
 from stylometry import NUM_RE, parse_srt_or_vtt
@@ -153,27 +154,11 @@ def extract_numbers(text: str) -> set[str]:
 
 
 def check_anti_reward_hacking(title: str, transcript: str, overlap: float | None) -> tuple[bool, list[str]]:
-    """Hard editorial guardrails: blocks hallucinated numbers, AI-slop cliches, and zero-overlap clickbait."""
-    reasons: list[str] = []
-    tl = (title or "").strip().lower()
-    if not tl or len(tl) < 8:
-        reasons.append("title_too_short")
-    if len(title or "") > 95:
-        reasons.append("title_too_long")
-    if any(slop in tl for slop in AI_SLOP_PHRASES):
-        reasons.append("ai_slop_cliche")
-    if title.count("!") >= 3 or title.count("?") >= 3:
-        reasons.append("excessive_punctuation")
-
-    title_nums = extract_numbers(title)
-    trans_nums = extract_numbers(transcript)
-    invented_nums = sorted(n for n in title_nums if n not in trans_nums)
-    if invented_nums:
-        reasons.append(f"invented_number_not_in_transcript:{','.join(invented_nums)}")
-
-    if overlap is not None and overlap < 0.20:
+    """Hard editorial guardrails + Lapida 2.0 NLI entailment gate (blocks hallucinated numbers/entities/slop)."""
+    nli = check_nli_entailment_gate(title, transcript, min_entailment_score=0.35)
+    reasons = list(nli["reasons"])
+    if overlap is not None and overlap < 0.20 and not any(r.startswith("low_nli_entailment") for r in reasons):
         reasons.append(f"low_factual_overlap:{overlap:.2f}")
-
     return len(reasons) == 0, reasons
 
 
@@ -208,6 +193,15 @@ def run_rewrite_best_of_n(
             f"TRANSCRIPT:\n{excerpt}"
         )
     else:
+        mipro_block = ""
+        if LAPIDA2_POLICY_PATH.exists():
+            try:
+                pol = json.loads(LAPIDA2_POLICY_PATH.read_text(encoding="utf-8"))
+                dirs = pol.get("mipro_pt_directives") or []
+                if dirs:
+                    mipro_block = "\nDIRETRIZES EMPÍRICAS (Lapida 2.0 MIPROv2):\n" + "\n".join(f"- {d}" for d in dirs[:5]) + "\n"
+            except Exception:
+                pass
         prompt = (
             f"Você é um editor experiente de cortes virais curtos (TikTok / YouTube Shorts) em português do Brasil.\n"
             f"Leia esta transcrição de um corte de {duration_sec:.0f} segundos e crie {n_variants} títulos de capa naturais, diretos e humanos em PT-BR.\n"
@@ -216,7 +210,7 @@ def run_rewrite_best_of_n(
             f"- Use APENAS fatos, termos e números que realmente aparecem na transcrição (NUNCA invente números ou nomes).\n"
             f"- PROIBIDO clichês com cara de IA ('Você não vai acreditar', 'Descubra como', 'O segredo que', 'Chocante').\n"
             f"- Prefira linguagem falada/concreta, perguntas diretas ou contraste real (evite jargão burocrático seco).\n"
-            f"- Dê também 1 dica curta sobre o corte dos primeiros 3 segundos.\n"
+            f"- Dê também 1 dica curta sobre o corte dos primeiros 3 segundos.{mipro_block}\n"
             f'Retorne estritamente JSON válido: {{"titles": ["..."], "opening_cut_tip": "..."}}\n\n'
             f"TRANSCRIÇÃO:\n{excerpt}"
         )
@@ -318,7 +312,7 @@ def run_rewrite_best_of_n(
 
     return {
         "mode": "best_of_n_rewrite",
-        "studio_version": "lume-lapida-1.2",
+        "studio_version": "lume-lapida-2.0",
         "llm_model": llm_used,
         "ranker_version": reranker_used,
         "latency_sec": elapsed,

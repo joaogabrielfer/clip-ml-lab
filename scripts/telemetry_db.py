@@ -199,6 +199,34 @@ CREATE TABLE IF NOT EXISTS channel_audience_analytics (
     PRIMARY KEY (channel_id, observed_date, window_days)
 );
 
+-- M5 Passive Causal Experiment Wiring (W3 CUPED Edit Experiments + W1/W3/W4 Flags)
+CREATE TABLE IF NOT EXISTS edit_experiments (
+    clip_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL DEFAULT 'primary',
+    experiment_name TEXT NOT NULL DEFAULT 'w3_edit_technique_v1',
+    assigned_at_utc TEXT NOT NULL,
+    arm TEXT NOT NULL,
+    propensity REAL NOT NULL,
+    technique_tag TEXT,
+    farol_pre_edit_score REAL,
+    timeline_dsl_valid INTEGER,
+    status TEXT NOT NULL DEFAULT 'assigned',
+    notes TEXT,
+    PRIMARY KEY (clip_id, experiment_name)
+);
+
+CREATE TABLE IF NOT EXISTS causal_experiment_flags (
+    flag_id TEXT PRIMARY KEY,
+    track TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL DEFAULT 'primary',
+    assigned_at_utc TEXT NOT NULL,
+    arm TEXT NOT NULL,
+    propensity REAL NOT NULL,
+    covariate_json TEXT,
+    metadata_json TEXT
+);
+
 -- Prism Judge (human-in-the-loop judging). Comment text is never copied here: reply/comment items keep
 -- pointers (comment_id / draft_id / candidate index) into data/comments_telemetry.db.
 CREATE TABLE IF NOT EXISTS judge_items (

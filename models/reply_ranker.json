@@ -1,8 +1,13 @@
 {
-  "model_version": "prism-reply-ranker-1.0",
-  "trained_at_utc": "2026-12-19T14:56:42+00:00",
+  "model_version": "lume-faisca-ranker-2.0-dpo",
+  "trained_at_utc": "2026-12-21T17:48:03+00:00",
   "promoted": true,
-  "l2_lambda": 15.0,
+  "dpo_config": {
+    "feature_set": "base19",
+    "lam_base": 5.0,
+    "lam_kl": 100.0,
+    "beta": 1.5
+  },
   "features": [
     "len_ideal_bell",
     "log_chars",
@@ -67,25 +72,25 @@
     0.322628
   ],
   "coef": [
-    0.264644,
-    -0.409167,
-    0.080969,
-    0.689975,
-    0.265266,
-    -0.046276,
-    -0.259726,
-    -0.058794,
-    -0.127553,
-    -0.161006,
-    -0.051883,
-    0.112107,
-    -0.039463,
-    -0.038618,
-    -0.25605,
-    0.058423,
-    -0.145267,
-    -0.025713,
-    -0.194612
+    0.229779,
+    -0.590269,
+    0.10056,
+    0.757106,
+    0.310384,
+    -0.047509,
+    -0.258579,
+    -0.085048,
+    -0.168949,
+    -0.091724,
+    -0.108037,
+    0.122199,
+    -0.050917,
+    -0.099784,
+    -0.262553,
+    0.065749,
+    0.02191,
+    -0.014739,
+    -0.195403
   ],
   "intercept": 0.0,
   "metrics": {
@@ -93,89 +98,103 @@
     "n_pairs_engagement": 1936,
     "n_pairs_owner": 51,
     "n_groups": 96,
-    "oof_acc_all": 0.6004,
-    "oof_acc_engagement": 0.5981,
-    "oof_acc_owner": 0.6863,
+    "oof_acc_all": 0.5979,
+    "oof_acc_engagement": 0.594,
+    "oof_acc_owner": 0.7451,
+    "baseline_v1_owner_oof": 0.6863,
+    "owner_oof_gain_vs_v1": 0.0588,
     "baseline_heuristic_all": 0.5896,
     "baseline_heuristic_engagement": 0.5896,
-    "baseline_heuristic_owner": 0.5882
+    "baseline_heuristic_owner": 0.5882,
+    "beats_m5_owner_gate": true
   },
   "top_weights": [
     {
       "feature": "word_count_log",
-      "coef": 0.69
+      "coef": 0.7571
     },
     {
       "feature": "log_chars",
-      "coef": -0.4092
+      "coef": -0.5903
     },
     {
       "feature": "lowercase_start",
-      "coef": 0.2653
-    },
-    {
-      "feature": "len_ideal_bell",
-      "coef": 0.2646
-    },
-    {
-      "feature": "single_sentence",
-      "coef": -0.2597
+      "coef": 0.3104
     },
     {
       "feature": "has_emoji",
-      "coef": -0.2561
+      "coef": -0.2626
+    },
+    {
+      "feature": "single_sentence",
+      "coef": -0.2586
+    },
+    {
+      "feature": "len_ideal_bell",
+      "coef": 0.2298
     },
     {
       "feature": "question_x_direct",
-      "coef": -0.1946
-    },
-    {
-      "feature": "generic_template",
-      "coef": -0.161
-    },
-    {
-      "feature": "prov_x_specific_q",
-      "coef": -0.1453
+      "coef": -0.1954
     },
     {
       "feature": "specific_question",
-      "coef": -0.1276
+      "coef": -0.1689
     },
     {
       "feature": "parrots_parent",
-      "coef": 0.1121
-    },
-    {
-      "feature": "too_long_gt95",
-      "coef": 0.081
-    },
-    {
-      "feature": "has_question",
-      "coef": -0.0588
-    },
-    {
-      "feature": "has_laughter",
-      "coef": 0.0584
+      "coef": 0.1222
     },
     {
       "feature": "parent_topic_overlap",
-      "coef": -0.0519
+      "coef": -0.108
+    }
+  ],
+  "sweep_top5": [
+    {
+      "feature_set": "base19",
+      "lam_base": 5.0,
+      "lam_kl": 100.0,
+      "beta": 1.5,
+      "oof_owner": 0.7451,
+      "oof_eng": 0.594,
+      "oof_all": 0.5979
     },
     {
-      "feature": "no_final_period",
-      "coef": -0.0463
+      "feature_set": "base19",
+      "lam_base": 5.0,
+      "lam_kl": 40.0,
+      "beta": 0.75,
+      "oof_owner": 0.7255,
+      "oof_eng": 0.5914,
+      "oof_all": 0.5949
     },
     {
-      "feature": "casual_ptbr",
-      "coef": -0.0395
+      "feature_set": "base19",
+      "lam_base": 5.0,
+      "lam_kl": 100.0,
+      "beta": 0.75,
+      "oof_owner": 0.7255,
+      "oof_eng": 0.5976,
+      "oof_all": 0.6009
     },
     {
-      "feature": "formal_robotic",
-      "coef": -0.0386
+      "feature_set": "base19",
+      "lam_base": 5.0,
+      "lam_kl": 100.0,
+      "beta": 1.0,
+      "oof_owner": 0.7255,
+      "oof_eng": 0.5971,
+      "oof_all": 0.6004
     },
     {
-      "feature": "humor_x_banter",
-      "coef": -0.0257
+      "feature_set": "base19",
+      "lam_base": 15.0,
+      "lam_kl": 100.0,
+      "beta": 0.75,
+      "oof_owner": 0.7059,
+      "oof_eng": 0.5945,
+      "oof_all": 0.5974
     }
   ]
 }
