@@ -5,6 +5,11 @@
 
 ---
 
+> **Corrections (same day, found while re-extracting features; details in `farol4-features-prosody-20261221.md`):**
+> 1. Shadow Mode did **not** populate Track W2, and a bad import in the same commit stopped the warm GPU worker from starting at all. Zero `Farol 4.0` rows were logged. Fixed now.
+> 2. "Episode-grouped" Block-LOO was a no-op on own clips (it read a missing field, giving 306 groups instead of 99 episodes). Fixed now; numbers below are from the ungrouped version.
+> 3. The surprisal slice dropped the first spoken token on 834/837 clips, and the cached features used for the numbers below predated the slice fix.
+
 ## 1. `Lume Farol 4.0.1` — Zero-Leakage Post-Fix Results (`recomputed_from_raw: true`)
 
 Fixes applied in `scripts/train_lume_farol_4_0.py`, `scripts/train_lume_farol_4_0_distilled.py`, `scripts/score_farol_4_0.py`, `scripts/extract_farol4_features.py`, `scripts/modal_extract_farol4.py`, `scripts/lume_worker.py`, and `scripts/prism_bench.py`:

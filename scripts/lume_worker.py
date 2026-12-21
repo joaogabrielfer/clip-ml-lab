@@ -29,14 +29,14 @@ from typing import Any
 
 from prediction_tracker import log_prediction
 from score_v2_0 import PROBE_PATH, load_v2_0_scorer, score_record_v2_0
-from storage_guard import DATA_DIR, PROJECT_ROOT
+from storage_guard import PROJECT_ROOT
 from stylometry import duration_bucket, extract_stylometry
 
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 from lume_core.artifacts import load_model_artifact
 
-DEFAULT_FAROL4_SHADOW_PATH = DATA_DIR / "challengers" / "lume_farol_4_0.json"
+DEFAULT_FAROL4_SHADOW_PATH = PROJECT_ROOT / "data" / "challengers" / "lume_farol_4_0.json"
 
 DEFAULT_PORT = 8766
 MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB safety cap against oversize payloads
@@ -95,10 +95,10 @@ class WorkerState:
                 print(f"[lume-worker] Warning: failed to load Farol 4.0 shadow artifact {sp}: {exc}", flush=True)
         if (self.is_farol4_primary or self.shadow_artifact is not None) and self.full_lm is not None:
             try:
-                from extract_farol4_features import _get_yes_no_tensors
+                from farol4_forward import get_yes_no_tensors
 
                 dev = next(self.full_lm.parameters()).device
-                self.shadow_yes_no = _get_yes_no_tensors(self.tokenizer, dev)
+                self.shadow_yes_no = get_yes_no_tensors(self.tokenizer, dev)
             except Exception:
                 self.shadow_yes_no = None
 
@@ -198,12 +198,9 @@ class WorkerState:
                 )
             else:
                 out = score_record_v2_0(self.artifact, self.backbone, self.tokenizer, rec, scoring_profile=scoring_profile)
-                # Passive Farol 4.0 Shadow Mode on packaged clips (or explicit shadow_farol4=true) to build Track W2!
-                run_shadow = (
-                    self.shadow_artifact is not None
-                    and self.full_lm is not None
-                    and (payload.get("shadow_farol4") or payload.get("log_prediction") or (clip_id not in ("", "candidate")))
-                )
+                # Track W2: passive Farol 4.0 scoring for clips being packaged. Opt-in per request, because Propose,
+                # Veio and Lapida also send clip ids for dozens of windows/titles that will never be published.
+                run_shadow = self.full_lm is not None and (payload.get("shadow_farol4") or payload.get("log_prediction"))
                 if run_shadow and self.shadow_artifact is not None:
                     try:
                         from score_farol_4_0 import score_record_farol_4
@@ -217,12 +214,17 @@ class WorkerState:
                             yes_no_tensors=self.shadow_yes_no,
                         )
                     except Exception as exc:
-                        shadow_out = {"error": str(exc)}
+                        # Never break the Champion response, but never hide it either: a silent failure here
+                        # looks exactly like "no packaged clips yet" in Track W2.
+                        shadow_out = {"error": f"{type(exc).__name__}: {exc}"}
+                        print(f"[lume-worker] Farol 4.0 shadow failed for {clip_id}: {shadow_out['error']}", flush=True)
             self.requests_served += 1
 
         out["latency_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
         out["via_warm_worker"] = True
-        if shadow_out is not None and "error" not in shadow_out:
+        if shadow_out is not None and "error" in shadow_out:
+            out["shadow_farol_4"] = shadow_out
+        elif shadow_out is not None:
             out["shadow_farol_4"] = {
                 "model_version": shadow_out["model_version"],
                 "viral_score_0_100": shadow_out["viral_score_0_100"],

@@ -15,9 +15,14 @@ from typing import Any
 import numpy as np
 
 DEFAULT_MAX_TRANSCRIPT_CHARS = 2400
-DEFAULT_MAX_LEN = 768
+# Token budget for the clip-card prefix (2400 chars of PT-BR needs <=~880 tokens, so nothing is cut today).
+DEFAULT_MAX_LEN = 1024
 DEFAULT_HOOK_MAX_LEN = 192
 DEFAULT_LAYER_FRACS: tuple[float, ...] = (0.60, 0.70, 0.80)
+FULL_PROMPT_HEADER = (
+    "Analyze the viral hook, narrative escalation, debate polarity, emotional stakes, "
+    "and payoff of this short-form clip:\n"
+)
 PROMPT_EOL_SUFFIX = "\nResumo do potencial viral em uma palavra:"
 CONTENT_ONLY_NOTE = "(Sem título definido ainda — avalie apenas o conteúdo falado.)"
 RUBRIC_SYSTEM_PREFIX = "Você é um editor rigoroso de cortes virais curtos em PT-BR."
@@ -150,18 +155,18 @@ def build_farol4_card(
     return "\n".join(lines)
 
 
-def build_farol4_full_prompt(
+def build_farol4_prefix(
     rec: dict[str, Any],
     *,
     max_transcript_chars: int = DEFAULT_MAX_TRANSCRIPT_CHARS,
     include_title: bool = True,
-    suffix: str = PROMPT_EOL_SUFFIX,
-) -> str:
-    return (
-        "Analyze the viral hook, narrative escalation, debate polarity, emotional stakes, and payoff of this short-form clip:\n"
-        + build_farol4_card(rec, max_transcript_chars=max_transcript_chars, include_title=include_title)
-        + suffix
-    )
+) -> tuple[str, int]:
+    """Header + clip card read by the PromptEOL and surprisal features, plus the transcript's char offset."""
+    card = build_farol4_card(rec, max_transcript_chars=max_transcript_chars, include_title=include_title)
+    prefix = FULL_PROMPT_HEADER + card
+    # The transcript is always the last card line and never contains newlines (whitespace is collapsed).
+    marker = "\nTranscript: "
+    return prefix, prefix.rindex(marker) + len(marker)
 
 
 def build_farol4_hook_prompt(
@@ -184,22 +189,34 @@ def build_farol4_hook_prompt(
     )
 
 
+def _rubric_prefix(card: str) -> str:
+    return f"{RUBRIC_SYSTEM_PREFIX}\n{card}\n\n"
+
+
 def build_rubric_prefix(
     rec: dict[str, Any],
     *,
     max_transcript_chars: int = DEFAULT_MAX_TRANSCRIPT_CHARS,
     include_title: bool = True,
 ) -> str:
-    card = build_farol4_card(rec, max_transcript_chars=max_transcript_chars, include_title=include_title)
-    return f"{RUBRIC_SYSTEM_PREFIX}\n{card}\n\n"
+    """Rubric card under its own PT-BR editor role.
+
+    Kept separate from `build_farol4_prefix` on purpose: asking the questions behind the English analysis
+    header saves one prefill but dropped rubric-only accuracy from 63.1% to 53.5% (n=306, episode Block-LOO).
+    """
+    return _rubric_prefix(build_farol4_card(rec, max_transcript_chars=max_transcript_chars, include_title=include_title))
 
 
-def build_rubric_suffix(question: str) -> str:
+def build_rubric_branch(question: str) -> str:
     return f"Pergunta: {question}\n{RUBRIC_ANSWER_CUE}"
 
 
 def build_null_clip_card() -> str:
     return "Duration: 60s | Lang: PT\nTitle: Sem título\nOpening 5s: \nTranscript: ."
+
+
+def build_null_rubric_prefix() -> str:
+    return _rubric_prefix(build_null_clip_card())
 
 
 def calibrate_rubric_logits(
@@ -285,7 +302,7 @@ def expected_meta(
     include_title: bool = True,
 ) -> dict[str, Any]:
     return {
-        "schema_version": "farol4-alpha-v1",
+        "schema_version": "farol4-packed-v3",
         "model_id": model_id,
         "max_transcript_chars": int(max_transcript_chars),
         "max_len": int(max_len),

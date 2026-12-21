@@ -2,9 +2,9 @@
 """Extract & incrementally cache isolated Lume Farol 4.0-alpha local Qwen3-4B features.
 
 Strictly isolated from Champion Farol 3.1 caches (`data/qwen3_4b_*.npz`). Writes:
-  1. `data/farol4_qwen3_4b_layers.npz`   — PromptEOL hidden states at 0.60L/0.70L/0.80L + hook_l70 (max_len=768, 2400 chars)
+  1. `data/farol4_qwen3_4b_layers.npz`   — PromptEOL hidden states at 0.60L/0.70L/0.80L + hook_l70 (2400 chars)
   2. `data/farol4_surprisal.npz`         — 18-dim token-level S(t)/H(t) surprisal/entropy curve from the SAME forward pass
-  3. `data/farol4_rubric_calibrated.json`— 6-dim rubric logits via shared past_key_values KV-cache + stripped cue + null-clip calibration
+  3. `data/farol4_rubric_calibrated.json`— 6-dim rubric logits with all questions packed in one forward (`farol4_forward.py`) + null-clip calibration
 
 Also supports `--content-only` (for pre-Lapida Propose 2.0) and `--benchmark-latency` (20-clip speedup vs Farol 3.1).
 """
@@ -12,7 +12,6 @@ Also supports `--content-only` (for pre-Lapida Propose 2.0) and `--benchmark-lat
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import os
 import sys
@@ -22,25 +21,8 @@ from typing import Any
 
 import numpy as np
 
-from farol4_features_core import (
-    DEFAULT_HOOK_MAX_LEN,
-    DEFAULT_LAYER_FRACS,
-    DEFAULT_MAX_LEN,
-    DEFAULT_MAX_TRANSCRIPT_CHARS,
-    PROMPT_EOL_SUFFIX,
-    RUBRIC_DIMS_6,
-    build_farol4_full_prompt,
-    build_farol4_hook_prompt,
-    build_null_clip_card,
-    build_rubric_prefix,
-    build_rubric_suffix,
-    calibrate_rubric_logits,
-    check_json_meta_compatible,
-    check_npz_meta_compatible,
-    compute_surprisal_features,
-    expected_meta,
-    logit_to_prob,
-)
+from farol4_features_core import check_json_meta_compatible, check_npz_meta_compatible, expected_meta
+from farol4_forward import extract_single_clip_farol4, get_yes_no_tensors, score_null_rubric
 from prism_bench import DATA_DIR, PROJECT_ROOT, _load_jsonl, _load_own_mature
 
 DEFAULT_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
@@ -48,10 +30,6 @@ LAYERS_CACHE = DATA_DIR / "farol4_qwen3_4b_layers.npz"
 SURPRISAL_CACHE = DATA_DIR / "farol4_surprisal.npz"
 RUBRIC_CACHE = DATA_DIR / "farol4_rubric_calibrated.json"
 BR_LEFT_JSONL = DATA_DIR / "viral_br_left_public.jsonl"
-
-
-def _select_layer_indices(n_states: int, fracs: tuple[float, ...]) -> list[int]:
-    return [max(1, min(n_states - 1, round(f * (n_states - 1)))) for f in fracs]
 
 
 def _load_br_left_records() -> list[dict[str, Any]]:
@@ -68,206 +46,6 @@ def _load_br_left_records() -> list[dict[str, Any]]:
             r["duration_sec"] = float((r.get("production") or {}).get("duration_sec") or r.get("duration") or 0.0)
         out.append(r)
     return out
-
-
-def _get_yes_no_tensors(tokenizer: Any, device: Any) -> tuple[Any, Any]:
-    import torch
-
-    yes_raw = []
-    for s in ("Sim", "SIM", "Yes", "YES", " Sim", " Yes"):
-        ids = tokenizer.encode(s, add_special_tokens=False)
-        if ids:
-            yes_raw.append(ids[0])
-    no_raw = []
-    for s in ("Não", "Nao", "NÃO", "No", "NO", " Não", " Nao", " No"):
-        ids = tokenizer.encode(s, add_special_tokens=False)
-        if ids:
-            no_raw.append(ids[0])
-    # Deduplicate overlapping tokens defensively
-    yes_set = set(yes_raw)
-    no_set = set(no_raw)
-    overlap = yes_set & no_set
-    yes_ids = sorted(yes_set - overlap)
-    no_ids = sorted(no_set - overlap)
-    return torch.tensor(yes_ids, device=device), torch.tensor(no_ids, device=device)
-
-
-def extract_single_clip_farol4(
-    model: Any,
-    tokenizer: Any,
-    rec: dict[str, Any],
-    yes_t: Any,
-    no_t: Any,
-    *,
-    null_logits: dict[str, float] | None = None,
-    layer_fracs: tuple[float, ...] = DEFAULT_LAYER_FRACS,
-    max_transcript_chars: int = DEFAULT_MAX_TRANSCRIPT_CHARS,
-    max_len: int = DEFAULT_MAX_LEN,
-    hook_max_len: int = DEFAULT_HOOK_MAX_LEN,
-    include_title: bool = True,
-    skip_rubric: bool = False,
-) -> dict[str, Any]:
-    """Extracts 0.60L/0.70L/0.80L PromptEOL vectors, hook_l70, 18-dim S(t)/H(t), and KV-cached calibrated rubric."""
-    import torch
-
-    backbone = model.model
-    dev = next(backbone.parameters()).device
-
-    # 1. SINGLE full forward pass with hidden_states + logits -> layers + surprisal/entropy!
-    full_prompt = build_farol4_full_prompt(
-        rec, max_transcript_chars=max_transcript_chars, include_title=include_title
-    )
-    inp = tokenizer(full_prompt, return_tensors="pt", truncation=True, max_length=max_len).to(dev)
-    with torch.no_grad():
-        out = model(**inp, use_cache=False, output_hidden_states=True)
-        hs = out.hidden_states
-        l_idxs = _select_layer_indices(len(hs), layer_fracs)
-        layer_vecs: dict[str, np.ndarray] = {}
-        for f, idx in zip(layer_fracs, l_idxs):
-            v = hs[idx][0, -1, :].float()
-            v = v / v.norm().clamp(min=1e-8)
-            tag = f"l{int(round(f * 100))}"
-            layer_vecs[tag] = v.cpu().numpy().astype(np.float32)
-
-        # Compute token-level surprisal S(t) and predictive entropy H(t) strictly on the TRANSCRIPT span
-        # (excludes static English prompt header/metadata and Portuguese PromptEOL suffix!)
-        seq_len = int(inp["input_ids"].shape[1])
-        if seq_len >= 6:
-            logits_shift = out.logits[0, :-1, :].float()  # [T-1, V]
-            targets = inp["input_ids"][0, 1:]             # [T-1]
-            t_start = 0
-            t_end = seq_len - 1
-            if "Transcript: " in full_prompt:
-                hdr = full_prompt.split("Transcript: ", 1)[0] + "Transcript: "
-                t_start = max(0, len(tokenizer.encode(hdr, add_special_tokens=True)) - 1)
-            if full_prompt.endswith(PROMPT_EOL_SUFFIX):
-                body_no_suf = full_prompt[: -len(PROMPT_EOL_SUFFIX)]
-                t_end = min(seq_len - 1, max(t_start + 1, len(tokenizer.encode(body_no_suf, add_special_tokens=True)) - 1))
-            if t_end - t_start < 4:
-                t_start, t_end = 0, seq_len - 1
-
-            ls_span = logits_shift[t_start:t_end]
-            tg_span = targets[t_start:t_end]
-            lse = torch.logsumexp(ls_span, dim=-1)
-            target_logits = ls_span.gather(1, tg_span.unsqueeze(-1)).squeeze(-1)
-            surp = (lse - target_logits).cpu().numpy()
-            ent_chunks = []
-            for s0 in range(0, ls_span.shape[0], 64):
-                sl = ls_span[s0 : s0 + 64]
-                log_p = sl - lse[s0 : s0 + 64].unsqueeze(-1)
-                ent = -(log_p.exp() * log_p).sum(dim=-1)
-                ent_chunks.append(ent.cpu().numpy())
-            ent_arr = np.concatenate(ent_chunks, axis=0)
-            surp_vec = compute_surprisal_features(surp, ent_arr)
-        else:
-            surp_vec = np.zeros(18, dtype=np.float32)
-        del out, hs
-
-    # 2. Opening-5s Hook PromptEOL at 0.70L (short sequence, ~25ms)
-    hook_prompt = build_farol4_hook_prompt(rec, include_title=include_title)
-    hinp = tokenizer(hook_prompt, return_tensors="pt", truncation=True, max_length=hook_max_len).to(dev)
-    with torch.no_grad():
-        hout = backbone(**hinp, use_cache=False, output_hidden_states=True)
-        h_idx = _select_layer_indices(len(hout.hidden_states), (0.70,))[0]
-        hv = hout.hidden_states[h_idx][0, -1, :].float()
-        hv = hv / hv.norm().clamp(min=1e-8)
-        layer_vecs["hook_l70"] = hv.cpu().numpy().astype(np.float32)
-        del hout
-
-    # 3. Shared KV-cache prefix scoring across all 6 rubric dimensions (1 prefix + 6 tiny ~25-tok suffixes!)
-    raw_logits: dict[str, float] = {}
-    if not skip_rubric:
-        prefix = build_rubric_prefix(rec, max_transcript_chars=max_transcript_chars, include_title=include_title)
-        raw_logits = score_rubric_kv_cached(model, tokenizer, prefix, yes_t, no_t, max_prefix_len=max_len - 64)
-
-    cal_logits = calibrate_rubric_logits(raw_logits, null_logits) if raw_logits else {}
-    cal_probs = {k: round(logit_to_prob(v), 5) for k, v in cal_logits.items()} if cal_logits else {}
-    return {
-        "layers": layer_vecs,
-        "surprisal": surp_vec,
-        "rubric_raw_logits": raw_logits,
-        "rubric_cal_logits": cal_logits,
-        "rubric_cal_probs": cal_probs,
-    }
-
-
-def _clone_cache(past: Any) -> Any:
-    """Clones DynamicCache/tuple past_key_values safely across transformers 4.x/5.x."""
-    if hasattr(past, "key_cache") and hasattr(past, "value_cache"):
-        cloned = type(past)()
-        for k, v in zip(past.key_cache, past.value_cache):
-            cloned.key_cache.append(k.clone())
-            cloned.value_cache.append(v.clone())
-        if hasattr(past, "_seen_tokens"):
-            cloned._seen_tokens = past._seen_tokens
-        return cloned
-    if hasattr(past, "layers"):
-        # Transformers 5.x DynamicCache stores Layer objects in .layers
-        return copy.deepcopy(past)
-    return tuple((k.clone(), v.clone()) for k, v in past)
-
-
-def score_rubric_kv_cached(
-    model: Any,
-    tokenizer: Any,
-    prefix: str,
-    yes_t: Any,
-    no_t: Any,
-    *,
-    max_prefix_len: int = 704,
-) -> dict[str, float]:
-    """Runs ONE forward pass on the clip card prefix and reuses `past_key_values` for all 6 rubric questions."""
-    import torch
-
-    dev = next(model.parameters()).device
-    pinp = tokenizer(prefix, return_tensors="pt", truncation=True, max_length=max_prefix_len).to(dev)
-    p_len = int(pinp["input_ids"].shape[1])
-
-    with torch.no_grad():
-        pout = model(**pinp, use_cache=True)
-        base_kv = pout.past_key_values
-        del pout
-
-    scores: dict[str, float] = {}
-    can_crop = bool(hasattr(base_kv, "crop") and getattr(base_kv, "is_croppable", True))
-    for dim_key, question in RUBRIC_DIMS_6:
-        suf = build_rubric_suffix(question)
-        sinp = tokenizer(suf, return_tensors="pt", add_special_tokens=False).to(dev)
-        s_len = int(sinp["input_ids"].shape[1])
-        attn = torch.ones((1, p_len + s_len), dtype=pinp["attention_mask"].dtype, device=dev)
-        cache_pos = torch.arange(p_len, p_len + s_len, dtype=torch.long, device=dev)
-        kv_arg = base_kv if can_crop else _clone_cache(base_kv)
-        with torch.no_grad():
-            try:
-                out = model(
-                    input_ids=sinp["input_ids"],
-                    attention_mask=attn,
-                    past_key_values=kv_arg,
-                    cache_position=cache_pos,
-                    use_cache=True if can_crop else False,
-                )
-            except TypeError:
-                out = model(
-                    input_ids=sinp["input_ids"],
-                    attention_mask=attn,
-                    past_key_values=kv_arg,
-                    use_cache=True if can_crop else False,
-                )
-            logits = out.logits[0, -1, :].float()
-            l_yes = float(torch.logsumexp(logits[yes_t], dim=0).item())
-            l_no = float(torch.logsumexp(logits[no_t], dim=0).item())
-            scores[dim_key] = round(l_yes - l_no, 5)
-            del out
-            if can_crop:
-                # Transformers 5.26+: crop takes negative tokens_to_remove
-                try:
-                    base_kv.crop(-s_len)
-                except ValueError:
-                    base_kv.crop(p_len)
-            else:
-                del kv_arg
-    del base_kv
-    return scores
 
 
 def _load_layers_npz(path: Path) -> dict[str, dict[str, np.ndarray]]:
@@ -414,14 +192,13 @@ def main() -> int:
         dtype=torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else torch.float16,
     )
     model.eval()
-    yes_t, no_t = _get_yes_no_tensors(tok, model.device)
+    yes_t, no_t = get_yes_no_tensors(tok, model.device)
     print(f"[farol4-extract] Model loaded in {time.perf_counter() - t_load:.1f}s (yes={len(yes_t)}, no={len(no_t)})", flush=True)
 
     # Empty-clip null-logit calibration baseline (eliminates Yes/No prior skew!)
     null_logits: dict[str, float] = rubric_obj.get("null_logits") or {}
     if not args.skip_rubric and (not null_logits or args.force_rebuild or args.benchmark_latency > 0):
-        null_prefix = f"Você é um editor rigoroso de cortes virais curtos em PT-BR.\n{build_null_clip_card()}\n\n"
-        null_logits = score_rubric_kv_cached(model, tok, null_prefix, yes_t, no_t, max_prefix_len=256)
+        null_logits = score_null_rubric(model, tok, yes_t, no_t)
         rubric_obj["null_logits"] = null_logits
         print(f"[farol4-extract] Null-clip baseline logits: {null_logits}", flush=True)
 
@@ -472,14 +249,14 @@ def main() -> int:
         "benchmark_mode": args.benchmark_latency > 0,
     }
     if args.benchmark_latency > 0 and args.compare_farol3:
-        from score_v2_0 import PROBE_PATH, score_record_v2_0
+        from score_v2_0 import PROBE_PATH, attach_full_causal_lm, score_record_v2_0
 
         if str(PROJECT_ROOT) not in sys.path:
             sys.path.insert(0, str(PROJECT_ROOT))
         from lume_core.artifacts import load_model_artifact
 
         art3 = load_model_artifact(PROBE_PATH)
-        model.model._full_causal_lm = model
+        attach_full_causal_lm(model)
         t3 = time.perf_counter()
         for r in todo:
             score_record_v2_0(art3, model.model, tok, r)

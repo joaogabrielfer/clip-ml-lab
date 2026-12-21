@@ -77,6 +77,8 @@ pub struct FarolRequest {
     pub duration_sec: f64,
     pub lang: String,
     pub log_prediction: bool,
+    /// Also score with the staged Farol 4.0 challenger (Track W2). Only packaging sets this.
+    pub shadow_farol4: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

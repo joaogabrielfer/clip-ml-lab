@@ -17,8 +17,8 @@ from typing import Any
 
 import numpy as np
 
-from extract_farol4_features import _get_yes_no_tensors, extract_single_clip_farol4
 from farol4_features_core import SURPRISAL_FEATURE_NAMES, survival_expected_watch_sec
+from farol4_forward import extract_single_clip_farol4, get_yes_no_tensors
 from stylometry import duration_bucket, extract_stylometry
 
 
@@ -260,10 +260,10 @@ def score_record_farol_4_from_features(
         out["rubric_scores"] = feats["rubric_cal_probs"]
     bcal = artifact.get("breakout_calibration") or {}
     if bcal.get("ge_3k"):
-        p3 = _sigmoid(float(bcal["ge_3k"]["a"]) * raw_score + float(bcal["ge_3k"]["b"]))
+        p3 = _sigmoid(float(bcal["ge_3k"]["slope"]) * raw_score + float(bcal["ge_3k"]["intercept"]))
         out["breakout_prob_3k"] = round(p3, 4)
     if bcal.get("ge_750"):
-        p750 = _sigmoid(float(bcal["ge_750"]["a"]) * raw_score + float(bcal["ge_750"]["b"]))
+        p750 = _sigmoid(float(bcal["ge_750"]["slope"]) * raw_score + float(bcal["ge_750"]["intercept"]))
         out["breakout_prob_750"] = round(p750, 4)
     return out
 
@@ -275,10 +275,11 @@ def score_record_farol_4(
     rec: dict[str, Any],
     *,
     scoring_profile: str | None = None,
+    yes_no_tensors: tuple[Any, Any] | None = None,
 ) -> dict[str, Any]:
     """Full GPU inference entrypoint reusing warm `Qwen3-4B` from `./lume worker`."""
     full_lm = getattr(backbone, "_full_causal_lm", backbone)
-    yes_t, no_t = _get_yes_no_tensors(tokenizer, full_lm.device)
+    yes_t, no_t = yes_no_tensors or get_yes_no_tensors(tokenizer, full_lm.device)
     include_title = scoring_profile != "content_only"
     feats = extract_single_clip_farol4(
         full_lm,

@@ -6,7 +6,7 @@ Privacy & safety invariants (identical to `scripts/modal_teacher.py`):
   - Sends ONLY anonymized clip records (`clip_id`, `duration_sec`, `text` fields).
   - Zero raw video/audio files, zero SQLite databases, zero `.env` secrets uploaded.
   - Uses exact 4-bit NF4 `Qwen/Qwen3-4B-Instruct-2507` + shared `farol4_features_core` /
-    `extract_farol4_features` code so cached vectors match local inference identically.
+    `farol4_forward` code so cached vectors match local inference identically.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ image = (
     )
     .env({"HF_XET_HIGH_PERFORMANCE": "1", "HF_HOME": "/hf-cache"})
     .add_local_file(str(SCRIPTS_DIR / "farol4_features_core.py"), "/app/farol4_features_core.py")
-    .add_local_file(str(SCRIPTS_DIR / "extract_farol4_features.py"), "/app/extract_farol4_features.py")
+    .add_local_file(str(SCRIPTS_DIR / "farol4_forward.py"), "/app/farol4_forward.py")
 )
 
 
@@ -67,7 +67,6 @@ def extract_farol4_remote(
     include_title: bool,
     meta: dict[str, Any],
 ) -> dict[str, Any]:
-    import copy
     import os
     import sys
 
@@ -78,22 +77,7 @@ def extract_farol4_remote(
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
-    from farol4_features_core import (
-        DEFAULT_HOOK_MAX_LEN,
-        DEFAULT_LAYER_FRACS,
-        DEFAULT_MAX_LEN,
-        DEFAULT_MAX_TRANSCRIPT_CHARS,
-        PROMPT_EOL_SUFFIX,
-        RUBRIC_DIMS_6,
-        build_farol4_full_prompt,
-        build_farol4_hook_prompt,
-        build_null_clip_card,
-        build_rubric_prefix,
-        build_rubric_suffix,
-        calibrate_rubric_logits,
-        compute_surprisal_features,
-        logit_to_prob,
-    )
+    from farol4_forward import extract_single_clip_farol4, get_yes_no_tensors, score_null_rubric
 
     t0 = time.perf_counter()
     print(f"[modal-farol4] GPU={torch.cuda.get_device_name(0)} | loading {model_id} (4bit NF4)...", flush=True)
@@ -113,79 +97,8 @@ def extract_farol4_remote(
         dtype=torch.bfloat16,
     )
     model.eval()
-    backbone = model.model
-    dev = next(backbone.parameters()).device
-
-    def _yes_no_tensors():
-        yes_raw = [tok.encode(s, add_special_tokens=False)[0] for s in ("Sim", "SIM", "Yes", "YES", " Sim", " Yes") if tok.encode(s, add_special_tokens=False)]
-        no_raw = [tok.encode(s, add_special_tokens=False)[0] for s in ("Não", "Nao", "NÃO", "No", "NO", " Não", " Nao", " No") if tok.encode(s, add_special_tokens=False)]
-        ys, ns = set(yes_raw), set(no_raw)
-        ov = ys & ns
-        return torch.tensor(sorted(ys - ov), device=dev), torch.tensor(sorted(ns - ov), device=dev)
-
-    def _clone_cache(past: Any) -> Any:
-        if hasattr(past, "key_cache") and hasattr(past, "value_cache"):
-            cloned = type(past)()
-            for k, v in zip(past.key_cache, past.value_cache):
-                cloned.key_cache.append(k.clone())
-                cloned.value_cache.append(v.clone())
-            if hasattr(past, "_seen_tokens"):
-                cloned._seen_tokens = past._seen_tokens
-            return cloned
-        if hasattr(past, "layers"):
-            return copy.deepcopy(past)
-        return tuple((k.clone(), v.clone()) for k, v in past)
-
-    def _score_rubric(prefix: str, yes_t: Any, no_t: Any, max_prefix_len: int = 704) -> dict[str, float]:
-        pinp = tok(prefix, return_tensors="pt", truncation=True, max_length=max_prefix_len).to(dev)
-        p_len = int(pinp["input_ids"].shape[1])
-        with torch.no_grad():
-            pout = model(**pinp, use_cache=True)
-            base_kv = pout.past_key_values
-            del pout
-        can_crop = bool(hasattr(base_kv, "crop") and getattr(base_kv, "is_croppable", True))
-        scores: dict[str, float] = {}
-        for dim_key, question in RUBRIC_DIMS_6:
-            suf = build_rubric_suffix(question)
-            sinp = tok(suf, return_tensors="pt", add_special_tokens=False).to(dev)
-            s_len = int(sinp["input_ids"].shape[1])
-            attn = torch.ones((1, p_len + s_len), dtype=pinp["attention_mask"].dtype, device=dev)
-            cache_pos = torch.arange(p_len, p_len + s_len, dtype=torch.long, device=dev)
-            kv_arg = base_kv if can_crop else _clone_cache(base_kv)
-            with torch.no_grad():
-                try:
-                    out = model(
-                        input_ids=sinp["input_ids"],
-                        attention_mask=attn,
-                        past_key_values=kv_arg,
-                        cache_position=cache_pos,
-                        use_cache=can_crop,
-                    )
-                except TypeError:
-                    out = model(
-                        input_ids=sinp["input_ids"],
-                        attention_mask=attn,
-                        past_key_values=kv_arg,
-                        use_cache=can_crop,
-                    )
-                logits = out.logits[0, -1, :].float()
-                l_yes = float(torch.logsumexp(logits[yes_t], dim=0).item())
-                l_no = float(torch.logsumexp(logits[no_t], dim=0).item())
-                scores[dim_key] = round(l_yes - l_no, 5)
-                del out
-                if can_crop:
-                    try:
-                        base_kv.crop(-s_len)
-                    except ValueError:
-                        base_kv.crop(p_len)
-                else:
-                    del kv_arg
-        del base_kv
-        return scores
-
-    yes_t, no_t = _yes_no_tensors()
-    null_prefix = f"Você é um editor rigoroso de cortes virais curtos em PT-BR.\n{build_null_clip_card()}\n\n"
-    null_logits = _score_rubric(null_prefix, yes_t, no_t, max_prefix_len=256)
+    yes_t, no_t = get_yes_no_tensors(tok, next(model.parameters()).device)
+    null_logits = score_null_rubric(model, tok, yes_t, no_t)
     print(f"[modal-farol4] Null logits: {null_logits}", flush=True)
 
     cids: list[str] = []
@@ -193,66 +106,14 @@ def extract_farol4_remote(
     rub_clips: dict[str, Any] = {}
 
     for idx, r in enumerate(records, 1):
-        full_p = build_farol4_full_prompt(r, max_transcript_chars=DEFAULT_MAX_TRANSCRIPT_CHARS, include_title=include_title)
-        inp = tok(full_p, return_tensors="pt", truncation=True, max_length=DEFAULT_MAX_LEN).to(dev)
-        with torch.no_grad():
-            out = model(**inp, use_cache=False, output_hidden_states=True)
-            hs = out.hidden_states
-            n_st = len(hs)
-            idxs = [max(1, min(n_st - 1, round(f * (n_st - 1)))) for f in DEFAULT_LAYER_FRACS]
-            vs = []
-            for li in idxs:
-                v = hs[li][0, -1, :].float()
-                vs.append((v / v.norm().clamp(min=1e-8)).cpu().numpy().astype(np.float32))
-            seq_len = int(inp["input_ids"].shape[1])
-            if seq_len >= 6:
-                ls = out.logits[0, :-1, :].float()
-                tg = inp["input_ids"][0, 1:]
-                t_start = 0
-                t_end = seq_len - 1
-                if "Transcript: " in full_p:
-                    hdr = full_p.split("Transcript: ", 1)[0] + "Transcript: "
-                    t_start = max(0, len(tok.encode(hdr, add_special_tokens=True)) - 1)
-                if full_p.endswith(PROMPT_EOL_SUFFIX):
-                    body_no_suf = full_p[: -len(PROMPT_EOL_SUFFIX)]
-                    t_end = min(seq_len - 1, max(t_start + 1, len(tok.encode(body_no_suf, add_special_tokens=True)) - 1))
-                if t_end - t_start < 4:
-                    t_start, t_end = 0, seq_len - 1
-                ls_span = ls[t_start:t_end]
-                tg_span = tg[t_start:t_end]
-                lse = torch.logsumexp(ls_span, dim=-1)
-                tl = ls_span.gather(1, tg_span.unsqueeze(-1)).squeeze(-1)
-                surp = (lse - tl).cpu().numpy()
-                ent_chunks = []
-                for s0 in range(0, ls_span.shape[0], 64):
-                    sl = ls_span[s0 : s0 + 64]
-                    lp = sl - lse[s0 : s0 + 64].unsqueeze(-1)
-                    ent_chunks.append((-(lp.exp() * lp).sum(dim=-1)).cpu().numpy())
-                surp_vec = compute_surprisal_features(surp, np.concatenate(ent_chunks, axis=0))
-            else:
-                surp_vec = np.zeros(18, dtype=np.float32)
-            del out, hs
-
-        hp = build_farol4_hook_prompt(r, include_title=include_title)
-        hinp = tok(hp, return_tensors="pt", truncation=True, max_length=DEFAULT_HOOK_MAX_LEN).to(dev)
-        with torch.no_grad():
-            hout = backbone(**hinp, use_cache=False, output_hidden_states=True)
-            hi = max(1, min(len(hout.hidden_states) - 1, round(0.70 * (len(hout.hidden_states) - 1))))
-            hv = hout.hidden_states[hi][0, -1, :].float()
-            hv_np = (hv / hv.norm().clamp(min=1e-8)).cpu().numpy().astype(np.float32)
-            del hout
-
-        rpref = build_rubric_prefix(r, max_transcript_chars=DEFAULT_MAX_TRANSCRIPT_CHARS, include_title=include_title)
-        raw_r = _score_rubric(rpref, yes_t, no_t, max_prefix_len=DEFAULT_MAX_LEN - 64)
-        cal_r = calibrate_rubric_logits(raw_r, null_logits)
-        prob_r = {k: round(logit_to_prob(v), 5) for k, v in cal_r.items()}
-
+        res = extract_single_clip_farol4(model, tok, r, yes_t, no_t, null_logits=null_logits, include_title=include_title)
+        vecs = res["layers"]
         cid = str(r["clip_id"])
         cids.append(cid)
-        l60_list.append(vs[0]); l70_list.append(vs[1]); l80_list.append(vs[2])
-        hook_list.append(hv_np)
-        surp_list.append(surp_vec)
-        rub_clips[cid] = {"raw": raw_r, "cal": cal_r, "prob": prob_r}
+        l60_list.append(vecs["l60"]); l70_list.append(vecs["l70"]); l80_list.append(vecs["l80"])
+        hook_list.append(vecs["hook_l70"])
+        surp_list.append(res["surprisal"])
+        rub_clips[cid] = {"raw": res["rubric_raw_logits"], "cal": res["rubric_cal_logits"], "prob": res["rubric_cal_probs"]}
 
         if idx % 100 == 0 or idx == len(records):
             el = time.perf_counter() - t0

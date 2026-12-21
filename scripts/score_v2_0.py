@@ -128,6 +128,15 @@ def _hook_prompt(rec: dict[str, Any]) -> str:
     )
 
 
+def attach_full_causal_lm(model: Any) -> None:
+    """Expose the parent CausalLM on its backbone for zero-shot rubric logits with zero extra VRAM.
+
+    A plain `model.model.x = model` registers the parent as a submodule of its own child, and any
+    `output_hidden_states=True` pass (Farol 4.0) then recurses through that cycle until it crashes.
+    """
+    object.__setattr__(model.model, "_full_causal_lm", model)
+
+
 def load_v2_0_scorer(probe_path: Path = PROBE_PATH):
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
@@ -152,8 +161,7 @@ def load_v2_0_scorer(probe_path: Path = PROBE_PATH):
         dtype=torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else torch.float16,
     )
     model.eval()
-    # Expose parent CausalLM for Farol 3.0 zero-shot rubric logits with zero extra VRAM
-    model.model._full_causal_lm = model
+    attach_full_causal_lm(model)
     return artifact, model.model, tokenizer
 
 

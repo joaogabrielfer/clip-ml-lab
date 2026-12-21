@@ -68,6 +68,7 @@ from train_lume_farol_4_0 import (
     _combine_components,
     _compute_bucket_percentiles,
     _denoised_viral_target,
+    _episode_group,
     _eval_br_channel_disjoint,
     _fast_pairwise_acc,
     _fast_spearman,
@@ -373,7 +374,7 @@ def compute_teacher_committee_on_train(
     n_tr = len(tr_own)
     teacher_cols: dict[str, np.ndarray] = {}
 
-    tr_groups = [str(r.get("source_group") or r.get("clip_id") or f"g{i}") for i, r in enumerate(tr_own)]
+    tr_groups = [_episode_group(r) for r in tr_own]
     for tkey, tinfo in teachers.items():
         t_map = tinfo["map"]
         covered_idx = [i for i, r in enumerate(tr_own) if str(r["clip_id"]) in t_map]
@@ -629,7 +630,7 @@ def _fit_farol4_distilled_bundle(
     damp = t_comm["damp"]
 
     # 2. Local 4B Disagreement-Damped Dual-Space Distilled Kernel Student (`head_distill_k`)
-    tr_groups = [str(r.get("source_group") or r.get("clip_id") or f"g{i}") for i, r in enumerate(tr_recs)]
+    tr_groups = [_episode_group(r) for r in tr_recs]
     xhb_tr = _build_kernel_view(tr_recs, layers_map, ("l70", "hook_l70"))
     y_distill = (1.0 - beta_teacher) * y_bkt + beta_teacher * t_bar
     head_distill_k = fit_dual_kernel_ridge_loo(
@@ -660,7 +661,7 @@ def _fit_farol4_distilled_bundle(
     ext_norm = {"mean": 0.0, "std": 1.0}
     if len(extra_pool) >= 60 and float(np.std(t_comm["extra_ext_t_bar"])) > 1e-4:
         x_ext_4b = _build_kernel_view(extra_pool, layers_map, ("l70",))
-        ex_groups = [str(r.get("source_group") or r.get("_channel") or r.get("clip_id") or f"ex{i}") for i, r in enumerate(extra_pool)]
+        ex_groups = [_episode_group(r) for r in extra_pool]
         head_ext_distill_k = fit_dual_kernel_ridge_loo(
             x_ext_4b, t_comm["extra_ext_t_bar"], w_lin=0.8, metric_mode="hybrid",
             lambdas=(1.0, 3.0, 10.0, 30.0), sample_weights=t_comm["extra_ext_damp"], groups=ex_groups,

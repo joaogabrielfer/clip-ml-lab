@@ -655,6 +655,16 @@ def _build_kernel_view(
     return np.hstack([_l2_normalize_rows(m) for m in mats])
 
 
+def _episode_group(rec: dict[str, Any]) -> str:
+    """Leave-one-group-out key: source episode for own clips, creator for external/BR-Left clips.
+
+    Own records keep the episode under `source.source_group`; reading a top-level `source_group` silently yields one
+    group per clip and turns Block-LOO back into the leaky clip-level LOO.
+    """
+    src = rec.get("source") or {}
+    return str(src.get("source_group") or src.get("source_id") or rec.get("_channel") or rec["clip_id"])
+
+
 def _zscore_with(x: np.ndarray, mu: float, sd: float) -> np.ndarray:
     return (x - mu) / max(sd, 1e-6)
 
@@ -878,7 +888,7 @@ def _fit_farol4_heads(
     )
     y_viral = _denoised_viral_target(tr_recs, studio_map)
     y_bkt = _bucket_zscore(tr_recs, y_viral)
-    tr_groups = [str(r.get("source_group") or r.get("clip_id") or f"g{i}") for i, r in enumerate(tr_recs)]
+    tr_groups = [_episode_group(r) for r in tr_recs]
 
     # 1. Dual-Space Viral Kernel Head (0.70L PromptEOL, exact Episode-Grouped Block LOO-CV!)
     head_viral = fit_dual_kernel_ridge_loo(

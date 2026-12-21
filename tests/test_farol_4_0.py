@@ -29,6 +29,7 @@ from farol4_features_core import (  # noqa: E402
     survival_expected_watch_sec,
 )
 from score_farol_4_0 import score_record_farol_4_from_features  # noqa: E402
+from train_lume_farol_2_3 import fit_platt_calibrator  # noqa: E402
 from train_lume_farol_4_0 import (  # noqa: E402
     _compute_kernel_matrix,
     _l2_normalize_rows,
@@ -172,6 +173,8 @@ def test_split_conformal_coverage_and_scorer_dispatch() -> None:
             "taste_ridge": rm,
             "br_left_specialist": {"kernel": km, "norm": {"mean": 0.0, "std": 1.0}},
         },
+        # Built by the trainer's own fitter: a hand-written dict once hid a key mismatch with the scorer.
+        "breakout_calibration": {k: fit_platt_calibrator(cal_s, (cal_y > 0.5).astype(float)) for k in ("ge_750", "ge_3k")},
     }
     feats = {
         "layers": {"l60": rng.normal(size=4), "l70": rng.normal(size=4), "l80": rng.normal(size=4), "hook_l70": rng.normal(size=4)},
@@ -188,6 +191,7 @@ def test_split_conformal_coverage_and_scorer_dispatch() -> None:
     assert out_cc["scoring_profile"] == "cross_creator"
     assert 0.0 <= out_p["conformal"]["p_low"] <= out_p["conformal"]["p_high"] <= 1.0
     assert out_p["predicted_watch_sec"] is not None
+    assert 0.0 < out_p["breakout_prob_3k"] < 1.0 and 0.0 < out_p["breakout_prob_750"] < 1.0
 
 
 def test_meta_json_guards(tmp_path: Path) -> None:

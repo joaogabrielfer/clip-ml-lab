@@ -276,6 +276,7 @@ impl Orchestrator {
             duration_sec: input.duration_sec,
             lang: input.lang.clone(),
             log_prediction: false, // Rust Vault writes predictions atomically below
+            shadow_farol4: true,
         };
         let farol = self.hub.farol_score(&farol_req, input.warm_worker)?;
 
