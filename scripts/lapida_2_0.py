@@ -64,14 +64,25 @@ MAGNITUDE_GROUPS = (
     ("trilhao", "trilhoes"),
 )
 
+STRONG_NEGATION_TOKENS = {"nunca", "jamais", "nenhum", "nenhuma", "ninguem"}
 NEGATION_TOKENS = {"nao", "nunca", "jamais", "ninguem", "nada", "nenhum", "nenhuma", "sem", "contra"}
+NEGATIVE_POLARITY_STEMS = ("estagn", "cort", "perd", "cris", "caiu", "zero", "pior", "falt", "imped", "barr", "acab", "mentir", "errad", "absurd")
 SENSATIONAL_VERBS = ("confessa", "admite", "revela", "desmascara", "humilha", "destroi", "explode")
 WORD_RE = re.compile(r"[A-Za-zÀ-ÿ0-9]+")
-PROPER_NOUN_RE = re.compile(r"(?<!^)(?<![.!?]\s)\b([A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-záéíóúâêôãõç]{2,}|[A-Z]{2,5})\b")
+PROPER_NOUN_RE = re.compile(r"\b([A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-záéíóúâêôãõç]{2,}|[A-Z]{2,5})\b")
 COMMON_CAP_ALLOW = {
     "brasil", "eua", "sus", "pib", "stf", "onu", "clt", "fgts", "inss", "pix", "pt", "pl",
     "psol", "pcdob", "selic", "bndes", "ipca", "ibge", "mec", "bc", "tiktok", "youtube",
     "por", "que", "como", "mas", "voce", "nao", "sim", "isso", "aqui", "hoje", "agora",
+    "quando", "onde", "quem", "qual", "quais", "todo", "toda", "todos", "todas", "esse",
+    "essa", "este", "esta", "ele", "ela", "eles", "elas", "nos", "meu", "minha", "seu",
+    "sua", "um", "uma", "dos", "das", "nos", "nas", "pelo", "pela", "sobre", "entre",
+    "antes", "depois", "ainda", "sempre", "nunca", "nada", "tudo", "muito", "pouco",
+    "governo", "estado", "pais", "povo", "mercado", "trabalho", "salario", "escala",
+    "dinheiro", "precos", "aluguel", "saude", "educacao", "policia", "guerra", "crise",
+    "esquerda", "direita", "centro", "congresso", "senado", "camara", "ministro", "presidente",
+    "subsidios", "imposto", "impostos", "juros", "banco", "bancos", "empresa", "empresas",
+    "bilionarios", "trabalhador", "trabalhadores", "historia", "politica", "economia",
 }
 
 
@@ -135,11 +146,11 @@ def check_nli_entailment_gate(
         if in_title and not in_trans:
             reasons.append(f"ungrounded_magnitude:{grp[0]}")
 
-    # 3. Non-initial capitalized entity grounding (blocks hallucinated politician/country/company names)
+    # 3. Capitalized entity grounding (includes sentence-initial tokens via expanded common-noun allowlist!)
     ungrounded_entities: list[str] = []
     for m in PROPER_NOUN_RE.finditer(t_raw):
         ent = _fold(m.group(1))
-        if ent in COMMON_CAP_ALLOW or len(ent) < 3:
+        if ent in COMMON_CAP_ALLOW or ent in STOPWORDS_PT or len(ent) < 3:
             continue
         stem = ent[: max(3, min(5, len(ent)))]
         if stem not in tr_fold:
@@ -147,17 +158,17 @@ def check_nli_entailment_gate(
     if ungrounded_entities:
         reasons.append(f"ungrounded_entity:{','.join(sorted(set(ungrounded_entities)))}")
 
-    # 4. Sensational verb / polarity contradiction check
+    # 4. Sensational verb / strong polarity contradiction check (avoids false positives on PT-BR paraphrases)
     for sv in SENSATIONAL_VERBS:
         if re.search(rf"\b{sv[:6]}", t_fold) and sv[:6] not in tr_fold:
             reasons.append(f"ungrounded_sensational_verb:{sv}")
 
     t_toks = set(WORD_RE.findall(t_fold))
     tr_toks = set(WORD_RE.findall(tr_fold))
-    t_has_neg = bool(t_toks & NEGATION_TOKENS)
-    tr_has_neg = bool(tr_toks & NEGATION_TOKENS)
+    t_has_strong_neg = bool(t_toks & STRONG_NEGATION_TOKENS)
+    tr_has_any_neg = bool(tr_toks & NEGATION_TOKENS) or any(st in tr_fold for st in NEGATIVE_POLARITY_STEMS)
     polarity_mismatch = False
-    if t_has_neg and not tr_has_neg and len(tr_toks) >= 12:
+    if t_has_strong_neg and not tr_has_any_neg and len(tr_toks) >= 12:
         polarity_mismatch = True
         reasons.append("polarity_negation_contradiction")
 

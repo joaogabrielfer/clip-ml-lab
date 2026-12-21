@@ -27,6 +27,7 @@ import argparse
 import json
 import math
 import sqlite3
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,7 @@ from typing import Any
 import numpy as np
 
 from analyze_edit import compute_talhe_v2_signals
+from storage_guard import PROJECT_ROOT
 from farol4_features_core import (
     DEFAULT_MAX_LEN,
     DEFAULT_MAX_TRANSCRIPT_CHARS,
@@ -263,8 +265,16 @@ def _fit_external_teacher_kernel(
         return None
     X = np.vstack(vecs).astype(np.float64)
     y = np.asarray(ys, dtype=np.float64)
-    Xc, yc, _ = orthogonal_channel_center(X, y, chs, prior_strength=prior_strength)
-    kern = fit_dual_kernel_ridge_loo(Xc, yc, w_lin=0.7, metric_mode="hybrid", lambdas=(1.0, 3.0, 10.0, 30.0, 100.0))
+    Xc, yc, eb_m = orthogonal_channel_center(X, y, chs, prior_strength=prior_strength)
+    kern = fit_dual_kernel_ridge_loo(
+        Xc,
+        yc,
+        w_lin=0.7,
+        metric_mode="hybrid",
+        lambdas=(1.0, 3.0, 10.0, 30.0, 100.0),
+        groups=chs,
+        x_center=np.asarray(eb_m["global_x_mu"], dtype=np.float64),
+    )
     return kern
 
 
@@ -272,24 +282,73 @@ def precompute_external_teacher_predictions(
     recs: list[dict[str, Any]],
     ext_teacher_kernels: dict[str, dict[str, Any]],
     teachers: dict[str, dict[str, Any]],
+    *,
+    br_recs: list[dict[str, Any]] | None = None,
+    br_clusters: list[str] | None = None,
+    ext_dedup_recs: list[dict[str, Any]] | None = None,
+    seed: int = 42,
 ) -> dict[str, dict[str, float]]:
-    """Precomputes external cross-creator teacher predictions once (zero own overlap -> 10x faster CV!)."""
+    """Precomputes strictly leak-free external teacher predictions.
+
+    - For `own` clips: uses `ext_teacher_kernels` (zero own-channel overlap).
+    - For `br_recs`: computes story-arc + creator-disjoint 5-fold OOF teacher predictions
+      (excluding each validation fold's channels/story-arcs from the external training pool)
+      so `head_ext_distill_k` NEVER distills in-sample teacher predictions!
+    """
     out: dict[str, dict[str, float]] = {}
-    seen_recs: list[dict[str, Any]] = []
+    br_id_set = {str(r.get("clip_id") or "") for r in (br_recs or [])}
+    non_br_recs: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for r in recs:
         cid = str(r.get("clip_id") or "")
-        if cid and cid not in seen_ids:
+        if cid and cid not in seen_ids and cid not in br_id_set:
             seen_ids.add(cid)
-            seen_recs.append(r)
+            non_br_recs.append(r)
+
     for tkey, ext_k in ext_teacher_kernels.items():
         t_map = teachers[tkey]["map"]
-        c_ids = [str(r["clip_id"]) for r in seen_recs if str(r["clip_id"]) in t_map]
-        if not c_ids:
-            continue
-        X_c = np.vstack([t_map[c] for c in c_ids]).astype(np.float64)
-        preds = predict_dual_kernel_ridge(ext_k, X_c)
-        out[tkey] = {c: float(preds[i]) for i, c in enumerate(c_ids)}
+        out[tkey] = {}
+        c_ids = [str(r["clip_id"]) for r in non_br_recs if str(r["clip_id"]) in t_map]
+        if c_ids:
+            X_c = np.vstack([t_map[c] for c in c_ids]).astype(np.float64)
+            preds = predict_dual_kernel_ridge(ext_k, X_c)
+            for i, c in enumerate(c_ids):
+                out[tkey][c] = float(preds[i])
+
+    # Strictly OOF creator+story-arc-disjoint predictions on br_recs
+    if br_recs and br_clusters and ext_dedup_recs and len(br_recs) >= 20:
+        br_folds = make_story_arc_and_creator_disjoint_kfolds(br_recs, br_clusters, k=5, seed=seed)
+        for _btr_i, bva_i in br_folds:
+            va_br = [br_recs[i] for i in bva_i]
+            va_ids = {str(r["clip_id"]) for r in va_br}
+            va_chs = {str(r.get("_channel") or "").strip().lower() for r in va_br}
+            tr_ext = [
+                r for r in ext_dedup_recs
+                if str(r.get("clip_id") or "") not in va_ids
+                and str(r.get("_channel") or r.get("channel") or r.get("channel_id") or r.get("account") or "").strip().lower() not in va_chs
+            ]
+            for tkey in ext_teacher_kernels:
+                t_map = teachers[tkey]["map"]
+                ek_fold = _fit_external_teacher_kernel(tr_ext, t_map, prior_strength=4.0)
+                if ek_fold is None:
+                    continue
+                vc_ids = [str(r["clip_id"]) for r in va_br if str(r["clip_id"]) in t_map]
+                if not vc_ids:
+                    continue
+                X_vc = np.vstack([t_map[c] for c in vc_ids]).astype(np.float64)
+                preds = predict_dual_kernel_ridge(ek_fold, X_vc)
+                for i, c in enumerate(vc_ids):
+                    out[tkey][c] = float(preds[i])
+    elif br_recs:
+        # Fallback when ext_dedup_recs not provided (e.g. unit tests)
+        for tkey, ext_k in ext_teacher_kernels.items():
+            t_map = teachers[tkey]["map"]
+            c_ids = [str(r["clip_id"]) for r in br_recs if str(r["clip_id"]) in t_map]
+            if c_ids:
+                X_c = np.vstack([t_map[c] for c in c_ids]).astype(np.float64)
+                preds = predict_dual_kernel_ridge(ext_k, X_c)
+                for i, c in enumerate(c_ids):
+                    out[tkey][c] = float(preds[i])
     return out
 
 
@@ -314,13 +373,18 @@ def compute_teacher_committee_on_train(
     n_tr = len(tr_own)
     teacher_cols: dict[str, np.ndarray] = {}
 
+    tr_groups = [str(r.get("source_group") or r.get("clip_id") or f"g{i}") for i, r in enumerate(tr_own)]
     for tkey, tinfo in teachers.items():
         t_map = tinfo["map"]
         covered_idx = [i for i, r in enumerate(tr_own) if str(r["clip_id"]) in t_map]
         if len(covered_idx) >= 24:
             X_cov = np.vstack([t_map[str(tr_own[i]["clip_id"])] for i in covered_idx]).astype(np.float64)
             y_cov = y_own_bkt[covered_idx]
-            km_own = fit_dual_kernel_ridge_loo(X_cov, y_cov, w_lin=0.6, metric_mode="hybrid", lambdas=(0.3, 1.0, 3.0, 10.0, 30.0))
+            g_cov = [tr_groups[i] for i in covered_idx]
+            km_own = fit_dual_kernel_ridge_loo(
+                X_cov, y_cov, w_lin=0.6, metric_mode="hybrid",
+                lambdas=(0.3, 1.0, 3.0, 10.0, 30.0), groups=g_cov,
+            )
             loo_p = km_own["loo_preds"]
             mu, sd = float(loo_p.mean()), max(float(loo_p.std()), 1e-6)
             col = np.full(n_tr, np.nan, dtype=np.float64)
@@ -493,21 +557,21 @@ def fit_kl_margin_distilled_student(
     p_soft = np.asarray(p_soft_list, dtype=np.float64)
     y_sgn = np.asarray(y_sgn_list, dtype=np.float64)
 
-    # Pure-NumPy gradient descent with mild cosine decay
+    # AdaGrad-preconditioned gradient descent (well-conditioned across mixed feature scales)
     inv_tau = 1.0 / max(tau, 0.25)
+    g_acc = np.full(d, 1e-4, dtype=np.float64)
     for step in range(steps):
         diff = D_mat @ w  # [P]
-        # 1. Temperature-scaled KL gradient: d/d(diff) [tau^2 * KL(p_soft || sigmoid(diff/tau))] = tau * (q - p_soft)
         q_soft = 1.0 / (1.0 + np.exp(-np.clip(diff * inv_tau, -25.0, 25.0)))
         g_kl = tau * (q_soft - p_soft)
-        # 2. Smooth pairwise ranking margin (softplus(margin - y_sgn * diff)): grad = -y_sgn * sigmoid(margin - y_sgn * diff)
         z_m = margin - y_sgn * diff
         g_margin = -y_sgn / (1.0 + np.exp(-np.clip(z_m, -25.0, 25.0)))
 
         g_pair = ((1.0 - eta_margin) * g_kl + eta_margin * g_margin) * w_pair
         grad = (D_mat.T @ g_pair) / w_sum + (float(l2_reg) / max(float(n), 1.0)) * w
+        g_acc += grad ** 2
         step_lr = lr * (0.5 + 0.5 * math.cos(math.pi * step / max(steps, 1)))
-        w -= step_lr * grad
+        w -= step_lr * grad / np.sqrt(g_acc)
 
     return {
         "medians": meds,
@@ -565,40 +629,41 @@ def _fit_farol4_distilled_bundle(
     damp = t_comm["damp"]
 
     # 2. Local 4B Disagreement-Damped Dual-Space Distilled Kernel Student (`head_distill_k`)
+    tr_groups = [str(r.get("source_group") or r.get("clip_id") or f"g{i}") for i, r in enumerate(tr_recs)]
     xhb_tr = _build_kernel_view(tr_recs, layers_map, ("l70", "hook_l70"))
     y_distill = (1.0 - beta_teacher) * y_bkt + beta_teacher * t_bar
     head_distill_k = fit_dual_kernel_ridge_loo(
         xhb_tr, y_distill, w_lin=0.55, metric_mode="hybrid",
-        lambdas=(0.3, 1.0, 3.0, 10.0, 30.0), sample_weights=damp,
+        lambdas=(0.3, 1.0, 3.0, 10.0, 30.0), sample_weights=damp, groups=tr_groups,
     )
 
-    # 3. Local 4B Pairwise Margin + Temperature-Scaled KL Student (`head_distill_kl`)
+    # 3. Local 4B Pairwise Margin + Temperature-Scaled KL Student (`head_distill_kl`, 100% Block-LOO inputs!)
     xc_tr = _build_compact_features(
         tr_recs, surp_map, rub_map, V2_COMMENT_SPARK_11,
         layers_map=layers_map, use_surp=True, use_rubric=True, use_tension=True,
     )
     v_loo = _zscore_with(base["head_viral"]["loo_preds"], base["norms"]["viral_k"]["mean"], base["norms"]["viral_k"]["std"])
     hb_loo = _zscore_with(base["head_hook_body"]["loo_preds"], base["norms"]["hook_body_k"]["mean"], base["norms"]["hook_body_k"]["std"])
-    c_tr = _zscore_with(_predict_std_ridge(base["head_compact"], xc_tr), base["norms"]["compact"]["mean"], base["norms"]["compact"]["std"])
+    c_loo = _zscore_with(base["head_compact"]["loo_preds"], base["norms"]["compact"]["mean"], base["norms"]["compact"]["std"])
     dk_loo = head_distill_k["loo_preds"]
     dk_norm = {"mean": float(dk_loo.mean()), "std": max(float(dk_loo.std()), 1e-6)}
     dk_z = _zscore_with(dk_loo, dk_norm["mean"], dk_norm["std"])
-    x_kl_tr = np.hstack([np.column_stack([v_loo, hb_loo, c_tr, dk_z]), xc_tr])
+    x_kl_tr = np.hstack([np.column_stack([v_loo, hb_loo, c_loo, dk_z]), xc_tr])
     head_distill_kl = fit_kl_margin_distilled_student(
         x_kl_tr, tr_recs, t_bar=t_bar, sigma=sigma, y_true=y_bkt,
         tau=tau, margin=0.5, eta_margin=eta_margin, l2_reg=25.0,
     )
     p_kl_tr = _predict_std_ridge(head_distill_kl, x_kl_tr)
 
-    # 4. Local 4B Cross-Creator Global Teacher Distilled Kernel (`head_ext_distill_k`)
-    # Trained on local 4B `l70` vectors of tr_own + br_recs targeting Muse-30B + Qwen3-8B external consensus!
+    # 4. Local 4B Cross-Creator Global Teacher Distilled Kernel (`head_ext_distill_k`, strictly OOF teacher targets!)
     head_ext_distill_k = None
     ext_norm = {"mean": 0.0, "std": 1.0}
     if len(extra_pool) >= 60 and float(np.std(t_comm["extra_ext_t_bar"])) > 1e-4:
         x_ext_4b = _build_kernel_view(extra_pool, layers_map, ("l70",))
+        ex_groups = [str(r.get("source_group") or r.get("_channel") or r.get("clip_id") or f"ex{i}") for i, r in enumerate(extra_pool)]
         head_ext_distill_k = fit_dual_kernel_ridge_loo(
             x_ext_4b, t_comm["extra_ext_t_bar"], w_lin=0.8, metric_mode="hybrid",
-            lambdas=(1.0, 3.0, 10.0, 30.0), sample_weights=t_comm["extra_ext_damp"],
+            lambdas=(1.0, 3.0, 10.0, 30.0), sample_weights=t_comm["extra_ext_damp"], groups=ex_groups,
         )
         p_ext_tr = predict_dual_kernel_ridge(head_ext_distill_k, _build_kernel_view(tr_recs, layers_map, ("l70",)))
         ext_norm = {"mean": float(p_ext_tr.mean()), "std": max(float(p_ext_tr.std()), 1e-6)}
@@ -612,11 +677,11 @@ def _fit_farol4_distilled_bundle(
             av_map.get(str(tr_recs[i]["clip_id"]), av_map.get(str(tr_recs[i].get("folder") or "")))
             for i in av_idx
         ])
-        # Predict residual above Stage-1 viral LOO score (L2-shrunk so Stage-2 never overwhelms text!)
         s1_ref = 0.5 * v_loo[av_idx] + 0.5 * dk_z[av_idx]
         y_res = y_bkt[av_idx] - 0.5 * s1_ref
-        head_av = _fit_std_ridge_loo(X_av, y_res, lambdas=(30.0, 80.0, 200.0, 500.0))
-        p_av = _predict_std_ridge(head_av, X_av)
+        g_av = [tr_groups[i] for i in av_idx]
+        head_av = _fit_std_ridge_loo(X_av, y_res, lambdas=(30.0, 80.0, 200.0, 500.0), groups=g_av)
+        p_av = head_av["loo_preds"]
         av_norm = {"mean": float(p_av.mean()), "std": max(float(p_av.std()), 1e-6)}
 
     base["head_distill_k"] = head_distill_k
@@ -736,15 +801,12 @@ def episode_cluster_bootstrap_delta(
 def _tune_distilled_meta_weights(
     own_recs: list[dict[str, Any]],
     oof_comps: dict[str, np.ndarray],
-    wf_recs: list[dict[str, Any]],
-    wf_comps: dict[str, np.ndarray],
     studio_map: dict[str, dict[str, Any]],
 ) -> dict[str, float]:
-    """Tunes non-negative stacker weights balancing 5-Fold CV, Studio Retention, >=60s, and low CV-to-WF gap."""
+    """Tunes non-negative stacker weights strictly on OOF 5-Fold CV (zero WF/blind peeking)."""
     from prism_bench import concordance_index
 
     pairs = build_view_pairs(own_recs, min_margin=1.10)
-    wf_pairs = build_view_pairs(wf_recs, min_margin=1.10)
 
     r5_i, r5_y, aw_i, aw_y = [], [], [], []
     for i, r in enumerate(own_recs):
@@ -762,67 +824,65 @@ def _tune_distilled_meta_weights(
         if hname not in oof_comps:
             continue
         c_acc, c_60 = _fast_pairwise_acc(pairs, oof_comps[hname])
-        w_acc, w_60 = _fast_pairwise_acc(wf_pairs, wf_comps[hname])
         r5 = _fast_spearman(oof_comps[hname][r5_idx], r5_yv) if r5_idx.size >= 5 else 0.0
         ci = concordance_index(aw_yv, oof_comps[hname][aw_idx]) if aw_idx.size >= 5 else 0.5
-        print(f"  [head-oof] {hname:13s} | CV={c_acc:.4f} (ge60={c_60:.4f}) | WF={w_acc:.4f} (ge60={w_60:.4f}) | r5={r5:+.4f} | cidx={ci:.4f}", flush=True)
+        print(f"  [head-oof] {hname:13s} | CV={c_acc:.4f} (ge60={c_60:.4f}) | r5={r5:+.4f} | cidx={ci:.4f}", flush=True)
 
     views = np.array([float((r.get("latest_metrics") or {}).get("views") or 0.0) for r in own_recs], dtype=np.float64)
     med_all = max(float(np.median(views)), 1.0)
     top_k = max(1, int(round(len(own_recs) * 0.20)))
 
     best_w = {
-        "viral_k": 0.20,
-        "hook_body_k": 0.14,
+        "viral_k": 0.16,
+        "hook_body_k": 0.04,
         "distill_k": 0.24,
-        "distill_kl": 0.10,
-        "ext_distill_k": 0.12,
+        "distill_kl": 0.08,
+        "ext_distill_k": 0.20,
         "bateia_core": 0.10,
-        "survival": 0.05,
-        "br_gen": 0.05,
+        "survival": 0.08,
+        "br_gen": 0.10,
     }
     best_obj = -1e9
 
-    # Domain-invariant regularized simplex search strictly over OOF CV (never peeking at WF!):
-    # Drops high-era-variance `hook_body_k` (`-10.5 pp` temporal drift) and anchors on cross-family
-    # distilled priors (`ext_distill_k` + `distill_k` + `br_gen`) + `survival` + `bateia_core` + `viral_k`.
+    # Purely OOF CV regularized simplex search (zero Walk-Forward or Blind peeking!)
     for w_dk in (0.18, 0.24, 0.30):
-        for w_ext in (0.20, 0.26, 0.32):
-            for w_kl in (0.0, 0.06):
-                for w_bat in (0.08, 0.14):
-                    for w_surv in (0.08, 0.12):
-                        for w_br in (0.12, 0.18):
-                            w_v = round(1.0 - w_dk - w_ext - w_kl - w_bat - w_surv - w_br, 4)
-                            if w_v < 0.04 or w_v > 0.20:
-                                continue
-                            cand = {
-                                "viral_k": w_v,
-                                "hook_body_k": 0.0,
-                                "distill_k": w_dk,
-                                "distill_kl": w_kl,
-                                "ext_distill_k": w_ext,
-                                "bateia_core": w_bat,
-                                "survival": w_surv,
-                                "br_gen": w_br,
-                            }
-                            sc = _combine_components(oof_comps, cand)
-                            cv_acc, ge60 = _fast_pairwise_acc(pairs, sc)
-                            lift = float(np.median(views[np.argsort(sc)[-top_k:]])) / med_all
-                            r5 = _fast_spearman(sc[r5_idx], r5_yv) if r5_idx.size >= 5 else 0.0
-                            ci = concordance_index(aw_yv, sc[aw_idx]) if aw_idx.size >= 5 else 0.5
-                            pen = 0.0
-                            if r5 < 0.16:
-                                pen -= 4.0 * (0.16 - r5)
-                            if ci < 0.56:
-                                pen -= 4.0 * (0.56 - ci)
-                            if ge60 < 0.725:
-                                pen -= 3.5 * (0.725 - ge60)
-                            if lift < 1.60:
-                                pen -= 2.5 * (1.60 - lift)
-                            obj = 2.2 * cv_acc + 1.2 * ge60 + 0.5 * min(lift, 2.2) + 0.9 * r5 + 0.9 * ci + pen
-                            if obj > best_obj:
-                                best_obj = obj
-                                best_w = cand
+        for w_ext in (0.16, 0.24, 0.30):
+            for w_kl in (0.0, 0.06, 0.12):
+                for w_hb in (0.0, 0.06):
+                    for w_bat in (0.08, 0.14):
+                        for w_surv in (0.08, 0.12):
+                            for w_br in (0.10, 0.16):
+                                w_v = round(1.0 - w_dk - w_ext - w_kl - w_hb - w_bat - w_surv - w_br, 4)
+                                if w_v < 0.04 or w_v > 0.24:
+                                    continue
+                                cand = {
+                                    "viral_k": w_v,
+                                    "hook_body_k": w_hb,
+                                    "distill_k": w_dk,
+                                    "distill_kl": w_kl,
+                                    "ext_distill_k": w_ext,
+                                    "bateia_core": w_bat,
+                                    "survival": w_surv,
+                                    "br_gen": w_br,
+                                }
+                                sc = _combine_components(oof_comps, cand)
+                                cv_acc, ge60 = _fast_pairwise_acc(pairs, sc)
+                                lift = float(np.median(views[np.argsort(sc)[-top_k:]])) / med_all
+                                r5 = _fast_spearman(sc[r5_idx], r5_yv) if r5_idx.size >= 5 else 0.0
+                                ci = concordance_index(aw_yv, sc[aw_idx]) if aw_idx.size >= 5 else 0.5
+                                pen = 0.0
+                                if r5 < 0.16:
+                                    pen -= 4.0 * (0.16 - r5)
+                                if ci < 0.56:
+                                    pen -= 4.0 * (0.56 - ci)
+                                if ge60 < 0.725:
+                                    pen -= 3.5 * (0.725 - ge60)
+                                if lift < 1.60:
+                                    pen -= 2.5 * (1.60 - lift)
+                                obj = 2.2 * cv_acc + 1.2 * ge60 + 0.5 * min(lift, 2.2) + 0.9 * r5 + 0.9 * ci + pen
+                                if obj > best_obj:
+                                    best_obj = obj
+                                    best_w = cand
     return best_w
 
 
@@ -901,21 +961,28 @@ def main() -> int:
             xk_b = _build_kernel_view(btr, layers_map, ("l70",))
             yb = np.array([math.log1p(float(r["latest_metrics"]["views"])) for r in btr], dtype=np.float64)
             chs = [str(r["_channel"]) for r in btr]
-            xk_c, y_c, _ = orthogonal_channel_center(xk_b, yb, chs, prior_strength=4.0)
-            km = fit_dual_kernel_ridge_loo(xk_c, y_c, w_lin=1.0, metric_mode="cosine", lambdas=(0.3, 1.0, 3.0, 10.0, 30.0))
+            xk_c, y_c, eb_f = orthogonal_channel_center(xk_b, yb, chs, prior_strength=4.0)
+            km = fit_dual_kernel_ridge_loo(
+                xk_c, y_c, w_lin=1.0, metric_mode="cosine", lambdas=(0.3, 1.0, 3.0, 10.0, 30.0),
+                groups=chs, x_center=np.asarray(eb_f["global_x_mu"], dtype=np.float64),
+            )
             br_oof[bva_i] = predict_dual_kernel_ridge(km, _build_kernel_view(bva, layers_map, ("l70",)))
         br_eval = _eval_br_channel_disjoint(br_recs, br_oof, min_ratio=3.0)
         print(f"[farol4-m4] Story-Arc+Creator-Disjoint BR-Left: acc_3x={br_eval['acc_3x']} | ge60={br_eval['acc_3x_ge60']} | 10x={br_eval['acc_10x']}", flush=True)
 
         xk_bf = _build_kernel_view(br_recs, layers_map, ("l70",))
         y_bf = np.array([math.log1p(float(r["latest_metrics"]["views"])) for r in br_recs], dtype=np.float64)
-        xk_bfc, y_bfc, eb_m = orthogonal_channel_center(xk_bf, y_bf, [str(r["_channel"]) for r in br_recs], prior_strength=4.0)
-        km_bf = fit_dual_kernel_ridge_loo(xk_bfc, y_bfc, w_lin=1.0, metric_mode="cosine", lambdas=(0.3, 1.0, 3.0, 10.0, 30.0))
+        chs_bf = [str(r["_channel"]) for r in br_recs]
+        xk_bfc, y_bfc, eb_m = orthogonal_channel_center(xk_bf, y_bf, chs_bf, prior_strength=4.0)
+        km_bf = fit_dual_kernel_ridge_loo(
+            xk_bfc, y_bfc, w_lin=1.0, metric_mode="cosine", lambdas=(0.3, 1.0, 3.0, 10.0, 30.0),
+            groups=chs_bf, x_center=np.asarray(eb_m["global_x_mu"], dtype=np.float64),
+        )
         p_bf = predict_dual_kernel_ridge(km_bf, xk_bf)
         br_full_state = {
             "layer_keys": ["l70"],
             "kernel": km_bf,
-            "eb_meta": eb_m,
+            "eb_meta": {k: v for k, v in eb_m.items() if k != "global_x_mu"},
             "norm": {"mean": float(p_bf.mean()), "std": max(float(p_bf.std()), 1e-6)},
         }
 
@@ -937,7 +1004,15 @@ def main() -> int:
         if ek is not None:
             ext_teacher_kernels[tkey] = ek
             print(f"  [ext-teacher] {tkey:11s} fitted on deduped ext_pool (n_support={len(ek['alpha'])}, lam={ek['lam']})", flush=True)
-    ext_pred_cache = precompute_external_teacher_predictions(own + br_recs, ext_teacher_kernels, teachers)
+    ext_pred_cache = precompute_external_teacher_predictions(
+        own + br_recs,
+        ext_teacher_kernels,
+        teachers,
+        br_recs=br_recs,
+        br_clusters=br_clusters,
+        ext_dedup_recs=ext_dedup_recs,
+        seed=args.seed,
+    )
 
     # 4. 5-Fold Source-Grouped CV on own_mature (zero leakage!)
     val_folds = make_group_kfolds(own, k=5)
@@ -978,8 +1053,8 @@ def main() -> int:
         wf_bundles.append((wb, w_tr, w_va))
     wf_comps = {k: np.asarray(v, dtype=np.float64) for k, v in wf_comp_lists.items()}
 
-    # 6. Tune Meta-Stacker strictly on OOF CV (never peeking at WF!)
-    primary_weights = _tune_distilled_meta_weights(own, oof_comps, wf_recs, wf_comps, studio_map)
+    # 6. Tune Meta-Stacker strictly on OOF CV (never peeking at WF or Blind!)
+    primary_weights = _tune_distilled_meta_weights(own, oof_comps, studio_map)
     cv_scores = _combine_components(oof_comps, primary_weights)
     cv_eval = evaluate_model_scores(own, cv_scores)
     cv_studio = eval_studio_retention_track(own, cv_scores, studio_map)
@@ -1027,7 +1102,18 @@ def main() -> int:
         beta_teacher=args.beta_teacher, tau=args.tau, eta_margin=args.eta_margin,
     )
     cal_sc = _combine_components(_predict_farol4_distilled_components(sub_b, cal_recs, layers_map, surp_map, rub_map), primary_weights)
-    conformal_cfg = fit_split_conformal(cal_sc, _compute_bucket_percentiles(cal_recs), nominal_coverage=0.85)
+    cal_pcts = _compute_bucket_percentiles(cal_recs)
+    conformal_cfg = fit_split_conformal(cal_sc, cal_pcts, nominal_coverage=0.85)
+    # Mondrian duration-bucket conformal radii (`<60s` vs `>=60s`) + reachable routing cutoffs
+    lt_mask = np.array([float(r.get("duration_sec") or 0.0) < 60.0 for r in cal_recs], dtype=bool)
+    ge_mask = ~lt_mask
+    if int(lt_mask.sum()) >= 8:
+        conformal_cfg["q_hat_lt60"] = float(fit_split_conformal(cal_sc[lt_mask], cal_pcts[lt_mask], nominal_coverage=0.85)["q_hat"])
+    if int(ge_mask.sum()) >= 8:
+        conformal_cfg["q_hat_ge60"] = float(fit_split_conformal(cal_sc[ge_mask], cal_pcts[ge_mask], nominal_coverage=0.85)["q_hat"])
+    conformal_cfg["exploit_p_min"] = 0.72
+    conformal_cfg["exploit_p_low_min"] = round(max(0.20, 0.72 - float(conformal_cfg["q_hat"])), 4)
+    conformal_cfg["explore_p_high_min"] = 0.65
 
     t_b = _fit_farol4_distilled_bundle(
         train_t, layers_map, surp_map, rub_map, studio_map,
@@ -1155,14 +1241,18 @@ def main() -> int:
     y_3k = (full_views >= 3000).astype(np.int32)
     platt_750 = fit_platt_calibrator(cv_scores, y_750) if int(y_750.sum()) >= 5 else None
     platt_3k = fit_platt_calibrator(cv_scores, y_3k) if int(y_3k.sum()) >= 5 else None
-    oof_sorted = sorted(float(x) for x in cv_scores)
-    tier_a_min = float(np.quantile(cv_scores, 0.70))
-    tier_b_min = float(np.quantile(cv_scores, 0.40))
+    oof_sorted_primary = sorted(float(x) for x in cv_scores)
+    tier_a_primary = float(np.quantile(cv_scores, 0.70))
+    tier_b_primary = float(np.quantile(cv_scores, 0.40))
 
     content_only_weights = dict(primary_weights)
     content_only_weights["bateia_core"] = round(primary_weights.get("bateia_core", 0.0) * 0.4, 4)
     s_co = sum(content_only_weights.values())
     content_only_weights = {k: round(v / s_co, 4) for k, v in content_only_weights.items()}
+    cv_scores_co = _combine_components(oof_comps, content_only_weights)
+    oof_sorted_co = sorted(float(x) for x in cv_scores_co)
+    tier_a_co = float(np.quantile(cv_scores_co, 0.70))
+    tier_b_co = float(np.quantile(cv_scores_co, 0.40))
 
     cross_creator_weights = {
         "br_gen": 0.40,
@@ -1171,6 +1261,10 @@ def main() -> int:
         "viral_k": 0.10,
         "survival": 0.05,
     }
+    cv_scores_cc = _combine_components(oof_comps, cross_creator_weights)
+    oof_sorted_cc = sorted(float(x) for x in cv_scores_cc)
+    tier_a_cc = float(np.quantile(cv_scores_cc, 0.70))
+    tier_b_cc = float(np.quantile(cv_scores_cc, 0.40))
 
     heads_ser: dict[str, Any] = {
         "viral_kernel": serialize_kernel_model(full_b["head_viral"]),
@@ -1253,35 +1347,43 @@ def main() -> int:
             "primary": {
                 "blend_weights": primary_weights,
                 "calibration": {
-                    "oof_sorted_scores": [round(x, 6) for x in oof_sorted],
-                    "tier_a_min_raw": round(tier_a_min, 6),
-                    "tier_b_min_raw": round(tier_b_min, 6),
+                    "oof_sorted_scores": [round(x, 6) for x in oof_sorted_primary],
+                    "tier_a_min_raw": round(tier_a_primary, 6),
+                    "tier_b_min_raw": round(tier_b_primary, 6),
                 },
             },
             "content_only": {
                 "blend_weights": content_only_weights,
                 "calibration": {
-                    "oof_sorted_scores": [round(x, 6) for x in oof_sorted],
-                    "tier_a_min_raw": round(tier_a_min, 6),
-                    "tier_b_min_raw": round(tier_b_min, 6),
+                    "oof_sorted_scores": [round(x, 6) for x in oof_sorted_co],
+                    "tier_a_min_raw": round(tier_a_co, 6),
+                    "tier_b_min_raw": round(tier_b_co, 6),
                 },
             },
             "cross_creator": {
                 "blend_weights": cross_creator_weights,
                 "calibration": {
-                    "oof_sorted_scores": [round(x, 6) for x in oof_sorted],
-                    "tier_a_min_raw": round(tier_a_min, 6),
-                    "tier_b_min_raw": round(tier_b_min, 6),
+                    "oof_sorted_scores": [round(x, 6) for x in oof_sorted_cc],
+                    "tier_a_min_raw": round(tier_a_cc, 6),
+                    "tier_b_min_raw": round(tier_b_cc, 6),
                 },
             },
         },
-        "conformal": {k: (round(v, 5) if isinstance(v, float) else v) for k, v in conformal_cfg.items() if k != "oof_sorted"},
+        "conformal": {k: (round(v, 5) if isinstance(v, float) else v) for k, v in conformal_cfg.items() if k != "oof_sorted_scores"},
         "rubric_null_logits": rubric_null_logits,
         "norms": full_b["norms"],
         "heads": heads_ser,
         "breakout_calibration": {"ge_750": platt_750, "ge_3k": platt_3k},
         "bootstrap_vs_alpha": {"cv": boot_cv, "walk_forward": boot_wf},
         "cohort_263_comparison": cohort_263,
+        "raw_eval_predictions": {
+            "cv_clip_ids": [str(r["clip_id"]) for r in own],
+            "cv_scores": [round(float(x), 6) for x in cv_scores],
+            "wf_clip_ids": [str(r["clip_id"]) for r in wf_recs],
+            "wf_scores": [round(float(x), 6) for x in wf_scores],
+            "blind_clip_ids": [str(r["clip_id"]) for r in test_recs],
+            "blind_scores": [round(float(x), 6) for x in blind_sc],
+        },
         "prismbench_metrics": {
             "cv": cv_eval,
             "blind": blind_eval,
@@ -1293,9 +1395,12 @@ def main() -> int:
         },
     }
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(artifact, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"[farol4-m4] Saved staged challenger -> {args.out}", flush=True)
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    from lume_core.artifacts import save_compact_model_json
+
+    comp_stats = save_compact_model_json(args.out, artifact)
+    print(f"[farol4-m4] Saved compact staged challenger -> {args.out} ({comp_stats})", flush=True)
 
     # Write & archive M4 Distillation Benchmark Report
     rep_lines = [

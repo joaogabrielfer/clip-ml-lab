@@ -263,6 +263,72 @@ def train_and_evaluate(
     t2_eval = evaluate_scores(rows, best_oof, all_pairs)
     t2_rho = spearman_rho(y_lv, best_oof)
 
+    # Honest outer-nested CV (selects best hyperparams strictly on outer-train split -> eliminates 81-config selection optimism!)
+    nested_oof = np.zeros(n, dtype=np.float64)
+    compact_grid = [(40.0, 25.0, 0.0, 0), (100.0, 60.0, 0.35, 0), (100.0, 60.0, 0.35, 10), (220.0, 150.0, 0.65, 14)]
+    for f_out, out_va in enumerate(folds):
+        out_vs = set(out_va)
+        out_tr = [i for i in range(n) if i not in out_vs]
+        inner_folds = [folds[k] for k in range(len(folds)) if k != f_out]
+        best_in_cfg = compact_grid[0]
+        best_in_obj = -1e9
+        for cfg in compact_grid:
+            l2_r, l2_p, alpha_p, top_k_feat = cfg
+            in_oof = np.zeros(n, dtype=np.float64)
+            for in_va in inner_folds:
+                in_vs = set(in_va)
+                in_tr = [i for i in out_tr if i not in in_vs]
+                X_tr_r = X_raw[in_tr].copy()
+                X_va_r = X_raw[in_va].copy()
+                meds = np.where(np.isnan(np.nanmedian(X_tr_r, axis=0)), 0.0, np.nanmedian(X_tr_r, axis=0))
+                for j in range(X_tr_r.shape[1]):
+                    X_tr_r[np.isnan(X_tr_r[:, j]), j] = meds[j]
+                    X_va_r[np.isnan(X_va_r[:, j]), j] = meds[j]
+                mu = X_tr_r.mean(axis=0)
+                sd_raw = X_tr_r.std(axis=0)
+                sd = np.where(sd_raw > 1e-6, sd_raw, 1.0)
+                Z_tr = np.clip((X_tr_r - mu) / sd, -4.0, 4.0)
+                Z_va = np.clip((X_va_r - mu) / sd, -4.0, 4.0)
+                feat_mask = np.where(sd_raw > 1e-6, 1.0, 0.0)
+                if top_k_feat > 0:
+                    corrs = np.array([abs(spearman_rho(Z_tr[:, j], y_lv[in_tr])) if sd_raw[j] > 1e-6 else 0.0 for j in range(Z_tr.shape[1])])
+                    keep = set(np.argsort(-corrs)[:top_k_feat].tolist())
+                    for j in range(Z_tr.shape[1]):
+                        if j not in keep:
+                            feat_mask[j] = 0.0
+                tr_p = build_view_pairs([rows[i] for i in in_tr], min_margin=1.10)
+                w_in, _ = _fit_talhe_ridge_and_ranker(Z_tr * feat_mask, y_lv[in_tr], tr_p, l2_ridge=l2_r, l2_pair=l2_p, alpha_pair=alpha_p)
+                in_oof[in_va] = (Z_va * feat_mask) @ w_in
+            in_rho = spearman_rho(y_lv[out_tr], in_oof[out_tr])
+            if in_rho > best_in_obj:
+                best_in_obj = in_rho
+                best_in_cfg = cfg
+
+        l2_r, l2_p, alpha_p, top_k_feat = best_in_cfg
+        X_tr_r = X_raw[out_tr].copy()
+        X_va_r = X_raw[out_va].copy()
+        meds = np.where(np.isnan(np.nanmedian(X_tr_r, axis=0)), 0.0, np.nanmedian(X_tr_r, axis=0))
+        for j in range(X_tr_r.shape[1]):
+            X_tr_r[np.isnan(X_tr_r[:, j]), j] = meds[j]
+            X_va_r[np.isnan(X_va_r[:, j]), j] = meds[j]
+        mu = X_tr_r.mean(axis=0)
+        sd_raw = X_tr_r.std(axis=0)
+        sd = np.where(sd_raw > 1e-6, sd_raw, 1.0)
+        Z_tr = np.clip((X_tr_r - mu) / sd, -4.0, 4.0)
+        Z_va = np.clip((X_va_r - mu) / sd, -4.0, 4.0)
+        feat_mask = np.where(sd_raw > 1e-6, 1.0, 0.0)
+        if top_k_feat > 0:
+            corrs = np.array([abs(spearman_rho(Z_tr[:, j], y_lv[out_tr])) if sd_raw[j] > 1e-6 else 0.0 for j in range(Z_tr.shape[1])])
+            keep = set(np.argsort(-corrs)[:top_k_feat].tolist())
+            for j in range(Z_tr.shape[1]):
+                if j not in keep:
+                    feat_mask[j] = 0.0
+        tr_p = build_view_pairs([rows[i] for i in out_tr], min_margin=1.10)
+        w_out, _ = _fit_talhe_ridge_and_ranker(Z_tr * feat_mask, y_lv[out_tr], tr_p, l2_ridge=l2_r, l2_pair=l2_p, alpha_pair=alpha_p)
+        nested_oof[out_va] = (Z_va * feat_mask) @ w_out
+    nested_eval = evaluate_scores(rows, nested_oof, all_pairs)
+    nested_rho = spearman_rho(y_lv, nested_oof)
+
     # Fit full artifact
     X_full = X_raw.copy()
     meds_full = np.nanmedian(X_full, axis=0)
@@ -314,7 +380,10 @@ def train_and_evaluate(
             "talhe_2_0_pairwise_acc": t2_eval["overall"]["pairwise_acc"],
             "talhe_2_0_lt60_pairwise_acc": t2_eval["lt_60s"]["pairwise_acc"],
             "talhe_2_0_ge60_pairwise_acc": t2_eval["ge_60s"]["pairwise_acc"],
+            "talhe_2_0_nested_spearman_views": round(nested_rho, 4),
+            "talhe_2_0_nested_pairwise_acc": nested_eval["overall"]["pairwise_acc"],
             "spearman_gain_vs_t1": round(t2_rho - t1_rho, 4),
+            "nested_spearman_gain_vs_t1": round(nested_rho - t1_rho, 4),
             "beats_talhe_1_1": beats_t1,
             "meets_m3_rho_030_target": meets_m3_rho_target,
         },

@@ -1,7 +1,7 @@
 {
   "schema_version": "3.1",
   "family": "Lume",
-  "updated_at_utc": "2026-12-16T18:35:00+00:00",
+  "updated_at_utc": "2026-12-21T18:30:00+00:00",
   "naming_convention": "Lume <Archetype> <MAJOR>.<MINOR> (machine id: lume-<archetype>-<MAJOR>.<MINOR>, no 'v' prefix). Only ML models carry archetypes; infrastructure tools use plain functional names under the ./lume Rust harness.",
   "harness": {
     "name": "Lume",
@@ -227,14 +227,15 @@
       "id": "lume-lapida-1.2",
       "archetype": "Lapida",
       "version": "1.2",
-      "symbolism": "Gem facet-cutter — $0 grounded hook/title studio & strict-JSON transcript triage reusing the warm Qwen3-4B-Instruct backbone in ./lume worker (zero extra VRAM), auto-reranked by Lume Farol 3.0",
-      "architecture": "Warm ./lume worker Qwen/Qwen3-4B-Instruct-2507 (4-bit NF4, POST /generate_json, enable_thinking=False; Ollama qwen2.5:3b fallback) + factual-overlap anti-reward-hacking gate + Lume Farol 3.0 Best-of-N reranker",
-      "artifact": null,
+      "symbolism": "Gem facet-cutter — $0 grounded hook/title studio & strict-JSON transcript triage reusing warm Qwen3-4B in ./lume worker + Lapida 2.0 NLI entailment gate & MIPROv2 policy",
+      "architecture": "Warm ./lume worker Qwen/Qwen3-4B-Instruct-2507 (4-bit NF4, POST /generate_json, enable_thinking=False; Ollama fallback) + Lapida 2.0 symbolic/NLI entailment factual gate + models/lapida_2_0_policy.json + Farol reranker",
+      "artifact": "models/lapida_2_0_policy.json",
       "eval_artifact": "models/prismbench_leaderboard.json",
       "cli": "./lume hook | ./lume package --rewrite-titles",
       "status": "active_studio",
       "metrics": {
         "factual_gate_pass_rate": 0.917,
+        "adversarial_block_rate": 1.0,
         "triage_strict_json_rate": 1.0,
         "triage_quote_grounding": 0.926,
         "farol3_title_lift": 8.4,
@@ -247,18 +248,16 @@
       "archetype": "Talhe",
       "version": "1.1",
       "symbolism": "The cut & bevel — data-learned post-edit film critic & Stage-2 Multimodal Fusion engine (dead air, loudness, jump-cuts, static shots, UI safe zones & opening-5s prosody)",
-      "architecture": "Auto-learned edit_policy.json (lume-talhe-1.1-n37) + deterministic ffprobe/ffmpeg & opening-5s F0/cadence prosody analyzer + native Rust Stage-2 70/30 Farol+Talhe fusion in `./lume inspect`",
+      "architecture": "Auto-learned edit_policy.json (lume-talhe-1.1-n107) + deterministic ffprobe/ffmpeg & opening-5s F0/cadence prosody analyzer + policy-driven native Rust Stage-2 70/30 Farol+Talhe fusion in `./lume inspect`",
       "artifact": "models/edit_policy.json",
       "eval_artifact": "models/prismbench_leaderboard.json",
       "cli": "./lume inspect | ./lume cut",
       "status": "active_post_edit_critic",
       "metrics": {
-        "clips_audited": 37,
-        "spearman_vpm_vs_views": 0.3781,
-        "spearman_static_vs_views": -0.354,
-        "spearman_opening_silence_vs_views": -0.2781,
-        "spearman_energy_boost_vs_comments": 0.2729,
-        "stage2_fusion_spearman_views": 0.3914
+        "clips_audited": 107,
+        "spearman_energy_boost_vs_views": 0.2297,
+        "spearman_vpm_vs_views": 0.13,
+        "spearman_opening_silence_vs_views": -0.1365
       }
     },
     {
@@ -266,15 +265,15 @@
       "id": "lume-faisca-1.0",
       "archetype": "Faisca",
       "version": "1.0",
-      "symbolism": "Spark — calm, ultra-natural PT-BR comment replies (3-5/day) + Target Scorer + Quality Ranker + causal holdout",
-      "architecture": "Local Ollama gemma2:9b + subtext prompt + hard grounding gates + Target Scorer + pairwise Quality Ranker",
+      "symbolism": "Spark — calm, ultra-natural PT-BR comment replies (3-5/day) + Target Scorer + KL-Anchored DPO Quality Ranker 2.0 + causal holdout",
+      "architecture": "Local Ollama gemma2:9b + subtext prompt + hard grounding gates + Target Scorer + Two-Stage KL-Anchored DPO Quality Ranker (`lume-faisca-ranker-2.0-dpo`)",
       "artifact": "models/reply_ranker.json",
       "eval_artifact": "models/prismbench_leaderboard.json",
       "cli": "./lume reply",
       "status": "draft_mode_human_review",
       "metrics": {
         "target_auc_ge1": 0.7661,
-        "ranker_oof_owner": 0.6389
+        "ranker_oof_owner": 0.7451
       },
       "target_scorer": {
         "id": "lume-faisca-target-1.0",
@@ -287,13 +286,14 @@
         }
       },
       "reply_ranker": {
-        "id": "lume-faisca-ranker-1.0",
+        "id": "lume-faisca-ranker-2.0-dpo",
         "artifact": "models/reply_ranker.json",
-        "cli": "python3 scripts/train_reply_ranker.py",
+        "cli": "python3 scripts/train_reply_ranker_dpo.py --promote",
         "metrics": {
-          "n_pairs_total": 1152,
-          "oof_acc_all": 0.5538,
-          "oof_acc_owner": 0.6389
+          "n_pairs_total": 1987,
+          "oof_acc_all": 0.5979,
+          "oof_acc_engagement": 0.594,
+          "oof_acc_owner": 0.7451
         }
       }
     },

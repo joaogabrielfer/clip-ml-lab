@@ -709,7 +709,19 @@ def eval_studio_retention_track(
             watch_x.append(sv); watch_y.append(float(st["avg_watch_sec"]))
         if st.get("saves") is not None and st.get("new_followers") is not None and int(st.get("views") or 0) > 0:
             taste_x.append(sv)
-            taste_y.append(math.log1p(int(st["saves"]) + 3 * int(st["new_followers"])) - math.log1p(int(st["views"])))
+            taste_y.append((math.log1p(int(st["saves"]) + 3 * int(st["new_followers"])), math.log1p(int(st["views"]))))
+
+    # OLS-residualize log1p(saves + 3*new_followers) on log1p(views) to eliminate denominator coupling!
+    taste_rho: float | None = None
+    if len(taste_y) >= 5:
+        sf_arr = np.asarray([p[0] for p in taste_y], dtype=np.float64)
+        vw_arr = np.asarray([p[1] for p in taste_y], dtype=np.float64)
+        vw_c = vw_arr - float(np.mean(vw_arr))
+        denom = float(np.dot(vw_c, vw_c))
+        slope = float(np.dot(vw_c, sf_arr - float(np.mean(sf_arr))) / denom) if denom > 1e-9 else 0.0
+        intercept = float(np.mean(sf_arr)) - slope * float(np.mean(vw_arr))
+        taste_resid = (sf_arr - (intercept + slope * vw_arr)).tolist()
+        taste_rho = _safe_spearman(taste_x, taste_resid)
 
     return {
         "n_matched_studio": len(comp_x) or len(watch_x),
@@ -718,7 +730,7 @@ def eval_studio_retention_track(
         "completion_pct_spearman": _safe_spearman(comp_x, comp_y),
         "avg_watch_sec_spearman": _safe_spearman(watch_x, watch_y),
         "survival_c_index": concordance_index(np.asarray(watch_y), np.asarray(watch_x)) if len(watch_x) >= 5 else None,
-        "high_taste_saves_follows_spearman": _safe_spearman(taste_x, taste_y),
+        "high_taste_saves_follows_spearman": taste_rho,
     }
 
 
@@ -2453,7 +2465,29 @@ def run_challenger_eval(
     ref_st = ((ref_lb.get("tracks") or {}).get("studio_retention_alignment") or {}).get("models", {}).get(ref_id, {})
     ref_br = ((ref_lb.get("tracks") or {}).get("unseen_br_left_creators") or {}).get("models", {}).get(ref_id, {})
 
-    ch_metrics = art.get("prismbench_metrics") or art.get("eval_metrics") or art.get("metrics") or {}
+    ch_metrics = dict(art.get("prismbench_metrics") or art.get("eval_metrics") or art.get("metrics") or {})
+    recomputed_from_raw = False
+    raw_preds = art.get("raw_eval_predictions")
+    if isinstance(raw_preds, dict) and raw_preds.get("cv_clip_ids") and raw_preds.get("cv_scores"):
+        own_all = _load_own_mature()
+        by_id = {str(r.get("clip_id")): r for r in own_all}
+        cv_recs_r = [by_id[c] for c in raw_preds["cv_clip_ids"] if c in by_id]
+        cv_sc_r = np.asarray([float(s) for c, s in zip(raw_preds["cv_clip_ids"], raw_preds["cv_scores"]) if c in by_id], dtype=np.float64)
+        if len(cv_recs_r) >= 20:
+            ch_metrics["cv"] = evaluate_model_scores(cv_recs_r, cv_sc_r)
+            ch_metrics["studio"] = eval_studio_retention_track(cv_recs_r, cv_sc_r, load_latest_studio_map())
+            recomputed_from_raw = True
+        if raw_preds.get("wf_clip_ids") and raw_preds.get("wf_scores"):
+            wf_recs_r = [by_id[c] for c in raw_preds["wf_clip_ids"] if c in by_id]
+            wf_sc_r = np.asarray([float(s) for c, s in zip(raw_preds["wf_clip_ids"], raw_preds["wf_scores"]) if c in by_id], dtype=np.float64)
+            if len(wf_recs_r) >= 20:
+                ch_metrics["walk_forward"] = evaluate_model_scores(wf_recs_r, wf_sc_r)
+        if raw_preds.get("blind_clip_ids") and raw_preds.get("blind_scores"):
+            bl_recs_r = [by_id[c] for c in raw_preds["blind_clip_ids"] if c in by_id]
+            bl_sc_r = np.asarray([float(s) for c, s in zip(raw_preds["blind_clip_ids"], raw_preds["blind_scores"]) if c in by_id], dtype=np.float64)
+            if len(bl_recs_r) >= 10:
+                ch_metrics["blind"] = evaluate_model_scores(bl_recs_r, bl_sc_r)
+
     report_path = REPORTS_DIR / f"challenger_eval_{re.sub(r'[^a-zA-Z0-9_.-]+', '_', mid)}.md"
 
     def _fmt(v: Any) -> str:
@@ -2463,6 +2497,7 @@ def run_challenger_eval(
         "challenger_id": mid,
         "challenger_path": str(challenger_path),
         "reference_champion": ref_id,
+        "recomputed_from_raw": recomputed_from_raw,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "challenger_metrics": ch_metrics,
         "reference_metrics": {

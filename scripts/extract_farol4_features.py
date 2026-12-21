@@ -15,6 +15,7 @@ import argparse
 import copy
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from farol4_features_core import (
     DEFAULT_LAYER_FRACS,
     DEFAULT_MAX_LEN,
     DEFAULT_MAX_TRANSCRIPT_CHARS,
+    PROMPT_EOL_SUFFIX,
     RUBRIC_DIMS_6,
     build_farol4_full_prompt,
     build_farol4_hook_prompt,
@@ -39,7 +41,7 @@ from farol4_features_core import (
     expected_meta,
     logit_to_prob,
 )
-from prism_bench import DATA_DIR, _load_jsonl, _load_own_mature
+from prism_bench import DATA_DIR, PROJECT_ROOT, _load_jsonl, _load_own_mature
 
 DEFAULT_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 LAYERS_CACHE = DATA_DIR / "farol4_qwen3_4b_layers.npz"
@@ -127,19 +129,31 @@ def extract_single_clip_farol4(
             tag = f"l{int(round(f * 100))}"
             layer_vecs[tag] = v.cpu().numpy().astype(np.float32)
 
-        # Compute token-level surprisal S(t) and predictive entropy H(t) on shifted logits (zero extra pass)
+        # Compute token-level surprisal S(t) and predictive entropy H(t) strictly on the TRANSCRIPT span
+        # (excludes static English prompt header/metadata and Portuguese PromptEOL suffix!)
         seq_len = int(inp["input_ids"].shape[1])
         if seq_len >= 6:
             logits_shift = out.logits[0, :-1, :].float()  # [T-1, V]
             targets = inp["input_ids"][0, 1:]             # [T-1]
-            # Exact logsumexp is fast and avoids allocating full [T, V] float32 probs unnecessarily
-            lse = torch.logsumexp(logits_shift, dim=-1)   # [T-1]
-            target_logits = logits_shift.gather(1, targets.unsqueeze(-1)).squeeze(-1)
+            t_start = 0
+            t_end = seq_len - 1
+            if "Transcript: " in full_prompt:
+                hdr = full_prompt.split("Transcript: ", 1)[0] + "Transcript: "
+                t_start = max(0, len(tokenizer.encode(hdr, add_special_tokens=True)) - 1)
+            if full_prompt.endswith(PROMPT_EOL_SUFFIX):
+                body_no_suf = full_prompt[: -len(PROMPT_EOL_SUFFIX)]
+                t_end = min(seq_len - 1, max(t_start + 1, len(tokenizer.encode(body_no_suf, add_special_tokens=True)) - 1))
+            if t_end - t_start < 4:
+                t_start, t_end = 0, seq_len - 1
+
+            ls_span = logits_shift[t_start:t_end]
+            tg_span = targets[t_start:t_end]
+            lse = torch.logsumexp(ls_span, dim=-1)
+            target_logits = ls_span.gather(1, tg_span.unsqueeze(-1)).squeeze(-1)
             surp = (lse - target_logits).cpu().numpy()
-            # Compute entropy in chunks to keep peak VRAM <= 6 GB
             ent_chunks = []
-            for s0 in range(0, logits_shift.shape[0], 64):
-                sl = logits_shift[s0 : s0 + 64]
+            for s0 in range(0, ls_span.shape[0], 64):
+                sl = ls_span[s0 : s0 + 64]
                 log_p = sl - lse[s0 : s0 + 64].unsqueeze(-1)
                 ent = -(log_p.exp() * log_p).sum(dim=-1)
                 ent_chunks.append(ent.cpu().numpy())
@@ -460,7 +474,11 @@ def main() -> int:
     if args.benchmark_latency > 0 and args.compare_farol3:
         from score_v2_0 import PROBE_PATH, score_record_v2_0
 
-        art3 = json.loads(PROBE_PATH.read_text(encoding="utf-8"))
+        if str(PROJECT_ROOT) not in sys.path:
+            sys.path.insert(0, str(PROJECT_ROOT))
+        from lume_core.artifacts import load_model_artifact
+
+        art3 = load_model_artifact(PROBE_PATH)
         model.model._full_causal_lm = model
         t3 = time.perf_counter()
         for r in todo:

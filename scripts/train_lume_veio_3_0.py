@@ -229,10 +229,10 @@ def fit_elkan_noto_pu(
         return {"w": w, "b": b, "c_hat": 1.0, "n_unlabeled_used": 0, "mean_unlabeled_pos_weight": 0.0}
 
     # Combine labeled + unlabeled for Stage 1 propensity g(x) = P(s=1|x)
-    # Explicit positives: s=1; explicit rejected + unlabeled: s=0 (with milder weight on unlabeled)
+    # Elkan-Noto theorem requires unweighted unlabeled negatives so g(x) estimates true P(s=1|x) cleanly.
     X_s1 = np.vstack([Z_labeled, Z_unlabeled])
     s_s1 = np.concatenate([y_labeled, np.zeros(n_unl, dtype=np.float64)])
-    w_s1 = np.concatenate([w_labeled, np.full(n_unl, 0.35, dtype=np.float64)])
+    w_s1 = np.concatenate([w_labeled, np.ones(n_unl, dtype=np.float64)])
 
     # Out-of-fold propensity on positives (3-fold internal) to estimate unbiased c_hat
     pos_idxs = np.where(y_labeled > 0.5)[0]
@@ -383,14 +383,19 @@ def train_and_evaluate(
     if n < 30:
         raise RuntimeError(f"Need >=30 labeled episodes in veio_discoveries, found {n}")
 
-    # Deterministic 5-fold stratified split (strictly identical split logic to Veio 2.0)
-    pos_idx = [i for i, r in enumerate(labeled) if r["editor_decision"] == "selected"]
-    neg_idx = [i for i, r in enumerate(labeled) if r["editor_decision"] == "rejected"]
+    # Channel-grouped 5-fold CV (zero same-channel overlap between train and validation folds!)
+    by_ch: dict[str, list[int]] = {}
+    for i, r in enumerate(labeled):
+        ch = str(r.get("channel") or f"__ch_{i}").strip().lower()
+        by_ch.setdefault(ch, []).append(i)
+    sorted_chs = sorted(by_ch.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    fold_sizes = [0] * 5
     folds = np.zeros(n, dtype=int)
-    for k, i in enumerate(pos_idx):
-        folds[i] = k % 5
-    for k, i in enumerate(neg_idx):
-        folds[i] = k % 5
+    for _ch, idxs in sorted_chs:
+        best_f = min(range(5), key=lambda f: fold_sizes[f])
+        for idx in idxs:
+            folds[idx] = best_f
+        fold_sizes[best_f] += len(idxs)
 
     v1_scores = np.array([float(r.get("veio_score") or 0.0) for r in labeled], dtype=np.float64)
     y_all = np.array([1.0 if r["editor_decision"] == "selected" else 0.0 for r in labeled], dtype=np.float64)

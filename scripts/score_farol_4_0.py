@@ -28,11 +28,16 @@ def _l2_norm_1d(v: np.ndarray) -> np.ndarray:
 
 
 def _predict_kernel_one(km: dict[str, Any], x_vec: np.ndarray) -> float:
-    xn = _l2_norm_1d(np.asarray(x_vec, dtype=np.float64))
+    x_arr = np.asarray(x_vec, dtype=np.float64)
+    if km.get("x_center") is not None:
+        x_arr = x_arr - np.asarray(km["x_center"], dtype=np.float64)
+    xn = _l2_norm_1d(x_arr)
+    mode = str(km.get("metric_mode") or "hybrid")
+    if mode == "cosine" and km.get("primal_weights") is not None:
+        return float(xn @ np.asarray(km["primal_weights"], dtype=np.float64)) + float(km["y_mean"])
     xs = np.asarray(km["x_support"], dtype=np.float64)
     alpha = np.asarray(km["alpha"], dtype=np.float64)
     k_lin = xs @ xn
-    mode = str(km.get("metric_mode") or "hybrid")
     if mode == "cosine":
         k = k_lin
     else:
@@ -204,10 +209,27 @@ def score_record_farol_4_from_features(
     oof_s = cal["oof_sorted_scores"]
     p_hat = bisect.bisect_right(oof_s, raw_score) / max(len(oof_s), 1)
     conf = artifact.get("conformal") or {}
-    q_hat = float(conf.get("q_hat", 0.25))
+    # Mondrian duration-bucket conformal radius when calibrated, else global q_hat
+    if dur >= 60.0 and conf.get("q_hat_ge60") is not None:
+        q_hat = float(conf["q_hat_ge60"])
+    elif dur < 60.0 and conf.get("q_hat_lt60") is not None:
+        q_hat = float(conf["q_hat_lt60"])
+    else:
+        q_hat = float(conf.get("q_hat", 0.25))
     p_low = round(max(0.0, p_hat - q_hat), 4)
     p_high = round(min(1.0, p_hat + q_hat), 4)
     tier = "A" if raw_score >= cal["tier_a_min_raw"] else ("B" if raw_score >= cal["tier_b_min_raw"] else "C")
+
+    # Reachable adaptive conformal routing (avoids dead exploit branch when q_hat > 0.40)
+    exploit_p_min = float(conf.get("exploit_p_min", 0.72))
+    exploit_low_min = float(conf.get("exploit_p_low_min", max(0.20, round(exploit_p_min - q_hat, 4))))
+    explore_high_min = float(conf.get("explore_p_high_min", 0.65))
+    if p_hat >= exploit_p_min and p_low >= exploit_low_min:
+        conf_routing = "exploit"
+    elif p_high >= explore_high_min:
+        conf_routing = "explore"
+    else:
+        conf_routing = "reject"
 
     out: dict[str, Any] = {
         "clip_id": rec.get("clip_id", "candidate"),
@@ -222,9 +244,10 @@ def score_record_farol_4_from_features(
         "raw_score": round(raw_score, 5),
         "conformal": {
             "nominal_coverage": float(conf.get("nominal_coverage", 0.85)),
+            "q_hat": round(q_hat, 4),
             "p_low": p_low,
             "p_high": p_high,
-            "routing": "exploit" if p_low >= 0.60 else ("explore" if p_high >= 0.70 else "reject"),
+            "routing": conf_routing,
         },
         "hook_body_tension": round(tension, 4),
         "component_z": {k: round(v, 3) for k, v in comps.items()},

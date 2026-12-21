@@ -480,7 +480,7 @@ impl Orchestrator {
             .run_id
             .or_else(|| prior.as_ref().and_then(|p| p.run_id.clone()));
         let pre_edit_farol = prior.as_ref().and_then(|p| p.farol_score);
-        let talhe_pacing = compute_talhe_pacing_score(&report);
+        let talhe_pacing = compute_talhe_pacing_score_from_policy(&self.root, &report);
         let (stage2_fused, stage2_tier) = match (pre_edit_farol, talhe_pacing) {
             (Some(f), Some(p)) => {
                 let fused = ((0.70 * f + 0.30 * p) * 10.0).round() / 10.0;
@@ -712,11 +712,23 @@ impl Orchestrator {
     }
 }
 
-/// Stage-2 post-render pacing & acoustic energy score (0-100) calibrated from Lume Talhe 1.1
-/// empirical correlations on matured renders (`n=37`):
-///   +visual_changes_per_min (rho=+0.378), -longest_static_shot_sec (rho=-0.354),
-///   -opening_3s_silence_ratio (rho=-0.278), +opening_energy_boost_db (rho=+0.273).
+/// Stage-2 post-render pacing & acoustic energy score (0-100) dynamically calibrated from
+/// `models/edit_policy.json` empirical correlations & rules when present (falling back to
+/// `compute_talhe_pacing_score` defaults when absent).
+pub fn compute_talhe_pacing_score_from_policy(root: &Path, report: &Value) -> Option<f64> {
+    let pol_path = root.join("models").join("edit_policy.json");
+    let pol: Option<Value> = fs::read_to_string(&pol_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
+    compute_talhe_pacing_score_inner(report, pol.as_ref())
+}
+
+#[cfg(test)]
 pub fn compute_talhe_pacing_score(report: &Value) -> Option<f64> {
+    compute_talhe_pacing_score_inner(report, None)
+}
+
+fn compute_talhe_pacing_score_inner(report: &Value, policy: Option<&Value>) -> Option<f64> {
     let m = report.get("metrics")?;
     let vpm = m.get("visual_changes_per_min").and_then(|v| v.as_f64())?;
     let static_s = m.get("longest_static_shot_sec").and_then(|v| v.as_f64())?;
@@ -729,12 +741,57 @@ pub fn compute_talhe_pacing_score(report: &Value) -> Option<f64> {
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0);
 
+    let rules = policy.and_then(|p| p.get("rules"));
+    let max_sil = rules
+        .and_then(|r| r.get("max_opening_3s_silence_ratio"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.35)
+        .max(0.15);
+    let max_static = rules
+        .and_then(|r| r.get("max_longest_static_shot_sec_lt60"))
+        .and_then(|v| v.as_f64())
+        .map(|x| x + 8.0)
+        .unwrap_or(25.0);
+
     let s_vpm = ((vpm / 14.0) * 100.0).clamp(0.0, 100.0);
-    let s_static = ((1.0 - (static_s - 3.0) / 22.0) * 100.0).clamp(0.0, 100.0);
-    let s_sil = ((1.0 - sil / 0.35) * 100.0).clamp(0.0, 100.0);
+    let s_static =
+        ((1.0 - (static_s - 3.0) / (max_static - 3.0).max(5.0)) * 100.0).clamp(0.0, 100.0);
+    let s_sil = ((1.0 - sil / (max_sil * 1.4)) * 100.0).clamp(0.0, 100.0);
     let s_boost = (((boost + 3.0) / 6.0) * 100.0).clamp(0.0, 100.0);
 
-    let score = 0.35 * s_vpm + 0.30 * s_static + 0.20 * s_sil + 0.15 * s_boost;
+    let (w_vpm, w_static, w_sil, w_boost) =
+        if let Some(corrs) = policy.and_then(|p| p.get("empirical_correlations")) {
+            let rv = corrs
+                .get("visual_changes_per_min")
+                .and_then(|c| c.get("rho_views"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.13)
+                .max(0.04);
+            let rs = (-corrs
+                .get("longest_static_shot_sec")
+                .and_then(|c| c.get("rho_views"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(-0.06))
+            .max(0.04);
+            let rsil = (-corrs
+                .get("opening_3s_silence_ratio")
+                .and_then(|c| c.get("rho_views"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(-0.14))
+            .max(0.04);
+            let rb = corrs
+                .get("opening_energy_boost_db")
+                .and_then(|c| c.get("rho_views"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.23)
+                .max(0.04);
+            let tot = rv + rs + rsil + rb;
+            (rv / tot, rs / tot, rsil / tot, rb / tot)
+        } else {
+            (0.35, 0.30, 0.20, 0.15)
+        };
+
+    let score = w_vpm * s_vpm + w_static * s_static + w_sil * s_sil + w_boost * s_boost;
     Some((score * 10.0).round() / 10.0)
 }
 

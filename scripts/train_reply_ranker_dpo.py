@@ -69,6 +69,7 @@ def extract_dpo_reply_features(reply: str, parent: str, parent_category: str | N
             "",
             p,
             parent_category or "opinion",
+            use_ranker=False,
         )
     )
     base.update({

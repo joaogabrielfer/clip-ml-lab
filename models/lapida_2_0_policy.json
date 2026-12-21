@@ -1,6 +1,6 @@
 {
   "model_id": "lume-lapida-2.0",
-  "updated_at_utc": "2026-12-21T17:44:47+00:00",
+  "updated_at_utc": "2026-12-21T20:24:40+00:00",
   "n_mature_clips_analyzed": 306,
   "n_studio_5s_clips": 46,
   "nli_gate_config": {
@@ -44,7 +44,7 @@
   ],
   "nli_benchmark": {
     "n_real_titles": 322,
-    "real_title_pass_rate": 0.6211,
+    "real_title_pass_rate": 0.677,
     "n_verified_grounded": 76,
     "verified_grounded_pass_rate": 1.0,
     "n_adversarial": 320,

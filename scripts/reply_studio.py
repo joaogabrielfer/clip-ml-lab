@@ -606,9 +606,16 @@ def heuristic_score(text: str, style: str, transcript: str, comment: str, target
     if use_ranker:
         ranker = load_reply_ranker()
         if ranker and ranker.get("promoted"):
-            from train_reply_ranker import extract_reply_features, score_reply_features
+            from train_reply_ranker import REPLY_FEATURES, extract_reply_features, score_reply_features
 
-            p = score_reply_features(extract_reply_features(t, comment, target_category), ranker)
+            req_feats = set(ranker.get("features") or [])
+            if req_feats - set(REPLY_FEATURES):
+                from train_reply_ranker_dpo import extract_dpo_reply_features
+
+                r_feats = extract_dpo_reply_features(t, comment, target_category)
+            else:
+                r_feats = extract_reply_features(t, comment, target_category)
+            p = score_reply_features(r_feats, ranker)
             s += 0.70 * (p - 0.5)
     return round(s, 4)
 

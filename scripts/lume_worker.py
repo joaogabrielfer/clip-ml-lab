@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,7 +29,14 @@ from typing import Any
 
 from prediction_tracker import log_prediction
 from score_v2_0 import PROBE_PATH, load_v2_0_scorer, score_record_v2_0
+from storage_guard import DATA_DIR, PROJECT_ROOT
 from stylometry import duration_bucket, extract_stylometry
+
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+from lume_core.artifacts import load_model_artifact
+
+DEFAULT_FAROL4_SHADOW_PATH = DATA_DIR / "challengers" / "lume_farol_4_0.json"
 
 DEFAULT_PORT = 8766
 MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB safety cap against oversize payloads
@@ -60,7 +69,7 @@ def _parse_json_output(raw: str) -> dict[str, Any] | None:
 
 
 class WorkerState:
-    def __init__(self, probe_path: Path) -> None:
+    def __init__(self, probe_path: Path, shadow_path: Path | None = None) -> None:
         self.probe_path = probe_path
         self.started_at = time.time()
         self.last_activity = self.started_at
@@ -70,6 +79,73 @@ class WorkerState:
         self.full_lm = getattr(self.backbone, "_full_causal_lm", None)
         self.base_model_id = str(self.artifact.get("base_embedding_model") or "Qwen/Qwen3-4B-Instruct-2507")
         self.model_version = str(self.artifact.get("model_version") or "lume-farol-3.0")
+        self.is_farol4_primary = str(self.artifact.get("model_family") or "") == "farol-4"
+
+        # Optional Farol 4.0 Shadow Mode (zero extra VRAM: reuses the exact warm Qwen3-4B model!)
+        self.shadow_artifact: dict[str, Any] | None = None
+        self.shadow_yes_no: tuple[Any, Any] | None = None
+        shadow_enabled = os.environ.get("LUME_FAROL4_SHADOW", "1").strip().lower() not in ("0", "false", "off")
+        sp = shadow_path if shadow_path is not None else DEFAULT_FAROL4_SHADOW_PATH
+        if shadow_enabled and not self.is_farol4_primary and sp.exists():
+            try:
+                sa = load_model_artifact(sp)
+                if str(sa.get("model_family") or "") == "farol-4":
+                    self.shadow_artifact = sa
+            except Exception as exc:
+                print(f"[lume-worker] Warning: failed to load Farol 4.0 shadow artifact {sp}: {exc}", flush=True)
+        if (self.is_farol4_primary or self.shadow_artifact is not None) and self.full_lm is not None:
+            try:
+                from extract_farol4_features import _get_yes_no_tensors
+
+                dev = next(self.full_lm.parameters()).device
+                self.shadow_yes_no = _get_yes_no_tensors(self.tokenizer, dev)
+            except Exception:
+                self.shadow_yes_no = None
+
+    def _log_sqlite_prediction(
+        self, clip_id: str, channel_id: str, out: dict[str, Any], *, title: str = "", duration_sec: float = 60.0
+    ) -> None:
+        try:
+            from telemetry_db import connect_db
+
+            conn = connect_db()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO predictions (
+                        clip_id, model_version, channel_id, predicted_score_0_100,
+                        predicted_tier, predicted_comment_spark, predicted_at_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(clip_id, model_version) DO UPDATE SET
+                        channel_id=excluded.channel_id,
+                        predicted_score_0_100=excluded.predicted_score_0_100,
+                        predicted_tier=excluded.predicted_tier,
+                        predicted_comment_spark=excluded.predicted_comment_spark,
+                        predicted_at_utc=excluded.predicted_at_utc
+                    """,
+                    (
+                        clip_id,
+                        str(out["model_version"]),
+                        channel_id,
+                        round(float(out["viral_score_0_100"]), 2),
+                        str(out["tier"]),
+                        out.get("comment_spark_proxy"),
+                        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception:
+            log_prediction(
+                clip_id=clip_id,
+                model_version=str(out["model_version"]),
+                predicted_score_0_100=float(out["viral_score_0_100"]),
+                predicted_tier=str(out["tier"]),
+                predicted_comment_spark=out.get("comment_spark_proxy"),
+                title=title,
+                duration_sec=duration_sec,
+            )
 
     def touch(self) -> None:
         self.last_activity = time.time()
@@ -107,57 +183,57 @@ class WorkerState:
         scoring_profile = payload.get("scoring_profile")
         if scoring_profile is not None:
             scoring_profile = str(scoring_profile).strip() or None
+        shadow_out: dict[str, Any] | None = None
         with self.lock:
-            out = score_record_v2_0(self.artifact, self.backbone, self.tokenizer, rec, scoring_profile=scoring_profile)
+            if self.is_farol4_primary and self.full_lm is not None:
+                from score_farol_4_0 import score_record_farol_4
+
+                out = score_record_farol_4(
+                    self.artifact,
+                    self.full_lm,
+                    self.tokenizer,
+                    rec,
+                    scoring_profile=scoring_profile,
+                    yes_no_tensors=self.shadow_yes_no,
+                )
+            else:
+                out = score_record_v2_0(self.artifact, self.backbone, self.tokenizer, rec, scoring_profile=scoring_profile)
+                # Passive Farol 4.0 Shadow Mode on packaged clips (or explicit shadow_farol4=true) to build Track W2!
+                run_shadow = (
+                    self.shadow_artifact is not None
+                    and self.full_lm is not None
+                    and (payload.get("shadow_farol4") or payload.get("log_prediction") or (clip_id not in ("", "candidate")))
+                )
+                if run_shadow and self.shadow_artifact is not None:
+                    try:
+                        from score_farol_4_0 import score_record_farol_4
+
+                        shadow_out = score_record_farol_4(
+                            self.shadow_artifact,
+                            self.full_lm,
+                            self.tokenizer,
+                            rec,
+                            scoring_profile=scoring_profile,
+                            yes_no_tensors=self.shadow_yes_no,
+                        )
+                    except Exception as exc:
+                        shadow_out = {"error": str(exc)}
             self.requests_served += 1
 
         out["latency_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
         out["via_warm_worker"] = True
+        if shadow_out is not None and "error" not in shadow_out:
+            out["shadow_farol_4"] = {
+                "model_version": shadow_out["model_version"],
+                "viral_score_0_100": shadow_out["viral_score_0_100"],
+                "tier": shadow_out["tier"],
+                "conformal": shadow_out.get("conformal"),
+            }
 
         if payload.get("log_prediction"):
-            # Write directly to SQLite predictions table (single source of truth with channel_id)
-            try:
-                from telemetry_db import connect_db
-
-                conn = connect_db()
-                try:
-                    conn.execute(
-                        """
-                        INSERT INTO predictions (
-                            clip_id, model_version, channel_id, predicted_score_0_100,
-                            predicted_tier, predicted_comment_spark, predicted_at_utc
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(clip_id, model_version) DO UPDATE SET
-                            channel_id=excluded.channel_id,
-                            predicted_score_0_100=excluded.predicted_score_0_100,
-                            predicted_tier=excluded.predicted_tier,
-                            predicted_comment_spark=excluded.predicted_comment_spark,
-                            predicted_at_utc=excluded.predicted_at_utc
-                        """,
-                        (
-                            clip_id,
-                            out["model_version"],
-                            channel_id,
-                            round(float(out["viral_score_0_100"]), 2),
-                            str(out["tier"]),
-                            out.get("comment_spark_proxy"),
-                            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                        ),
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
-            except Exception:
-                # Fallback to legacy tracker only if SQLite is unreachable
-                log_prediction(
-                    clip_id=clip_id,
-                    model_version=out["model_version"],
-                    predicted_score_0_100=out["viral_score_0_100"],
-                    predicted_tier=out["tier"],
-                    predicted_comment_spark=out.get("comment_spark_proxy"),
-                    title=title,
-                    duration_sec=dur,
-                )
+            self._log_sqlite_prediction(clip_id, channel_id, out, title=title, duration_sec=dur)
+        if shadow_out is not None and "error" not in shadow_out and clip_id not in ("", "candidate"):
+            self._log_sqlite_prediction(clip_id, channel_id, shadow_out, title=title, duration_sec=dur)
         return out
 
     def generate_json(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -241,6 +317,7 @@ def make_handler(state: WorkerState) -> type[BaseHTTPRequestHandler]:
                     "model_version": state.model_version,
                     "base_model": state.base_model_id,
                     "lapida_ready": state.full_lm is not None,
+                    "farol4_shadow_ready": state.shadow_artifact is not None,
                     "requests_served": state.requests_served,
                     "uptime_sec": round(time.time() - state.started_at, 1),
                 })

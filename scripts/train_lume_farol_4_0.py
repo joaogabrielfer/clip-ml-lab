@@ -113,6 +113,48 @@ def _median_gamma(x_norm: np.ndarray) -> float:
     return float(1.0 / max(med, 1e-3))
 
 
+def _block_loo_errors(
+    yc: np.ndarray,
+    y_hat: np.ndarray,
+    h_mat: np.ndarray,
+    groups: list[str] | None,
+) -> np.ndarray:
+    """Exact Episode-Grouped Block LOO via `e_g = (I - H_gg)^{-1} (y_g - y_hat_g)`.
+
+    Eliminates same-episode sibling leakage during regularization selection and OOF
+    feature generation while remaining exact and <5 ms for N <= 1000.
+    """
+    resid = yc - y_hat
+    if groups is None or len(groups) != len(yc):
+        h_diag = np.diag(h_mat)
+        safe = np.where(np.abs(1.0 - h_diag) < 1e-5, 1e-5, 1.0 - h_diag)
+        return resid / safe
+
+    by_g: dict[str, list[int]] = defaultdict(list)
+    for i, g in enumerate(groups):
+        by_g[str(g) if g else f"__solo_{i}"].append(i)
+
+    e_loo = np.empty_like(resid)
+    for idxs in by_g.values():
+        m = len(idxs)
+        if m == 1:
+            i0 = idxs[0]
+            denom = 1.0 - float(h_mat[i0, i0])
+            if abs(denom) < 1e-5:
+                denom = 1e-5 if denom >= 0 else -1e-5
+            e_loo[i0] = resid[i0] / denom
+        else:
+            idx_arr = np.asarray(idxs, dtype=int)
+            h_gg = h_mat[np.ix_(idx_arr, idx_arr)]
+            mat = np.eye(m, dtype=np.float64) - h_gg + 1e-5 * np.eye(m, dtype=np.float64)
+            try:
+                e_g = np.linalg.solve(mat, resid[idx_arr])
+            except np.linalg.LinAlgError:
+                e_g = np.linalg.lstsq(mat, resid[idx_arr], rcond=None)[0]
+            e_loo[idx_arr] = e_g
+    return e_loo
+
+
 def fit_dual_kernel_ridge_loo(
     x_train: np.ndarray,
     y_train: np.ndarray,
@@ -122,13 +164,15 @@ def fit_dual_kernel_ridge_loo(
     lambdas: tuple[float, ...] = (0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0),
     sample_weights: np.ndarray | None = None,
     gamma_override: float | None = None,
+    groups: list[str] | None = None,
+    x_center: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Fits Dual-Space Kernel Ridge tuning lambda via exact Hat-matrix LOO-CV (<5 ms).
+    """Fits Dual-Space Kernel Ridge tuning lambda via exact Block Hat-matrix LOO-CV (<5 ms).
 
     For centered y and symmetric PSD kernel K:
         (K + λ I) α = y
         H = K (K + λ I)^{-1}
-        e_LOO_i = (y_i - (K α)_i) / (1 - H_ii)
+        e_g = (I - H_gg)^{-1} (y_g - (K α)_g)   (Episode-Grouped Block LOO!)
     """
     x_n = _l2_normalize_rows(np.asarray(x_train, dtype=np.float64))
     y = np.asarray(y_train, dtype=np.float64)
@@ -150,7 +194,7 @@ def fit_dual_kernel_ridge_loo(
     best_alpha = np.zeros(n, dtype=np.float64)
     best_loo_preds = np.full(n, y_mean, dtype=np.float64)
 
-    # Eigendecomposition path for unweighted case (exact & blazing fast for any number of lambdas!)
+    use_block = groups is not None and len(set(groups)) < n
     if sample_weights is None:
         evals, evecs = np.linalg.eigh(k_mat)
         evals = np.maximum(evals, 0.0)
@@ -159,10 +203,13 @@ def fit_dual_kernel_ridge_loo(
             denom = evals + float(lam)
             alpha = evecs @ (qty / denom)
             k_alpha = k_mat @ alpha
-            # diag(H) = sum_j evecs[i, j]^2 * evals[j] / (evals[j] + lam)
-            h_diag = (evecs ** 2) @ (evals / denom)
-            safe_denom = np.where(np.abs(1.0 - h_diag) < 1e-6, 1e-6, 1.0 - h_diag)
-            e_loo = (yc - k_alpha) / safe_denom
+            if use_block:
+                h_mat = (evecs * (evals / denom)[None, :]) @ evecs.T
+                e_loo = _block_loo_errors(yc, k_alpha, h_mat, groups)
+            else:
+                h_diag = (evecs ** 2) @ (evals / denom)
+                safe_denom = np.where(np.abs(1.0 - h_diag) < 1e-5, 1e-5, 1.0 - h_diag)
+                e_loo = (yc - k_alpha) / safe_denom
             mse = float(np.mean(e_loo ** 2))
             if mse < best_mse:
                 best_mse = mse
@@ -175,9 +222,7 @@ def fit_dual_kernel_ridge_loo(
             a_inv = np.linalg.inv(a_mat)
             alpha = a_inv @ yc
             h_mat = k_mat @ a_inv
-            h_diag = np.diag(h_mat)
-            safe_denom = np.where(np.abs(1.0 - h_diag) < 1e-6, 1e-6, 1.0 - h_diag)
-            e_loo = (yc - k_mat @ alpha) / safe_denom
+            e_loo = _block_loo_errors(yc, k_mat @ alpha, h_mat, groups if use_block else None)
             mse = float(np.average(e_loo ** 2, weights=np.asarray(sample_weights, dtype=np.float64)))
             if mse < best_mse:
                 best_mse = mse
@@ -185,7 +230,8 @@ def fit_dual_kernel_ridge_loo(
                 best_alpha = alpha
                 best_loo_preds = y - e_loo
 
-    return {
+    primal_w = (x_n.T @ best_alpha) if metric_mode == "cosine" else None
+    out: dict[str, Any] = {
         "x_support": x_n,
         "alpha": best_alpha,
         "y_mean": y_mean,
@@ -195,11 +241,22 @@ def fit_dual_kernel_ridge_loo(
         "metric_mode": metric_mode,
         "loo_mse": round(best_mse, 6),
         "loo_preds": best_loo_preds,
+        "block_loo": bool(use_block),
     }
+    if primal_w is not None:
+        out["primal_weights"] = primal_w
+    if x_center is not None:
+        out["x_center"] = np.asarray(x_center, dtype=np.float64)
+    return out
 
 
 def predict_dual_kernel_ridge(model: dict[str, Any], x_new: np.ndarray) -> np.ndarray:
-    x_n = _l2_normalize_rows(np.asarray(x_new, dtype=np.float64))
+    x_arr = np.asarray(x_new, dtype=np.float64)
+    if model.get("x_center") is not None:
+        x_arr = x_arr - np.asarray(model["x_center"], dtype=np.float64)
+    x_n = _l2_normalize_rows(x_arr)
+    if str(model.get("metric_mode")) == "cosine" and model.get("primal_weights") is not None:
+        return x_n @ np.asarray(model["primal_weights"], dtype=np.float64) + float(model["y_mean"])
     k_new = _compute_kernel_matrix(
         x_n,
         np.asarray(model["x_support"], dtype=np.float64),
@@ -211,16 +268,25 @@ def predict_dual_kernel_ridge(model: dict[str, Any], x_new: np.ndarray) -> np.nd
 
 
 def serialize_kernel_model(model: dict[str, Any], *, decimals: int = 5) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "w_lin": round(float(model["w_lin"]), 4),
         "gamma": round(float(model["gamma"]), 6),
         "lam": round(float(model["lam"]), 5),
         "metric_mode": str(model["metric_mode"]),
         "y_mean": round(float(model["y_mean"]), 6),
         "loo_mse": float(model.get("loo_mse") or 0.0),
-        "alpha": [round(float(v), decimals) for v in model["alpha"]],
-        "x_support": [[round(float(v), 4) for v in row] for row in model["x_support"]],
     }
+    if model.get("x_center") is not None:
+        out["x_center"] = [round(float(v), 6) for v in np.asarray(model["x_center"], dtype=np.float64)]
+    if str(model["metric_mode"]) == "cosine":
+        pw = model.get("primal_weights")
+        if pw is None:
+            pw = np.asarray(model["x_support"], dtype=np.float64).T @ np.asarray(model["alpha"], dtype=np.float64)
+        out["primal_weights"] = [round(float(v), 6) for v in np.asarray(pw, dtype=np.float64)]
+    else:
+        out["alpha"] = [round(float(v), decimals) for v in model["alpha"]]
+        out["x_support"] = [[round(float(v), 4) for v in row] for row in model["x_support"]]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -255,6 +321,7 @@ def _fit_std_ridge_loo(
     x: np.ndarray,
     y: np.ndarray,
     lambdas: tuple[float, ...] = (1.0, 5.0, 15.0, 40.0, 100.0, 300.0),
+    groups: list[str] | None = None,
 ) -> dict[str, Any]:
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
@@ -269,20 +336,28 @@ def _fit_std_ridge_loo(
     y_mean = float(np.mean(y))
     xtx = xz.T @ xz
     xty = xz.T @ yc
+    use_block = groups is not None and len(set(groups)) < n
     best_lam = float(lambdas[0])
     best_mse = float("inf")
     best_w = np.zeros(d, dtype=np.float64)
+    best_loo_preds = np.full(n, y_mean, dtype=np.float64)
     for lam in lambdas:
         inv_m = np.linalg.inv(xtx + float(lam) * np.eye(d, dtype=np.float64))
         w = inv_m @ xty
-        h_diag = np.sum((xz @ inv_m) * xz, axis=1)
-        denom = np.where(np.abs(1.0 - h_diag) < 1e-6, 1e-6, 1.0 - h_diag)
-        err = (yc - xz @ w) / denom
+        y_hat = xz @ w
+        if use_block:
+            h_mat = (xz @ inv_m) @ xz.T
+            err = _block_loo_errors(yc, y_hat, h_mat, groups)
+        else:
+            h_diag = np.sum((xz @ inv_m) * xz, axis=1)
+            denom = np.where(np.abs(1.0 - h_diag) < 1e-5, 1e-5, 1.0 - h_diag)
+            err = (yc - y_hat) / denom
         mse = float(np.mean(err ** 2))
         if mse < best_mse:
             best_mse = mse
             best_lam = float(lam)
             best_w = w
+            best_loo_preds = y - err
     return {
         "medians": meds,
         "means": mu,
@@ -291,6 +366,7 @@ def _fit_std_ridge_loo(
         "intercept": y_mean,
         "l2": best_lam,
         "loo_mse": round(best_mse, 6),
+        "loo_preds": best_loo_preds,
     }
 
 
@@ -348,7 +424,31 @@ def orthogonal_channel_center(
         y_shrunk = lam * ch_y_mu + (1.0 - lam) * global_y_mu
         x_out[idxs] = x[idxs] - x_shrunk
         y_out[idxs] = y[idxs] - y_shrunk
-    return x_out, y_out, {"prior_strength": float(prior_strength), "n_channels": len(by_ch), "shrink_factors": shrink_factors}
+    return x_out, y_out, {
+        "prior_strength": float(prior_strength),
+        "n_channels": len(by_ch),
+        "shrink_factors": shrink_factors,
+        "global_x_mu": [round(float(v), 6) for v in global_x_mu],
+    }
+
+
+def _residualize_saves_follows_on_views(
+    saves_follows_log: np.ndarray,
+    views_log: np.ndarray,
+) -> np.ndarray:
+    """OLS residual of `log1p(saves + 3*new_followers)` regressed on `log1p(views)`.
+
+    Eliminates mechanical denominator coupling (viral FYP reach dilutes per-view save rate).
+    """
+    y = np.asarray(saves_follows_log, dtype=np.float64)
+    x = np.asarray(views_log, dtype=np.float64)
+    if y.size < 4:
+        return y - float(np.mean(y)) if y.size else y
+    xc = x - float(np.mean(x))
+    denom = float(np.dot(xc, xc))
+    slope = float(np.dot(xc, y - float(np.mean(y))) / denom) if denom > 1e-9 else 0.0
+    intercept = float(np.mean(y)) - slope * float(np.mean(x))
+    return y - (intercept + slope * x)
 
 
 # ---------------------------------------------------------------------------
@@ -778,13 +878,20 @@ def _fit_farol4_heads(
     )
     y_viral = _denoised_viral_target(tr_recs, studio_map)
     y_bkt = _bucket_zscore(tr_recs, y_viral)
+    tr_groups = [str(r.get("source_group") or r.get("clip_id") or f"g{i}") for i, r in enumerate(tr_recs)]
 
-    # 1. Dual-Space Viral Kernel Head (0.70L PromptEOL, exact Hat-matrix LOO-CV!)
-    head_viral = fit_dual_kernel_ridge_loo(xk_tr, y_viral, w_lin=w_lin, metric_mode=metric_mode, lambdas=(0.3, 1.0, 3.0, 10.0, 30.0))
-    # 1b. Hook+Body Bucket-Z Dual-Space Kernel Head (excels on >=60s + Survival C-Index!)
-    head_hook_body = fit_dual_kernel_ridge_loo(xhb_tr, y_bkt, w_lin=0.5, metric_mode="hybrid", lambdas=(0.3, 1.0, 3.0, 10.0, 30.0))
-    # 2. Compact Stylometry + Surprisal + Calibrated Rubric Linear Head (bucket-z!)
-    head_compact = _fit_std_ridge_loo(xc_tr, y_bkt, lambdas=(15.0, 40.0, 100.0, 300.0))
+    # 1. Dual-Space Viral Kernel Head (0.70L PromptEOL, exact Episode-Grouped Block LOO-CV!)
+    head_viral = fit_dual_kernel_ridge_loo(
+        xk_tr, y_viral, w_lin=w_lin, metric_mode=metric_mode,
+        lambdas=(0.3, 1.0, 3.0, 10.0, 30.0), groups=tr_groups,
+    )
+    # 1b. Hook+Body Bucket-Z Dual-Space Kernel Head (exact Episode-Grouped Block LOO-CV!)
+    head_hook_body = fit_dual_kernel_ridge_loo(
+        xhb_tr, y_bkt, w_lin=0.5, metric_mode="hybrid",
+        lambdas=(0.3, 1.0, 3.0, 10.0, 30.0), groups=tr_groups,
+    )
+    # 2. Compact Stylometry + Surprisal + Calibrated Rubric Linear Head (Block LOO!)
+    head_compact = _fit_std_ridge_loo(xc_tr, y_bkt, lambdas=(15.0, 40.0, 100.0, 300.0), groups=tr_groups)
     # 2b. Dedicated Low-Variance Core-8 Bateia Pairwise Anchor (stabilizes 5s Hold & recent shifts!)
     fe_b = FoldFeaturizer(CORE_HOOK_8, include_duration=True, use_tfidf=False).fit(tr_recs)
     xb_tr = fe_b.transform(tr_recs)
@@ -807,7 +914,7 @@ def _fit_farol4_heads(
 
     r5_idx, r5_y = [], []
     aw_idx, aw_y, surv_curves, surv_durs = [], [], [], []
-    taste_idx, taste_y = [], []
+    taste_idx, taste_sf_log, taste_views_log = [], [], []
     for i, r in enumerate(tr_recs):
         st = _st_lookup(r)
         if st.get("retention_5s_pct") is not None:
@@ -819,7 +926,8 @@ def _fit_farol4_heads(
             surv_durs.append(float(r.get("duration_sec") or 30.0))
         if st.get("saves") is not None and st.get("new_followers") is not None and int(st.get("views") or 0) > 0:
             taste_idx.append(i)
-            taste_y.append(math.log1p(int(st["saves"]) + 3 * int(st["new_followers"])) - math.log1p(int(st["views"])))
+            taste_sf_log.append(math.log1p(int(st["saves"]) + 3 * int(st["new_followers"])))
+            taste_views_log.append(math.log1p(int(st["views"])))
 
     # 3a. Gate 1: Hook 5s Hold Head (diagnostic)
     head_hook_5s_k = None
@@ -827,8 +935,9 @@ def _fit_farol4_heads(
     if use_hook5s and len(r5_idx) >= 12:
         idx_arr = np.asarray(r5_idx, dtype=int)
         y_r5 = np.asarray(r5_y, dtype=np.float64)
-        head_hook_5s_k = fit_dual_kernel_ridge_loo(xk_hook[idx_arr], y_r5, w_lin=0.6, metric_mode="hybrid", lambdas=(0.3, 1.0, 3.0, 10.0, 30.0))
-        head_hook_5s_c = _fit_std_ridge_loo(xc_tr[idx_arr], y_r5, lambdas=(10.0, 30.0, 100.0, 300.0))
+        g_r5 = [tr_groups[i] for i in r5_idx]
+        head_hook_5s_k = fit_dual_kernel_ridge_loo(xk_hook[idx_arr], y_r5, w_lin=0.6, metric_mode="hybrid", lambdas=(0.3, 1.0, 3.0, 10.0, 30.0), groups=g_r5)
+        head_hook_5s_c = _fit_std_ridge_loo(xc_tr[idx_arr], y_r5, lambdas=(10.0, 30.0, 100.0, 300.0), groups=g_r5)
 
     # 3b. Gate 2: Discrete-Time Survival Hazard Head (+ direct avg_watch fallback ridge)
     head_surv = None
@@ -836,7 +945,8 @@ def _fit_farol4_heads(
     if use_hazard and len(aw_idx) >= 12:
         aw_arr = np.asarray(aw_idx, dtype=int)
         y_aw = np.asarray(aw_y, dtype=np.float64)
-        head_watch_c = _fit_std_ridge_loo(xc_tr[aw_arr], y_aw, lambdas=(10.0, 30.0, 100.0, 300.0))
+        g_aw = [tr_groups[i] for i in aw_idx]
+        head_watch_c = _fit_std_ridge_loo(xc_tr[aw_arr], y_aw, lambdas=(10.0, 30.0, 100.0, 300.0), groups=g_aw)
         curve_idxs = [i for i, r in enumerate(tr_recs) if _st_lookup(r).get("retention_curve_json")]
         if len(curve_idxs) >= 12:
             head_surv = fit_survival_hazard_head(
@@ -845,19 +955,20 @@ def _fit_farol4_heads(
                 np.array([float(tr_recs[i].get("duration_sec") or 30.0) for i in curve_idxs], dtype=np.float64),
             )
 
-    # 3c. Gate 3: High-Taste Per-View Residual Head (dedicated editorial quality guardrail!)
+    # 3c. Gate 3: High-Taste OLS-Residualized Head (saves+3*follows residualized on log1p(views) inside fold!)
     head_taste_k = None
     head_taste_c = None
     if use_taste and len(taste_idx) >= 20:
         ti = np.asarray(taste_idx, dtype=int)
-        yt = np.asarray(taste_y, dtype=np.float64)
-        head_taste_k = fit_dual_kernel_ridge_loo(xk_tr[ti], yt, w_lin=0.5, metric_mode="hybrid", lambdas=(0.3, 1.0, 3.0, 10.0, 30.0))
-        head_taste_c = _fit_std_ridge_loo(xc_tr[ti], yt, lambdas=(10.0, 30.0, 100.0, 300.0))
+        yt = _residualize_saves_follows_on_views(np.asarray(taste_sf_log, dtype=np.float64), np.asarray(taste_views_log, dtype=np.float64))
+        g_t = [tr_groups[i] for i in taste_idx]
+        head_taste_k = fit_dual_kernel_ridge_loo(xk_tr[ti], yt, w_lin=0.5, metric_mode="hybrid", lambdas=(0.3, 1.0, 3.0, 10.0, 30.0), groups=g_t)
+        head_taste_c = _fit_std_ridge_loo(xc_tr[ti], yt, lambdas=(10.0, 30.0, 100.0, 300.0), groups=g_t)
 
-    # Normalization stats computed strictly on train-fold predictions (LOO for kernels)
+    # Normalization stats computed strictly on train-fold Block-LOO predictions!
     p_v = head_viral["loo_preds"]
     p_hb = head_hook_body["loo_preds"]
-    p_c = _predict_std_ridge(head_compact, xc_tr)
+    p_c = head_compact["loo_preds"]
     norms: dict[str, dict[str, float]] = {
         "viral_k": {"mean": float(p_v.mean()), "std": max(float(p_v.std()), 1e-6)},
         "hook_body_k": {"mean": float(p_hb.mean()), "std": max(float(p_hb.std()), 1e-6)},
@@ -985,12 +1096,15 @@ def _fit_br_dual_specialist(
         w_lin=w_lin,
         metric_mode=metric_mode,
         lambdas=(0.3, 1.0, 3.0, 10.0, 30.0, 100.0),
+        groups=chs,
+        x_center=np.asarray(eb_meta["global_x_mu"], dtype=np.float64),
     )
     preds = predict_dual_kernel_ridge(kern, xk)
+    eb_meta_clean = {k: v for k, v in eb_meta.items() if k != "global_x_mu"}
     return {
         "layer_keys": list(layer_keys),
         "kernel": kern,
-        "eb_meta": eb_meta,
+        "eb_meta": eb_meta_clean,
         "norm": {"mean": float(preds.mean()), "std": max(float(preds.std()), 1e-6)},
     }
 

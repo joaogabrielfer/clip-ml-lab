@@ -83,6 +83,7 @@ def extract_farol4_remote(
         DEFAULT_LAYER_FRACS,
         DEFAULT_MAX_LEN,
         DEFAULT_MAX_TRANSCRIPT_CHARS,
+        PROMPT_EOL_SUFFIX,
         RUBRIC_DIMS_6,
         build_farol4_full_prompt,
         build_farol4_hook_prompt,
@@ -207,12 +208,24 @@ def extract_farol4_remote(
             if seq_len >= 6:
                 ls = out.logits[0, :-1, :].float()
                 tg = inp["input_ids"][0, 1:]
-                lse = torch.logsumexp(ls, dim=-1)
-                tl = ls.gather(1, tg.unsqueeze(-1)).squeeze(-1)
+                t_start = 0
+                t_end = seq_len - 1
+                if "Transcript: " in full_p:
+                    hdr = full_p.split("Transcript: ", 1)[0] + "Transcript: "
+                    t_start = max(0, len(tok.encode(hdr, add_special_tokens=True)) - 1)
+                if full_p.endswith(PROMPT_EOL_SUFFIX):
+                    body_no_suf = full_p[: -len(PROMPT_EOL_SUFFIX)]
+                    t_end = min(seq_len - 1, max(t_start + 1, len(tok.encode(body_no_suf, add_special_tokens=True)) - 1))
+                if t_end - t_start < 4:
+                    t_start, t_end = 0, seq_len - 1
+                ls_span = ls[t_start:t_end]
+                tg_span = tg[t_start:t_end]
+                lse = torch.logsumexp(ls_span, dim=-1)
+                tl = ls_span.gather(1, tg_span.unsqueeze(-1)).squeeze(-1)
                 surp = (lse - tl).cpu().numpy()
                 ent_chunks = []
-                for s0 in range(0, ls.shape[0], 64):
-                    sl = ls[s0 : s0 + 64]
+                for s0 in range(0, ls_span.shape[0], 64):
+                    sl = ls_span[s0 : s0 + 64]
                     lp = sl - lse[s0 : s0 + 64].unsqueeze(-1)
                     ent_chunks.append((-(lp.exp() * lp).sum(dim=-1)).cpu().numpy())
                 surp_vec = compute_surprisal_features(surp, np.concatenate(ent_chunks, axis=0))

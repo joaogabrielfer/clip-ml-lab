@@ -823,6 +823,7 @@ pub fn venv_python(root: &Path) -> PathBuf {
 pub struct ModelHub {
     pub root: PathBuf,
     pub policy: LumePolicy,
+    bateia_cache: std::sync::OnceLock<BateiaEngine>,
 }
 
 impl ModelHub {
@@ -830,6 +831,7 @@ impl ModelHub {
         Self {
             root: root.to_path_buf(),
             policy,
+            bateia_cache: std::sync::OnceLock::new(),
         }
     }
 
@@ -853,8 +855,13 @@ impl ModelHub {
         transcript: &str,
         duration_sec: f64,
     ) -> Result<BateiaScore> {
+        if let Some(engine) = self.bateia_cache.get() {
+            return Ok(engine.score(title, transcript, duration_sec));
+        }
         let engine = BateiaEngine::load(&self.root)?;
-        Ok(engine.score(title, transcript, duration_sec))
+        let res = engine.score(title, transcript, duration_sec);
+        let _ = self.bateia_cache.set(engine);
+        Ok(res)
     }
 
     /// Scores via warm GPU worker (`~200ms`), starting it automatically if `auto_start_worker` is true.

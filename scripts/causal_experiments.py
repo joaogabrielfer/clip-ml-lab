@@ -237,19 +237,35 @@ def evaluate_w1_intraday_forecaster(
     try:
         rows = conn.execute(
             """
-            SELECT im.clip_id,
-                   MIN(im.age_hours) AS early_age_h,
-                   MIN(im.views) AS early_views,
-                   MIN(im.likes) AS early_likes,
-                   MIN(im.comments) AS early_comments,
-                   MAX(dm.views) AS views_7d
-            FROM intraday_metrics im
-            JOIN daily_metrics dm ON dm.clip_id = im.clip_id
-            WHERE im.age_hours IS NOT NULL AND im.age_hours > 0.2 AND im.age_hours <= ?
-              AND im.views IS NOT NULL AND im.views >= 0
-              AND dm.age_hours >= 144 AND dm.views IS NOT NULL AND dm.views > 0
-            GROUP BY im.clip_id
-            ORDER BY im.clip_id ASC
+            WITH latest_early AS (
+                SELECT im.clip_id,
+                       im.age_hours AS early_age_h,
+                       im.views AS early_views,
+                       im.likes AS early_likes,
+                       im.comments AS early_comments,
+                       ROW_NUMBER() OVER (PARTITION BY im.clip_id ORDER BY im.age_hours DESC) AS rn
+                FROM intraday_metrics im
+                WHERE im.age_hours IS NOT NULL AND im.age_hours > 0.2 AND im.age_hours <= ?
+                  AND im.views IS NOT NULL AND im.views >= 0
+            ),
+            views_7d_agg AS (
+                SELECT dm.clip_id, MAX(dm.views) AS views_7d
+                FROM daily_metrics dm
+                WHERE dm.age_hours >= 144 AND dm.views IS NOT NULL AND dm.views > 0
+                GROUP BY dm.clip_id
+            )
+            SELECT le.clip_id,
+                   le.early_age_h,
+                   le.early_views,
+                   le.early_likes,
+                   le.early_comments,
+                   v7.views_7d,
+                   COALESCE(c.source_group, le.clip_id) AS grp
+            FROM latest_early le
+            JOIN views_7d_agg v7 ON v7.clip_id = le.clip_id
+            LEFT JOIN clips c ON c.clip_id = le.clip_id
+            WHERE le.rn = 1
+            ORDER BY le.clip_id ASC
             """,
             (float(max_early_hours),),
         ).fetchall()
@@ -278,10 +294,25 @@ def evaluate_w1_intraday_forecaster(
 
     X = np.asarray(X_list, dtype=np.float64)
     y = np.asarray(y_list, dtype=np.float64)
+    # Episode-grouped 5-fold CV (prevents sibling clips from same source_group leaking across folds)
+    by_grp: dict[str, list[int]] = {}
+    for i, r in enumerate(rows):
+        g = str(r["grp"] or r["clip_id"])
+        by_grp.setdefault(g, []).append(i)
+    fold_ids = np.zeros(n, dtype=int)
+    fold_sz = [0] * 5
+    for _g, idxs in sorted(by_grp.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        bf = min(range(5), key=lambda f: fold_sz[f])
+        for idx in idxs:
+            fold_ids[idx] = bf
+        fold_sz[bf] += len(idxs)
+
     oof = np.zeros(n, dtype=np.float64)
     for f in range(5):
-        va = np.arange(n) % 5 == f
+        va = fold_ids == f
         tr = ~va
+        if not np.any(va) or int(np.sum(tr)) < 6:
+            continue
         mu, sd = X[tr].mean(axis=0), np.where(X[tr].std(axis=0) > 1e-6, X[tr].std(axis=0), 1.0)
         Z_tr = np.hstack([(X[tr] - mu) / sd, np.ones((int(np.sum(tr)), 1))])
         Z_va = np.hstack([(X[va] - mu) / sd, np.ones((int(np.sum(va)), 1))])
