@@ -163,7 +163,9 @@ class WorkerState:
         lang = str(payload.get("lang") or "pt")
 
         f3 = " ".join(tr.split()[:10])
-        f5 = " ".join(tr.split()[:18])
+        # Training uses the words actually spoken in the first 5s (subtitle timing). Callers that have timed cues should send
+        # them: the 18-word guess moves the hook embedding enough to shift a clip by several points.
+        f5 = str(payload.get("first_5s_text") or "").strip() or " ".join(tr.split()[:18])
         sty = extract_stylometry(
             title=title,
             caption=str(payload.get("caption") or ""),

@@ -233,7 +233,7 @@ enum Commands {
     /// Lume Faisca — Grounded PT-BR comment replies & Target Scorer queue
     #[command(alias = "faisca")]
     Reply(PassthroughArgs),
-    /// PrismBench 2.0 multi-track evaluation suite & promotion gates
+    /// PrismBench 2.1 multi-track evaluation suite & promotion gates
     #[command(alias = "prova")]
     Bench(PassthroughArgs),
     /// Launch local web dashboard (Benchmarks, Models, Logs, Roadmap, Julgar)

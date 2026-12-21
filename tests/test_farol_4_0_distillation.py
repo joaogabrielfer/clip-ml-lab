@@ -15,15 +15,19 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from farol4_features_core import RUBRIC_KEYS_6, SURPRISAL_FEATURE_NAMES  # noqa: E402
 from score_farol_4_0 import score_record_farol_4_from_features  # noqa: E402
+from prism_bench import paired_episode_bootstrap  # noqa: E402
 from story_arc_dedup import (  # noqa: E402
     assign_story_arc_clusters,
     make_story_arc_and_creator_disjoint_kfolds,
+    parse_publish_epoch_days,
 )
 from train_lume_farol_4_0 import _serialize_std_ridge, fit_dual_kernel_ridge_loo, serialize_kernel_model  # noqa: E402
 from train_lume_farol_4_0_distilled import (  # noqa: E402
     AV_PHYSICAL_12,
+    META_HEADS,
     compute_teacher_committee_on_train,
-    episode_cluster_bootstrap_delta,
+    filter_external_to_cutoff,
+    _tune_distilled_meta_weights,
     fit_kl_margin_distilled_student,
 )
 from train_ranker_v2 import V2_COMMENT_SPARK_11  # noqa: E402
@@ -84,9 +88,37 @@ def test_teacher_committee_disagreement_dampener_and_kl_margin_solver() -> None:
     assert float(np.corrcoef(preds, z_true)[0, 1]) > 0.70
 
     # Episode-cluster bootstrap delta: good model vs inverted model
-    boot = episode_cluster_bootstrap_delta(recs, preds, -preds, n_boot=80, seed=1)
+    boot = paired_episode_bootstrap(recs, preds, -preds, n_boot=200, seed=1)["overall"]
     assert boot["delta_pp"] > 30.0
-    assert boot["p_new_beats_ref"] > 0.95
+    assert boot["ci95_pp"][0] > 0.0 and boot["p_new_beats_ref"] > 0.95 and boot["p_signflip"] < 0.05
+    same = paired_episode_bootstrap(recs, preds, 3.0 * preds + 1.0, n_boot=200, seed=1)["overall"]
+    assert same["delta_pp"] == 0.0 and same["ci95_pp"] == [0.0, 0.0] and same["p_signflip"] == 1.0
+
+
+def test_external_cutoff_drops_future_and_undated_clips() -> None:
+    recs = [
+        {"clip_id": "past", "published_at": "2026-12-01T10:00:00Z"},
+        {"clip_id": "same_day_later", "published_at": "2026-12-02T18:00:00Z"},
+        {"clip_id": "undated", "latest_metrics": {"observed_at_utc": "2026-12-01T00:00:00Z"}},
+    ]
+    cutoff = parse_publish_epoch_days({"published_at": "2026-12-02T12:00:00Z"})
+    assert [r["clip_id"] for r in filter_external_to_cutoff(recs, cutoff)] == ["past"]
+    assert len(filter_external_to_cutoff(recs, None)) == 3
+
+
+def test_nested_meta_weights_follow_the_informative_head_and_stay_on_the_simplex() -> None:
+    rng = np.random.default_rng(3)
+    n = 80
+    y = rng.normal(size=n)
+    recs = [
+        {"clip_id": f"c{i}", "duration_sec": 70.0, "duration_bucket": "60s_90s", "latest_metrics": {"views": float(np.expm1(6 + y[i]))}, "norm_metrics": {"log1p_views": float(6 + y[i])}}
+        for i in range(n)
+    ]
+    noise = {h: rng.normal(size=n) for h in META_HEADS}
+    w = _tune_distilled_meta_weights(recs, {**noise, "distill_k": y}, {})
+    assert abs(sum(w.values()) - 1.0) < 1e-3 and min(w.values()) >= 0.0
+    assert w["distill_k"] > 0.28  # grid tops out at 0.30
+    assert w["ext_distill_k"] < 0.24
 
 
 def test_score_farol_4_distilled_and_stage2_av_fusion() -> None:

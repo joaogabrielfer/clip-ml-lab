@@ -115,6 +115,11 @@ def test_survival_hazard_curve_and_expected_watch() -> None:
     assert h[0] == pytest.approx(0.40, abs=1e-4)  # 0->2s exit hazard
     ew = survival_expected_watch_sec(h, 60.0)
     assert 10.0 < ew < 22.0
+    # Studio exports one value per second; the head once trained on zero clips because only dicts were parsed
+    per_second = [100, 80, 60, 48, 44, 40] + [28] * 5
+    h_flat, m_flat = extract_survival_hazards_from_curve(json.dumps(per_second), 10.4)
+    np.testing.assert_allclose(h_flat[:3], [0.40, 0.20, 1 - 40 / 48])
+    assert m_flat.tolist() == [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]
     # Short clip censors late bins
     _, m_short = extract_survival_hazards_from_curve(curve[:5], 10.0)
     assert m_short[0] == 1.0 and m_short[-1] == 0.0

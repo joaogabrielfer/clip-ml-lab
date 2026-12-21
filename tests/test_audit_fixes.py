@@ -15,9 +15,16 @@ for p in (ROOT, ROOT / "scripts"):
 
 from causal_experiments import evaluate_w1_intraday_forecaster  # noqa: E402
 from lapida_2_0 import check_nli_entailment_gate  # noqa: E402
-from score_farol_4_0 import _predict_kernel_one, score_record_farol_4_from_features  # noqa: E402
+from farol4_features_core import fit_isotropic_transform, hook_body_tension  # noqa: E402
+from score_farol_4_0 import _predict_kernel_one, _predict_survival_one, score_record_farol_4_from_features  # noqa: E402
 from telemetry_db import connect_db  # noqa: E402
 from train_lume_farol_4_0 import (  # noqa: E402
+    _held_out_preds,
+    apply_locally_weighted_conformal,
+    fit_locally_weighted_conformal,
+    fit_survival_hazard_head,
+    predict_survival_watch_sec,
+    serialize_survival_head,
     _residualize_saves_follows_on_views,
     fit_dual_kernel_ridge_loo,
     orthogonal_channel_center,
@@ -146,3 +153,114 @@ def test_w1_intraday_sql_uses_latest_snapshot_in_window(tmp_path: Path) -> None:
     assert res["ok"] is True and res["n_clips"] == 18
     # Because it selects the 5.5h snapshot (not the inverted 0.5h snapshot), Spearman rho must be strongly positive!
     assert res["oof_spearman_rho"] >= 0.85, f"Expected latest-snapshot rho >= 0.85, got {res}"
+
+
+def _cone(rng: np.random.Generator, n: int, d: int) -> np.ndarray:
+    """LLM-like anisotropic rows: large shared mean plus one dominant nuisance direction."""
+    return 5.0 + 3.0 * rng.normal(size=(n, 1)) * np.linspace(-1, 1, d) + rng.normal(scale=0.4, size=(n, d))
+
+
+def test_isotropic_kernel_matches_between_trainer_and_runtime_after_npz_round_trip(tmp_path: Path) -> None:
+    from lume_core.artifacts import load_model_artifact, save_compact_model_json
+
+    rng = np.random.default_rng(5)
+    X, X_new = _cone(rng, 40, 64), _cone(rng, 20, 64)
+    y = rng.normal(size=40)
+    groups = [f"ep_{i // 4}" for i in range(40)]
+    for mode, w_lin in (("cosine", 1.0), ("hybrid", 0.5)):
+        for k_drop in (0, 2):
+            km = fit_dual_kernel_ridge_loo(X, y, w_lin=w_lin, metric_mode=mode, lambdas=(1.0,), groups=groups, k_drops=(k_drop,))
+            assert ("top_pcs" in km) == (k_drop > 0)
+            path = tmp_path / f"{mode}{k_drop}.json"
+            save_compact_model_json(path, {"head": serialize_kernel_model(km)})
+            ser = load_model_artifact(path)["head"]
+            batch = predict_dual_kernel_ridge(km, X_new)
+            one = np.array([_predict_kernel_one(ser, x) for x in X_new])
+            assert float(np.max(np.abs(one - batch))) < 1e-5, (mode, k_drop)
+
+
+def test_isotropic_transform_removes_the_cone() -> None:
+    rng = np.random.default_rng(6)
+    X = _cone(rng, 50, 32)
+
+    def _mean_cos(m: np.ndarray) -> float:
+        u = m / np.linalg.norm(m, axis=1, keepdims=True)
+        return float((np.abs(u @ u.T).sum() - len(u)) / (len(u) * (len(u) - 1)))
+
+    center, pcs = fit_isotropic_transform(X, 1)
+    Z = (X - center) - ((X - center) @ pcs.T) @ pcs
+    assert _mean_cos(X) > 0.7 and _mean_cos(Z) < 0.25
+    np.testing.assert_allclose(pcs @ pcs.T, np.eye(1), atol=1e-8)
+    # Tension on raw vectors barely moves; on centered ones it separates same-topic from opposite-topic hooks
+    body = np.array([[10.0, 1.0], [10.0, 1.0]])
+    hook = np.array([[10.0, 1.0], [10.0, -1.0]])
+    tf = {"body_center": np.array([10.0, 0.0]), "hook_center": np.array([10.0, 0.0])}
+    assert np.ptp(hook_body_tension(body, hook)) < 0.05
+    np.testing.assert_allclose(hook_body_tension(body, hook, tf), [0.0, 2.0], atol=1e-9)
+
+
+def test_weighted_kernel_ridge_uses_the_weighted_mean_and_norms_use_held_out_predictions() -> None:
+    rng = np.random.default_rng(8)
+    X = rng.normal(size=(30, 6))
+    y = np.r_[np.zeros(15), np.full(15, 10.0)]
+    w = np.r_[np.full(15, 1.0), np.full(15, 0.01)]
+    km = fit_dual_kernel_ridge_loo(X, y, w_lin=1.0, metric_mode="cosine", lambdas=(1e6,), sample_weights=w)
+    assert abs(km["y_mean"] - 1.5 / 15.15) < 1e-9  # not the plain mean of 5.0
+    full = predict_dual_kernel_ridge(km, X)
+    mixed = _held_out_preds(km, np.r_[full, 7.0], list(range(30)))
+    np.testing.assert_allclose(mixed[:30], km["loo_preds"])
+    assert mixed[30] == 7.0
+
+
+def test_proportional_hazards_head_recovers_shared_risk_and_matches_runtime() -> None:
+    rng = np.random.default_rng(12)
+    n = 60
+    X = rng.normal(size=(n, 5))
+    base = np.array([-0.4, -1.0, -1.2, -1.5, -1.6, -1.8, -2.0])
+    edges = [0, 2, 3, 5, 10, 20, 30, 60]
+    curves = []
+    for i in range(n):
+        surv, pts = 1.0, [{"sec": 0, "pct": 100.0}]
+        for k, a in enumerate(base):
+            surv *= 1.0 - 1.0 / (1.0 + np.exp(-(a + 0.6 * X[i, 0])))
+            pts.append({"sec": edges[k + 1], "pct": 100.0 * surv})
+        curves.append(pts)
+    durs = np.full(n, 60.0)
+    groups = [f"ep_{i // 3}" for i in range(n)]
+    head = fit_survival_hazard_head(X, curves, durs, groups=groups)
+    w = np.asarray(head["model"]["weights"])
+    assert w[0] > 0.4 and np.max(np.abs(w[1:])) < 0.1
+    assert head["loo_hazards"].shape == (n, 7)
+    ser = serialize_survival_head(head)
+    watch, _ = predict_survival_watch_sec(head, X[:5], durs[:5])
+    for i in range(5):
+        assert abs(_predict_survival_one(ser, X[i], 60.0)[0] - watch[i]) < 1e-3
+
+    # Whole episodes are held out: siblings with identical features and curves cannot leak into each other's prediction
+    dup = fit_survival_hazard_head(np.repeat(rng.normal(size=(12, 30)), 3, axis=0), [curves[i // 3] for i in range(36)], np.full(36, 60.0), groups=[f"e{i // 3}" for i in range(36)], lambdas=(0.01,))
+    solo = fit_survival_hazard_head(np.repeat(rng.normal(size=(12, 30)), 3, axis=0), [curves[i // 3] for i in range(36)], np.full(36, 60.0), lambdas=(0.01,))
+    assert dup["loo_mse"] > solo["loo_mse"]
+
+
+def test_locally_weighted_conformal_covers_and_separates_confident_from_uncertain_clips() -> None:
+    rng = np.random.default_rng(21)
+
+    def _draw(n: int) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray], np.ndarray]:
+        knn = rng.uniform(0.0, 1.0, size=n)
+        s = rng.uniform(0.0, 1.0, size=n)
+        y = np.clip(s + rng.normal(size=n) * (0.03 + 0.35 * knn), 0.0, 1.0)  # error grows away from training support
+        return s, y, {"head_spread": rng.uniform(size=n), "knn_dist": knn}, rng.uniform(size=n) > 0.5
+
+    s, y, comps, ge = _draw(400)
+    cfg = fit_locally_weighted_conformal(s, y, comps, ge, [f"g{i // 2}" for i in range(400)])
+    s2, y2, c2, ge2 = _draw(2000)
+    p, ints, routes = apply_locally_weighted_conformal(cfg, s2, c2, ge2)
+    lo, hi = np.array(ints).T
+    cov = float(np.mean((y2 >= lo) & (y2 <= hi)))
+    assert 0.80 <= cov <= 0.91
+    near, far = c2["knn_dist"] < 0.2, c2["knn_dist"] > 0.8
+    assert np.mean((hi - lo)[near]) < 0.7 * np.mean((hi - lo)[far])
+    # Same high p_hat, different routes: `exploit` is no longer a synonym for a high score
+    top = p > 0.85
+    r = np.array(routes)
+    assert np.mean(r[top & near] == "exploit") > 0.9 and np.mean(r[top & far] == "exploit") < 0.4

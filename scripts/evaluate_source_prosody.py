@@ -23,7 +23,7 @@ from typing import Any
 
 import numpy as np
 
-from prism_bench import DATA_DIR, PROJECT_ROOT, REPORTS_DIR, _load_own_mature
+from prism_bench import DATA_DIR, PROJECT_ROOT, REPORTS_DIR, _load_own_mature, paired_episode_bootstrap
 from source_prosody import SOURCE_PROSODY_FEATURES, _key, load_source_prosody, own_clip_windows
 from train_lume_farol_4_0 import (
     _bucket_zscore,
@@ -35,7 +35,6 @@ from train_lume_farol_4_0 import (
     _load_studio_with_curves,
     _predict_std_ridge,
 )
-from train_lume_farol_4_0_distilled import episode_cluster_bootstrap_delta
 from train_ranker_v1 import build_view_pairs, make_group_kfolds
 
 if str(PROJECT_ROOT) not in sys.path:
@@ -119,7 +118,7 @@ def evaluate(artifact_path: Path, n_perm: int = 200, seed: int = 42) -> dict[str
         return (1.0 - FUSION_WEIGHT) * base + FUSION_WEIGHT * residual_oof(recs, xm, y, base, groups)
 
     fused = _fused(x)
-    boot = episode_cluster_bootstrap_delta(recs, fused, base, n_boot=1000, seed=seed)
+    boot = paired_episode_bootstrap(recs, fused, base, seed=seed)["overall"]
     obs = _fast_pairwise_acc(pairs, fused)[0]
     rng = np.random.default_rng(seed)
     null = np.array([_fast_pairwise_acc(pairs, _fused(x[rng.permutation(len(recs))]))[0] for _ in range(n_perm)])

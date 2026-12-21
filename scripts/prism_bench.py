@@ -60,7 +60,7 @@ MANIFEST_PATH = DATA_DIR / "prismbench_manifest.json"
 LEADERBOARD_JSON = MODELS_DIR / "prismbench_leaderboard.json"
 LEADERBOARD_MD = REPORTS_DIR / "prismbench-leaderboard.md"
 
-BENCHMARK_VERSION = "PrismBench 2.0"
+BENCHMARK_VERSION = "PrismBench 2.1"
 
 MODEL_VERSION_ALIASES = {
     "v2.0_fused_qwen3_4b_probe": "lume-farol-2.0",
@@ -637,6 +637,86 @@ def make_walk_forward_splits(
         )
         splits.append({"window": w + 1, "train": tr, "val": va, "leak_check": lc})
     return splits
+
+
+def make_matched_protocol(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """The one set of splits every matched model comparison uses: same clips, CV folds, WF windows and blind set."""
+    recs = sorted(records, key=lambda r: (str(r.get("published_at") or r.get("folder") or r.get("clip_id")), str(r["clip_id"])))
+    n = len(recs)
+    folds = [([i for i in range(n) if i not in set(va)], va) for va in make_group_kfolds(recs, k=5)]
+    n_test = max(20, int(round(n * 0.25)))
+    test = recs[-n_test:]
+    test_src = {_source_key(r) for r in test}
+    train = [r for r in recs[:-n_test] if _source_key(r) not in test_src]
+    leak = assert_zero_leakage(
+        {str(r["clip_id"]) for r in train}, {str(r["clip_id"]) for r in test}, {_source_key(r) for r in train}, test_src,
+    )
+    return {
+        "records": recs,
+        "cv_folds": folds,
+        "wf_splits": make_walk_forward_splits(recs, n_windows=3, min_train_frac=0.50),
+        "blind": {"train": train, "val": test, "leak_check": leak},
+    }
+
+
+def paired_episode_bootstrap(
+    recs: list[dict[str, Any]],
+    scores_new: np.ndarray,
+    scores_ref: np.ndarray,
+    *,
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Paired episode-cluster bootstrap of `acc(new) - acc(ref)` in pp, overall and on `>=60s` pairs.
+
+    Both models score the same pairs in every resample, so clip difficulty cancels. `p_signflip` is a two-sided permutation
+    test that flips which model is which per episode, splitting each pair's difference evenly between its two episodes.
+    """
+    pairs = build_view_pairs(recs, min_margin=1.10)
+    new, ref = np.asarray(scores_new, dtype=np.float64), np.asarray(scores_ref, dtype=np.float64)
+    keys = [_source_key(r) for r in recs]
+    names = {k: i for i, k in enumerate(sorted(set(keys)))}
+    grp = np.array([names[k] for k in keys], dtype=int)
+    hi_all = np.array([p[0] for p in pairs], dtype=int)
+    lo_all = np.array([p[1] for p in pairs], dtype=int)
+    ge60_mask = np.array([p[3] in ("60s_90s", "gt_90s") for p in pairs], dtype=bool)
+    rng = np.random.default_rng(seed)
+    counts = rng.multinomial(len(names), np.full(len(names), 1.0 / max(len(names), 1)), size=n_boot).astype(np.float64)
+    signs = rng.choice((-1.0, 1.0), size=(n_boot, len(names)))
+
+    def _win(s: np.ndarray, hi: np.ndarray, lo: np.ndarray) -> np.ndarray:
+        d = s[hi] - s[lo]
+        return (d > 0).astype(np.float64) + 0.5 * (d == 0)
+
+    out: dict[str, Any] = {"n_clips": len(recs), "n_episodes": len(names)}
+    for label, mask in (("overall", np.ones(len(pairs), dtype=bool)), ("ge60", ge60_mask)):
+        hi, lo = hi_all[mask], lo_all[mask]
+        if hi.size == 0:
+            out[label] = None
+            continue
+        w_new, w_ref = _win(new, hi, lo), _win(ref, hi, lo)
+        diff = w_new - w_ref
+        gh, gl = grp[hi], grp[lo]
+        boots = []
+        for c in counts:
+            w = c[gh] * c[gl]
+            tot = float(w.sum())
+            if tot > 0:
+                boots.append(float(w @ diff) / tot)
+        arr = np.asarray(boots) * 100.0
+        contrib = np.bincount(gh, 0.5 * diff, len(names)) + np.bincount(gl, 0.5 * diff, len(names))
+        observed = abs(float(diff.sum()))
+        out[label] = {
+            "acc_new": round(float(w_new.mean()), 4),
+            "acc_ref": round(float(w_ref.mean()), 4),
+            "delta_pp": round(float(diff.mean()) * 100.0, 2),
+            "ci95_pp": [round(float(v), 2) for v in np.percentile(arr, (2.5, 97.5))],
+            "ci80_pp": [round(float(v), 2) for v in np.percentile(arr, (10.0, 90.0))],
+            "p_new_beats_ref": round(float(np.mean(arr > 0.0)), 4),
+            "p_signflip": round((1.0 + float(np.sum(np.abs(signs @ contrib) >= observed - 1e-9))) / (n_boot + 1.0), 4),
+            "n_pairs": int(hi.size),
+        }
+    return out
 
 
 def load_latest_studio_map(db_path: Path | None = None) -> dict[str, dict[str, Any]]:
@@ -1458,11 +1538,16 @@ def evaluate_promotion_gates(
     conformal_champion: dict[str, Any] | None = None,
     champion_ref_topk_lift: float | None = None,
     strict_v2: bool = True,
+    paired: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """PrismBench 2.0 hardened 12-gate promotion policy.
+    """PrismBench hardened promotion policy.
 
     Prevents promoting models that overfit CV at the expense of walk-forward blind temporal
     accuracy, calibration, Studio retention alignment, or Top-K breakout selection yield.
+
+    With `paired` (`run_challenger_eval`: challenger vs champion on identical clips and splits), the absolute
+    `>=60s` and generalization-gap cutoffs are replaced by paired ones, so an unusually hard newest month that hurts
+    both models no longer decides the outcome. All other floors stay.
     """
     cv_acc = float(champion["overall"]["pairwise_acc"])
     dur_acc = float(duration_baseline["overall"]["pairwise_acc"])
@@ -1543,6 +1628,20 @@ def evaluate_promotion_gates(
     }
     if br_left_champion and br_left_champion.get("acc_3x") is not None:
         gates["unseen_br_left_generalization"] = float(br_left_champion["acc_3x"]) >= (0.62 if strict_v2 else 0.58)
+    if paired is not None:
+        del gates["generalization_gap_ok"], gates["monetizable_ge60_non_regression"]
+
+        def _non_inferior(block: dict[str, Any] | None) -> bool:
+            return bool(block) and block["delta_pp"] > 0.0 and block["ci80_pp"][0] >= -1.5
+
+        wf_pair = paired.get("walk_forward") or {}
+        cv_pair = (paired.get("cv") or {}).get("overall")
+        gates["matched_cohort_recomputed"] = bool(paired.get("matched"))
+        gates["wf_non_inferior_or_better"] = _non_inferior(wf_pair.get("overall"))
+        gates["wf_ge60_non_inferior_or_better"] = _non_inferior(wf_pair.get("ge60"))
+        gates["cv_gain_positive"] = bool(cv_pair) and cv_pair["delta_pp"] > 0.0
+        ref_gap = paired.get("champion_gap")
+        gates["generalization_gap_relative"] = ref_gap is not None and gen_gap <= max(0.04, float(ref_gap) + 0.01) + 1e-9
     return {
         "all_passed": all(gates.values()),
         "n_gates": len(gates),
@@ -2442,6 +2541,69 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
     return leaderboard
 
 
+def _matched_comparison(raw: dict[str, Any], seed: int) -> dict[str, Any]:
+    """Champion and baselines rescored on the challenger's clips, folds and windows, with paired bootstrap deltas."""
+    from champion_matched_eval import matched_reference_scores
+
+    by_id = {str(r["clip_id"]): r for r in _load_own_mature()}
+    unknown = [c for c in raw["cv_clip_ids"] if c not in by_id]
+    if unknown:
+        raise ValueError(f"{len(unknown)} challenger clips are no longer in own_channel.jsonl; retrain the challenger")
+    protocol = make_matched_protocol([by_id[c] for c in raw["cv_clip_ids"]])
+    recs = {
+        "cv": protocol["records"],
+        "wf": [r for sp in protocol["wf_splits"] for r in sp["val"]],
+        "blind": protocol["blind"]["val"],
+    }
+    challenger = {}
+    for split, rows in recs.items():
+        if [str(r["clip_id"]) for r in rows] != list(raw.get(f"{split}_clip_ids") or []):
+            raise ValueError(f"challenger `{split}` clips differ from the matched protocol; retrain it with the current trainer")
+        challenger[split] = np.asarray(raw[f"{split}_scores"], dtype=np.float64)
+    ref = matched_reference_scores(protocol, seed=seed)
+    champion = ref["lume-farol-3.1"]
+    studio = load_latest_studio_map()
+
+    def _evals(sc: dict[str, np.ndarray]) -> dict[str, Any]:
+        return {
+            "cv": evaluate_model_scores(recs["cv"], sc["cv"], seed=seed),
+            "walk_forward": evaluate_model_scores(recs["wf"], sc["wf"], seed=seed),
+            "blind": evaluate_model_scores(recs["blind"], sc["blind"], seed=seed),
+            "studio": eval_studio_retention_track(recs["cv"], sc["cv"], studio),
+        }
+
+    champ_ev = _evals(champion)
+    windows, start = [], 0
+    for sp in protocol["wf_splits"]:
+        cut = slice(start, start + len(sp["val"]))
+        start = cut.stop
+        days = [str(r.get("published_at") or "")[:10] for r in sp["val"]]
+        windows.append({
+            "window": sp["window"],
+            "n_train": len(sp["train"]),
+            "from": days[0],
+            "to": days[-1],
+            "log_views_sd": round(float(np.std([r["norm_metrics"]["log1p_views"] for r in sp["val"]])), 3),
+            **(paired_episode_bootstrap(sp["val"], challenger["wf"][cut], champion["wf"][cut], seed=seed)["overall"] or {}),
+        })
+    return {
+        "leak_check": protocol["blind"]["leak_check"],
+        "challenger": _evals(challenger),
+        "champion": champ_ev,
+        "bateia_walk_forward": evaluate_model_scores(recs["wf"], ref["lume-bateia-1.2"]["wf"], seed=seed),
+        "duration_cv": evaluate_model_scores(recs["cv"], ref["baseline-duration-only"]["cv"], seed=seed),
+        "paired": {
+            "matched": True,
+            "n_clips": len(recs["cv"]),
+            "champion_gap": champ_ev["cv"]["overall"]["pairwise_acc"] - champ_ev["walk_forward"]["overall"]["pairwise_acc"],
+            "cv": paired_episode_bootstrap(recs["cv"], challenger["cv"], champion["cv"], seed=seed),
+            "walk_forward": paired_episode_bootstrap(recs["wf"], challenger["wf"], champion["wf"], seed=seed),
+            "blind": paired_episode_bootstrap(recs["blind"], challenger["blind"], champion["blind"], seed=seed),
+            "walk_forward_windows": windows,
+        },
+    }
+
+
 def run_challenger_eval(
     challenger_path: Path,
     *,
@@ -2449,7 +2611,11 @@ def run_challenger_eval(
     seed: int = 42,
     save_report: bool = True,
 ) -> dict[str, Any]:
-    """M1b-4: Evaluates a staged challenger JSON artifact against the active Champion without mutating models/."""
+    """Evaluates a staged challenger against the active Champion on identical clips, folds and windows.
+
+    Both sides are recomputed from raw scores (`recomputed_from_raw`). A challenger without raw predictions, or one the
+    champion cannot be matched to, still gets a report but can never pass the gates.
+    """
     if not challenger_path.exists():
         raise FileNotFoundError(f"Challenger artifact not found: {challenger_path}")
     if str(PROJECT_ROOT) not in sys.path:
@@ -2458,109 +2624,145 @@ def run_challenger_eval(
 
     art = load_model_artifact(challenger_path)
     mid = challenger_id or str(art.get("model_version") or challenger_path.stem)
+    if challenger_id is None and art.get("revision"):
+        mid = f"{mid} (rev {art['revision']})"
+    ref_id = "lume-farol-3.1"
     ref_lb = json.loads(LEADERBOARD_JSON.read_text(encoding="utf-8")) if LEADERBOARD_JSON.exists() else {}
-    ref_id = str(ref_lb.get("active_champion") or "lume-farol-3.1")
-    ref_cv = ((ref_lb.get("tracks") or {}).get("own_5fold_cv") or {}).get("models", {}).get(ref_id, {})
-    ref_wf = ((ref_lb.get("tracks") or {}).get("own_walk_forward_cv") or {}).get("models", {}).get(ref_id, {})
-    ref_st = ((ref_lb.get("tracks") or {}).get("studio_retention_alignment") or {}).get("models", {}).get(ref_id, {})
     ref_br = ((ref_lb.get("tracks") or {}).get("unseen_br_left_creators") or {}).get("models", {}).get(ref_id, {})
 
     ch_metrics = dict(art.get("prismbench_metrics") or art.get("eval_metrics") or art.get("metrics") or {})
-    recomputed_from_raw = False
-    raw_preds = art.get("raw_eval_predictions")
-    if isinstance(raw_preds, dict) and raw_preds.get("cv_clip_ids") and raw_preds.get("cv_scores"):
-        own_all = _load_own_mature()
-        by_id = {str(r.get("clip_id")): r for r in own_all}
-        cv_recs_r = [by_id[c] for c in raw_preds["cv_clip_ids"] if c in by_id]
-        cv_sc_r = np.asarray([float(s) for c, s in zip(raw_preds["cv_clip_ids"], raw_preds["cv_scores"]) if c in by_id], dtype=np.float64)
-        if len(cv_recs_r) >= 20:
-            ch_metrics["cv"] = evaluate_model_scores(cv_recs_r, cv_sc_r)
-            ch_metrics["studio"] = eval_studio_retention_track(cv_recs_r, cv_sc_r, load_latest_studio_map())
-            recomputed_from_raw = True
-        if raw_preds.get("wf_clip_ids") and raw_preds.get("wf_scores"):
-            wf_recs_r = [by_id[c] for c in raw_preds["wf_clip_ids"] if c in by_id]
-            wf_sc_r = np.asarray([float(s) for c, s in zip(raw_preds["wf_clip_ids"], raw_preds["wf_scores"]) if c in by_id], dtype=np.float64)
-            if len(wf_recs_r) >= 20:
-                ch_metrics["walk_forward"] = evaluate_model_scores(wf_recs_r, wf_sc_r)
-        if raw_preds.get("blind_clip_ids") and raw_preds.get("blind_scores"):
-            bl_recs_r = [by_id[c] for c in raw_preds["blind_clip_ids"] if c in by_id]
-            bl_sc_r = np.asarray([float(s) for c, s in zip(raw_preds["blind_clip_ids"], raw_preds["blind_scores"]) if c in by_id], dtype=np.float64)
-            if len(bl_recs_r) >= 10:
-                ch_metrics["blind"] = evaluate_model_scores(bl_recs_r, bl_sc_r)
+    raw = art.get("raw_eval_predictions") or {}
+    matched: dict[str, Any] | None = None
+    match_error: str | None = None
+    if raw.get("cv_clip_ids") and raw.get("cv_scores"):
+        try:
+            matched = _matched_comparison(raw, seed)
+        except (ValueError, RuntimeError) as exc:
+            match_error = str(exc)
+    else:
+        match_error = "challenger artifact has no raw_eval_predictions"
 
-    report_path = REPORTS_DIR / f"challenger_eval_{re.sub(r'[^a-zA-Z0-9_.-]+', '_', mid)}.md"
+    paired: dict[str, Any] = {"matched": False, "error": match_error}
+    ref_metrics: dict[str, Any] = {}
+    gate_kwargs: dict[str, Any] = {}
+    duration_cv: dict[str, Any] = {"overall": {"pairwise_acc": 0.50}}
+    if matched:
+        ch_metrics.update(matched["challenger"])
+        ch_metrics["leak_check"] = matched["leak_check"]
+        paired, ref_metrics, duration_cv = matched["paired"], matched["champion"], matched["duration_cv"]
+        gate_kwargs = {
+            "bateia_1_2_blind": matched["bateia_walk_forward"],
+            "champion_ref_topk_lift": (ref_metrics["cv"].get("topk_yield") or {}).get("top20_median_view_lift"),
+        }
 
-    def _fmt(v: Any) -> str:
-        return f"{v:.4f}" if isinstance(v, float) else (str(v) if v is not None else "—")
+    def _dig(d: dict[str, Any] | None, *keys: str) -> Any:
+        for k in keys:
+            d = (d or {}).get(k)
+        return d
 
-    out = {
+    out: dict[str, Any] = {
+        "benchmark_version": BENCHMARK_VERSION,
         "challenger_id": mid,
         "challenger_path": str(challenger_path),
         "reference_champion": ref_id,
-        "recomputed_from_raw": recomputed_from_raw,
+        "recomputed_from_raw": matched is not None,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "paired_deltas": paired,
         "challenger_metrics": ch_metrics,
         "reference_metrics": {
-            "cv_acc": (ref_cv.get("overall") or {}).get("pairwise_acc"),
-            "wf_acc": (ref_wf.get("overall") or {}).get("pairwise_acc"),
-            "studio_5s_rho": ref_st.get("retention_5s_spearman"),
-            "studio_c_index": ref_st.get("survival_c_index"),
-            "saves_follows_rho": ref_st.get("high_taste_saves_follows_spearman"),
+            "cv_acc": _dig(ref_metrics, "cv", "overall", "pairwise_acc"),
+            "wf_acc": _dig(ref_metrics, "walk_forward", "overall", "pairwise_acc"),
+            "blind_acc": _dig(ref_metrics, "blind", "overall", "pairwise_acc"),
+            "studio_5s_rho": _dig(ref_metrics, "studio", "retention_5s_spearman"),
+            "studio_c_index": _dig(ref_metrics, "studio", "survival_c_index"),
+            "saves_follows_rho": _dig(ref_metrics, "studio", "high_taste_saves_follows_spearman"),
             "br_left_3x": ref_br.get("acc_3x"),
         },
-        "report_path": str(report_path),
     }
 
-    if "gates" in ch_metrics and isinstance(ch_metrics["gates"], dict):
-        out["promotion_gates"] = ch_metrics["gates"]
+    if isinstance(ch_metrics.get("cv"), dict) and isinstance(ch_metrics.get("blind"), dict):
+        gate_args = (ch_metrics["cv"], duration_cv, ch_metrics["blind"], ch_metrics.get("leak_check") or {"id_overlap": 0, "source_overlap": 0}, eval_ops_and_safety())
+        gate_kwargs |= {
+            "br_left_champion": ch_metrics.get("br_left"),
+            "walk_forward_champion": ch_metrics.get("walk_forward"),
+            "studio_champion": ch_metrics.get("studio"),
+            "conformal_champion": ch_metrics.get("conformal"),
+            "strict_v2": True,
+        }
+        out["promotion_gates"] = evaluate_promotion_gates(*gate_args, paired=paired, **gate_kwargs)
+        out["legacy_absolute_gates"] = evaluate_promotion_gates(*gate_args, **gate_kwargs)
     else:
-        # Run strict gate check when challenger supplies cv/blind/studio blocks
-        if isinstance(ch_metrics.get("cv"), dict) and isinstance(ch_metrics.get("blind"), dict):
-            out["promotion_gates"] = evaluate_promotion_gates(
-                ch_metrics["cv"],
-                ((ref_lb.get("tracks") or {}).get("own_5fold_cv") or {}).get("models", {}).get("baseline-duration-only", {"overall": {"pairwise_acc": 0.50}}),
-                ch_metrics["blind"],
-                ch_metrics.get("leak_check") or {"id_overlap": 0, "source_overlap": 0},
-                eval_ops_and_safety(),
-                br_left_champion=ch_metrics.get("br_left"),
-                bateia_1_2_blind=((ref_lb.get("tracks") or {}).get("own_walk_forward_cv") or {}).get("models", {}).get("lume-bateia-1.2"),
-                walk_forward_champion=ch_metrics.get("walk_forward"),
-                studio_champion=ch_metrics.get("studio"),
-                conformal_champion=ch_metrics.get("conformal"),
-                champion_ref_topk_lift=(ref_cv.get("topk_yield") or {}).get("top20_median_view_lift"),
-                strict_v2=True,
-            )
-        else:
-            out["promotion_gates"] = {"all_passed": False, "n_gates": 0, "n_passed": 0, "note": "challenger artifact missing embedded prismbench_metrics.{cv,blind}"}
+        out["promotion_gates"] = {"all_passed": False, "n_gates": 0, "n_passed": 0, "note": "challenger artifact missing embedded prismbench_metrics.{cv,blind}"}
 
     if save_report:
-        lines = [
-            f"# Challenger Evaluation — `{mid}` vs `{ref_id}`",
-            "",
-            f"**Generated:** `{out['generated_at_utc']}` · **Artifact:** `{challenger_path.name}` · **Gates:** `{'PASS' if out['promotion_gates'].get('all_passed') else 'FAIL'}`",
-            "",
-            "| Metric | Reference Champion | Challenger |",
-            "| :--- | :---: | :---: |",
-            f"| 5-Fold CV Acc | `{_fmt(out['reference_metrics']['cv_acc'])}` | `{_fmt(((ch_metrics.get('cv') or {}).get('overall') or {}).get('pairwise_acc'))}` |",
-            f"| 3-Window WF Acc | `{_fmt(out['reference_metrics']['wf_acc'])}` | `{_fmt(((ch_metrics.get('walk_forward') or {}).get('overall') or {}).get('pairwise_acc'))}` |",
-            f"| Studio 5s Hold `ρ` | `{_fmt(out['reference_metrics']['studio_5s_rho'])}` | `{_fmt((ch_metrics.get('studio') or {}).get('retention_5s_spearman'))}` |",
-            f"| Survival C-Index | `{_fmt(out['reference_metrics']['studio_c_index'])}` | `{_fmt((ch_metrics.get('studio') or {}).get('survival_c_index'))}` |",
-            f"| Saves+Follows `ρ` | `{_fmt(out['reference_metrics']['saves_follows_rho'])}` | `{_fmt((ch_metrics.get('studio') or {}).get('high_taste_saves_follows_spearman'))}` |",
-            f"| Unseen BR-Left `3×` | `{_fmt(out['reference_metrics']['br_left_3x'])}` | `{_fmt((ch_metrics.get('br_left') or {}).get('acc_3x'))}` |",
-            "",
-        ]
-        if isinstance(out["promotion_gates"].get("gates"), dict):
-            lines.append("### Promotion Gates")
-            lines.append("")
-            for gname, ok in out["promotion_gates"]["gates"].items():
-                lines.append(f"- [{'x' if ok else ' '}] `{gname}`")
+        slug = re.sub(r"[^a-zA-Z0-9_.-]+", "_", mid).strip("_")
+        report_path = REPORTS_DIR / f"challenger_eval_{slug}.md"
+        out["report_path"] = str(report_path)
         report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        report_path.write_text(_render_challenger_report(out, ref_metrics, challenger_path.name), encoding="utf-8")
     return out
 
 
+def _render_challenger_report(out: dict[str, Any], ref: dict[str, Any], artifact_name: str) -> str:
+    def _fmt(v: Any) -> str:
+        return f"{v:.4f}" if isinstance(v, float) else (str(v) if v is not None else "—")
+
+    ch, paired, gates = out["challenger_metrics"], out["paired_deltas"], out["promotion_gates"]
+    lines = [
+        f"# Challenger Evaluation — `{out['challenger_id']}` vs `{out['reference_champion']}`",
+        "",
+        f"**Generated:** `{out['generated_at_utc']}` · **PrismBench:** `{out['benchmark_version']}` · **Artifact:** `{artifact_name}`"
+        f" · **Gates:** `{'PASS' if gates.get('all_passed') else 'FAIL'}` ({gates.get('n_passed')}/{gates.get('n_gates')})",
+        "",
+    ]
+    if paired.get("matched"):
+        lines += [
+            f"Both models were scored on the same `{paired['n_clips']}` clips, folds and windows. Deltas are challenger minus champion, "
+            "with episode-cluster bootstrap intervals (2,000 resamples).",
+            "",
+            "| Split | Clips | Pairs | Champion | Challenger | Δ (pp) | 80% CI | 95% CI | P(better) | Sign-flip p |",
+            "| :--- | :--- | ---: | ---: | ---: | ---: | :---: | :---: | ---: | ---: |",
+        ]
+        for split in ("cv", "walk_forward", "blind"):
+            for label in ("overall", "ge60"):
+                d = paired[split].get(label)
+                if d:
+                    lines.append(
+                        f"| {split} (`n={paired[split]['n_clips']}`) | {label} | {d['n_pairs']} | {d['acc_ref']:.4f} | {d['acc_new']:.4f} | {d['delta_pp']:+.2f} | {d['ci80_pp']} | {d['ci95_pp']} | {d['p_new_beats_ref']} | {d['p_signflip']} |"
+                    )
+        lines += [
+            "",
+            "### Walk-forward by window",
+            "",
+            "A gain that lives in one window is a regime effect, not a general one. A small spread of log views means few comparable pairs.",
+            "",
+            "| Window | Validation dates | Train clips | SD log views | Pairs | Champion | Challenger | Δ (pp) | 95% CI |",
+            "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
+        ]
+        for w in paired["walk_forward_windows"]:
+            if "delta_pp" in w:
+                lines.append(f"| {w['window']} | {w['from']} → {w['to']} | {w['n_train']} | {w['log_views_sd']} | {w['n_pairs']} | {w['acc_ref']:.4f} | {w['acc_new']:.4f} | {w['delta_pp']:+.2f} | {w['ci95_pp']} |")
+    else:
+        lines.append(f"**No matched comparison:** {paired.get('error')}")
+    lines += [
+        "",
+        "| Other metric | Champion | Challenger |",
+        "| :--- | :---: | :---: |",
+        f"| CV ECE / Brier | `{_fmt(((ref.get('cv') or {}).get('overall') or {}).get('ece'))}` / `{_fmt(((ref.get('cv') or {}).get('overall') or {}).get('brier'))}` | `{_fmt(((ch.get('cv') or {}).get('overall') or {}).get('ece'))}` / `{_fmt(((ch.get('cv') or {}).get('overall') or {}).get('brier'))}` |",
+        f"| CV top-20% view lift | `{_fmt(((ref.get('cv') or {}).get('topk_yield') or {}).get('top20_median_view_lift'))}` | `{_fmt(((ch.get('cv') or {}).get('topk_yield') or {}).get('top20_median_view_lift'))}` |",
+    ]
+    for label, key in (("Studio 5s hold `ρ`", "retention_5s_spearman"), ("Survival C-index", "survival_c_index"), ("Saves+follows `ρ`", "high_taste_saves_follows_spearman")):
+        lines.append(f"| {label} | `{_fmt((ref.get('studio') or {}).get(key))}` | `{_fmt((ch.get('studio') or {}).get(key))}` |")
+    lines += [f"| Unseen BR-Left `3×` | `{_fmt(out['reference_metrics']['br_left_3x'])}` | `{_fmt((ch.get('br_left') or {}).get('acc_3x'))}` |", ""]
+    for title, key in (("Promotion gates", "promotion_gates"), ("Previous absolute gates (for reference)", "legacy_absolute_gates")):
+        block = (out.get(key) or {}).get("gates")
+        if block:
+            lines += [f"### {title}", "", *(f"- [{'x' if ok else ' '}] `{g}`" for g, ok in block.items()), ""]
+    return "\n".join(lines)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run PrismBench 2.0 unified multi-track evaluation suite.")
+    parser = argparse.ArgumentParser(description="Run PrismBench 2.1 unified multi-track evaluation suite.")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--no-save", action="store_true", help="Print JSON summary without overwriting leaderboard files.")
     parser.add_argument("--verify-gates", action="store_true", help="Exit non-zero if any promotion gate fails.")

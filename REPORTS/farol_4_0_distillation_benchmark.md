@@ -1,36 +1,32 @@
-# Lume Farol 4.0 — M4 Cross-Family Cloud Distillation Benchmark (2026-12-21)
+# Lume Farol 4.0.2 — Staged Challenger Benchmark (2026-12-21)
 
-**Generated:** `2026-12-21T21:46:56+00:00` · **Staged Artifact:** `lume_farol_4_0.json` · **Local Backbone:** `Qwen/Qwen3-4B-Instruct-2507` (100% local inference)
+**Generated:** `2026-12-21T22:46:31+00:00` · **Staged artifact:** `lume_farol_4_0.json` · **Backbone:** `Qwen/Qwen3-4B-Instruct-2507` (local inference)
 
-## Cross-Family Cloud Teachers & 7-Day Story-Arc Deduplication
+Every walk-forward window and the blind split tunes its stacker weights and conformal radii inside its own training clips, and fits external creators' clips only up to its newest training clip. Head-to-head numbers against the champion come from `prism_bench.py --challenger`.
 
-- **BR Left 7-day Story-Arc Dedup:** `531` clips → `524` clusters (`7` multi-creator arcs, compression `0.9868`)
-- **External Pool 7-day Story-Arc Dedup:** `2199` clips → `2170` clusters (`29` multi-creator arcs)
-- **Disagreement Dampener:** `1 / (1 + sigma_teachers)` (mean `sigma=0.6998`, mean `damp=0.5987`)
-- **Distillation Loss:** Pairwise Ranking Margin (`margin=0.5, eta=0.35`) + Temperature-Scaled KL (`tau=1.5`) on matched duration buckets (`<60s` / `>=60s`)
-
-| Teacher | Family | Dim | Clips Cached | Non-Truncated M4 (2400c/768t) |
-| :--- | :--- | :---: | :---: | :---: |
-| `muse_30b` | `meta_dense_30b` | `6656` | `2505` | `yes` |
-| `muse_30b_hook` | `meta_dense_30b_hook` | `6656` | `306` | `yes` |
-| `qwen3_8b` | `qwen3_emb_8b` | `4096` | `2505` | `yes` |
-| `qwen3_8b_hook` | `qwen3_emb_8b_hook` | `4096` | `306` | `yes` |
-| `qwen4_35b` | `qwen4_moe_35b` | `2048` | `1867` | `legacy` |
-| `muse_vit_g` | `meta_vit_g_14_video` | `13312` | `325` | `legacy` |
-
-## Performance Summary (`n=306` Mature Primary + `n=531` Story-Arc-Disjoint BR Left)
-
-| Track | Metric | Farol 4.0 (M4 Distilled) |
+| Track | Metric | Value |
 | :--- | :--- | :---: |
-| **5-Fold Source-Grouped CV** | Overall / `<60s` / `>=60s` | **`0.7076`** / `0.6657` / **`0.7620`** |
-| **5-Fold CV Calibration & Lift** | ECE / Brier / Top-20% Lift | `0.0255` / `0.1941` / `1.763×` |
-| **3-Window Expanding Walk-Forward** | Overall / `<60s` / `>=60s` | **`0.6646`** / `0.5733` / **`0.7491`** |
-| **Source-Disjoint Blind (Newest 25%)** | Overall / `>=60s` | `0.6327` / `0.6627` |
-| **TikTok Studio Retention** | 5s Hold `ρ` / Avg Watch `ρ` / Survival C-Index | `0.2441` / `0.248` / `0.5815` |
-| **Split-Conformal (85% Nominal)** | Empirical Coverage | `85.6%` |
-| **Unseen BR Left (Story-Arc+Creator Disjoint)** | `3×` / `>=60s` / `10×` | `0.6377` / `0.6339` / `0.669` |
-| **Stage-2 AV Physical Fusion (`n=125`)** | Stage-1 → Stage-2 (`w_av=0.0`) | `0.6525` → **`0.6525`** |
-| **Episode-Cluster Bootstrap vs 4.0-alpha** | CV Δ / WF Δ (95% CI) | `+1.23 pp` `[-0.79, 2.79]` (`p=0.8375`) / `+2.35 pp` `[-1.47, 6.37]` (`p=0.8775`) |
-| **Apples-to-Apples `n=263` Cohort (vs Farol 3.1)** | CV / WF / Blind / Blind `>=60s` | `0.7161` / **`0.7186`** / **`0.7427`** / **`0.7705`** (`gap=-0.25 pp`) |
+| 5-fold episode-grouped CV (`n=306`) | Overall / `<60s` / `>=60s` | `0.7064` / `0.6707` / `0.7528` |
+| CV calibration & lift | ECE / Brier / top-20% lift | `0.0311` / `0.1958` / `1.519×` |
+| 3-window walk-forward (`n=153`) | Overall / `<60s` / `>=60s` | `0.6700` / `0.5714` / `0.7613` |
+| Blind newest 25% (`n=76`) | Overall / `>=60s` | `0.6182` / `0.6627` |
+| TikTok Studio | 5s hold `ρ` / avg watch `ρ` / C-index | `0.2283` / `0.2724` / `0.5898` |
+| Locally weighted conformal (85% nominal) | Walk-forward coverage | `87.6%` |
+| Unseen BR Left (story-arc + creator disjoint) | `3×` / `>=60s` / `10×` | `0.6408` / `0.6327` / `0.677` |
+| Stage-2 AV fusion (`n=125`, nested) | Stage 1 → Stage 2 (`w_av=0.0`) | `0.6652` → `0.6340` |
 
-**Tuned Primary Weights:** `{"viral_k": 0.16, "hook_body_k": 0.06, "distill_k": 0.24, "distill_kl": 0.12, "ext_distill_k": 0.16, "bateia_core": 0.08, "survival": 0.08, "br_gen": 0.1}`
+## Walk-forward routing
+
+| Bucket | Route | n | Coverage | Mean width | Mean actual percentile | Pair accuracy (pairs) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| `all` | `exploit` | 43 | 0.7907 | 0.6316 | 0.619 | 0.5323 (124) |
+| `all` | `explore` | 101 | 0.9109 | 0.8784 | 0.5013 | 0.601 (386) |
+| `all` | `reject` | 9 | 0.8889 | 0.5997 | 0.2775 | None (7) |
+| `lt60` | `exploit` | 23 | 0.7391 | 0.6722 | 0.5757 | 0.7436 (39) |
+| `lt60` | `explore` | 72 | 0.9167 | 0.9024 | 0.5023 | 0.5093 (269) |
+| `lt60` | `reject` | 1 | 1.0 | 0.6426 | 0.3043 | None (0) |
+| `ge60` | `exploit` | 20 | 0.85 | 0.5849 | 0.6688 | 0.4353 (85) |
+| `ge60` | `explore` | 29 | 0.8966 | 0.8188 | 0.4989 | 0.812 (117) |
+| `ge60` | `reject` | 8 | 0.875 | 0.5943 | 0.2741 | None (7) |
+
+**Production weights:** `{"viral_k": 0.13714, "hook_body_k": 0.02143, "distill_k": 0.22714, "distill_kl": 0.05143, "ext_distill_k": 0.27857, "bateia_core": 0.08, "survival": 0.09143, "br_gen": 0.11286}`

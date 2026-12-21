@@ -17,7 +17,16 @@ from typing import Any
 
 import numpy as np
 
-from farol4_features_core import SURPRISAL_FEATURE_NAMES, survival_expected_watch_sec
+from farol4_features_core import (
+    CONFORMAL_SPREAD_HEADS,
+    SURPRISAL_FEATURE_NAMES,
+    apply_isotropic_transform,
+    conformal_route,
+    conformal_sigma,
+    hook_body_tension,
+    knn_cosine_distance,
+    survival_expected_watch_sec,
+)
 from farol4_forward import extract_single_clip_farol4, get_yes_no_tensors
 from stylometry import duration_bucket, extract_stylometry
 
@@ -28,10 +37,7 @@ def _l2_norm_1d(v: np.ndarray) -> np.ndarray:
 
 
 def _predict_kernel_one(km: dict[str, Any], x_vec: np.ndarray) -> float:
-    x_arr = np.asarray(x_vec, dtype=np.float64)
-    if km.get("x_center") is not None:
-        x_arr = x_arr - np.asarray(km["x_center"], dtype=np.float64)
-    xn = _l2_norm_1d(x_arr)
+    xn = _l2_norm_1d(apply_isotropic_transform(x_vec, km.get("x_center"), km.get("top_pcs")))
     mode = str(km.get("metric_mode") or "hybrid")
     if mode == "cosine" and km.get("primal_weights") is not None:
         return float(xn @ np.asarray(km["primal_weights"], dtype=np.float64)) + float(km["y_mean"])
@@ -63,15 +69,16 @@ def _sigmoid(x: float) -> float:
 
 
 def _predict_survival_one(sh: dict[str, Any], x_compact: np.ndarray, dur_sec: float) -> tuple[float, list[float]]:
-    hazards: list[float] = []
-    for bm in sh["bin_models"]:
-        if bm.get("fitted"):
-            logit = _predict_std_ridge_one(bm["model"], x_compact)
-            hazards.append(round(_sigmoid(float(np.clip(logit, -8.0, 8.0))), 4))
-        else:
-            hazards.append(round(float(bm.get("default_h", 0.12)), 4))
+    if sh.get("alphas") is not None:  # proportional hazards (4.0.2+)
+        risk = _predict_std_ridge_one(sh["model"], x_compact)
+        hazards = [_sigmoid(float(np.clip(a + risk, -8.0, 8.0))) for a in sh["alphas"]]
+    else:  # one independent ridge per bin (4.0 / 4.0-alpha artifacts)
+        hazards = [
+            _sigmoid(float(np.clip(_predict_std_ridge_one(bm["model"], x_compact), -8.0, 8.0))) if bm.get("fitted") else float(bm.get("default_h", 0.12))
+            for bm in sh["bin_models"]
+        ]
     w_sec = survival_expected_watch_sec(np.asarray(hazards, dtype=np.float64), dur_sec, tuple(sh["bin_edges"]))
-    return w_sec, hazards
+    return w_sec, [round(h, 4) for h in hazards]
 
 
 def _z(val: float, norm: dict[str, float]) -> float:
@@ -114,7 +121,7 @@ def score_record_farol_4_from_features(
     surp = np.asarray(feats.get("surprisal") if feats.get("surprisal") is not None else np.zeros(len(SURPRISAL_FEATURE_NAMES)), dtype=np.float64)
     rcal = feats.get("rubric_cal_logits") or {}
     r_vec = np.array([float(rcal.get(k, 0.0)) for k in rubric_keys], dtype=np.float64)
-    tension = 1.0 - float(np.dot(_l2_norm_1d(np.asarray(layers["l70"], dtype=np.float64)), xh))
+    tension = float(hook_body_tension(_l2_norm_1d(np.asarray(layers["l70"], dtype=np.float64)), xh, artifact.get("tension_transform"))[0])
     x_compact = np.concatenate([s_vec, np.array([math.log1p(max(dur, 1.0))], dtype=np.float64), surp, r_vec, np.array([tension], dtype=np.float64)])
 
     heads = artifact["heads"]
@@ -216,6 +223,13 @@ def score_record_farol_4_from_features(
         q_hat = float(conf["q_hat_lt60"])
     else:
         q_hat = float(conf.get("q_hat", 0.25))
+    ood_distance: float | None = None
+    if conf.get("sigma_model"):  # locally weighted: the radius is q_hat times this clip's own predicted error
+        hk = heads["hook_body_kernel"]
+        x_unit = _l2_norm_1d(apply_isotropic_transform(xhb, hk.get("x_center"), hk.get("top_pcs")))
+        ood_distance = float(knn_cosine_distance(x_unit, np.asarray(hk["x_support"], dtype=np.float64))[0])
+        spread = float(np.std([comps[k] for k in CONFORMAL_SPREAD_HEADS]))
+        q_hat *= float(conformal_sigma(conf["sigma_model"], spread, ood_distance, dur >= 60.0)[0]) + float(conf["eps"])
     p_low = round(max(0.0, p_hat - q_hat), 4)
     p_high = round(min(1.0, p_hat + q_hat), 4)
     tier = "A" if raw_score >= cal["tier_a_min_raw"] else ("B" if raw_score >= cal["tier_b_min_raw"] else "C")
@@ -224,7 +238,9 @@ def score_record_farol_4_from_features(
     exploit_p_min = float(conf.get("exploit_p_min", 0.72))
     exploit_low_min = float(conf.get("exploit_p_low_min", max(0.20, round(exploit_p_min - q_hat, 4))))
     explore_high_min = float(conf.get("explore_p_high_min", 0.65))
-    if p_hat >= exploit_p_min and p_low >= exploit_low_min:
+    if conf.get("sigma_model"):
+        conf_routing = conformal_route(p_low, p_high, conf)
+    elif p_hat >= exploit_p_min and p_low >= exploit_low_min:
         conf_routing = "exploit"
     elif p_high >= explore_high_min:
         conf_routing = "explore"
@@ -248,6 +264,7 @@ def score_record_farol_4_from_features(
             "p_low": p_low,
             "p_high": p_high,
             "routing": conf_routing,
+            "ood_distance": round(ood_distance, 4) if ood_distance is not None else None,
         },
         "hook_body_tension": round(tension, 4),
         "component_z": {k: round(v, 3) for k, v in comps.items()},

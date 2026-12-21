@@ -226,7 +226,11 @@ def test_m1b_walk_forward_fallback_guard_conformal_and_challenger_cli(tmp_path):
     }), encoding="utf-8")
     out = pb.run_challenger_eval(ch_path, save_report=False)
     assert out["challenger_id"] == "lume-farol-4.0-alpha-test"
-    assert out["promotion_gates"]["all_passed"] is True
+    # Embedded metrics alone pass the old absolute gates but can never be promoted without a matched cohort
+    assert out["legacy_absolute_gates"]["all_passed"] is True
+    assert out["recomputed_from_raw"] is False
+    assert out["promotion_gates"]["all_passed"] is False
+    assert out["promotion_gates"]["gates"]["matched_cohort_recomputed"] is False
     assert out["promotion_gates"]["walk_forward_fallback_used"] is False
 
 

@@ -366,12 +366,83 @@ def logit_to_prob(logit: float) -> float:
     return 1.0 / (1.0 + math.exp(-x))
 
 
+def fit_isotropic_transform(x: np.ndarray, k_drop: int) -> tuple[np.ndarray, np.ndarray]:
+    """"All-but-the-Top" whitening: returns `(x_center [d], top_pcs [k_drop, d])` fitted on `x` only.
+
+    LLM hidden states sit in a narrow cone, so raw cosines between any two transcripts are ~0.95+. Removing the mean and
+    the few dominant directions is what makes a cosine kernel see topic differences at all.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    center = x.mean(axis=0)
+    k = min(int(k_drop), max(x.shape[0] - 1, 0), x.shape[1])
+    if k <= 0:
+        return center, np.zeros((0, x.shape[1]), dtype=np.float64)
+    xc = x - center
+    # eigh of the smaller Gram side: N is a few hundred, d is 2,560-5,120
+    if xc.shape[0] <= xc.shape[1]:
+        evals, u = np.linalg.eigh(xc @ xc.T)
+        pcs = u[:, ::-1][:, :k].T @ xc / np.sqrt(np.maximum(evals[::-1][:k], 1e-12))[:, None]
+    else:
+        _, v = np.linalg.eigh(xc.T @ xc)
+        pcs = v[:, ::-1][:, :k].T
+    return center, pcs
+
+
+def apply_isotropic_transform(x: np.ndarray, center: Any | None, top_pcs: Any | None = None) -> np.ndarray:
+    """Applies a fitted `(center, top_pcs)` to one vector or a row matrix. `None` parts are skipped."""
+    out = np.asarray(x, dtype=np.float64)
+    if center is not None:
+        out = out - np.asarray(center, dtype=np.float64)
+    if top_pcs is not None and len(top_pcs):
+        pcs = np.asarray(top_pcs, dtype=np.float64)
+        out = out - (out @ pcs.T) @ pcs
+    return out
+
+
+def hook_body_tension(body: np.ndarray, hook: np.ndarray, tension_tf: dict[str, Any] | None = None) -> np.ndarray:
+    """`1 - cos(body, hook)` per row, on fold-centered vectors when `tension_tf` is given."""
+    b = np.atleast_2d(np.asarray(body, dtype=np.float64))
+    h = np.atleast_2d(np.asarray(hook, dtype=np.float64))
+    if tension_tf:
+        b = apply_isotropic_transform(b, tension_tf["body_center"])
+        h = apply_isotropic_transform(h, tension_tf["hook_center"])
+    den = np.maximum(np.linalg.norm(b, axis=1) * np.linalg.norm(h, axis=1), 1e-12)
+    return 1.0 - np.sum(b * h, axis=1) / den
+
+
+CONFORMAL_SPREAD_HEADS = ("viral_k", "hook_body_k", "distill_k", "distill_kl", "ext_distill_k", "bateia_core", "br_gen")
+CONFORMAL_KNN = 5
+
+
+def knn_cosine_distance(x_unit: np.ndarray, support_unit: np.ndarray, k: int = CONFORMAL_KNN) -> np.ndarray:
+    """Mean cosine distance to the `k` nearest training clips (both sides already transformed and L2-normalized)."""
+    sims = np.atleast_2d(x_unit) @ np.asarray(support_unit, dtype=np.float64).T
+    k = min(k, sims.shape[1])
+    return 1.0 - np.sort(sims, axis=1)[:, -k:].mean(axis=1)
+
+
+def conformal_sigma(sigma_model: dict[str, Any], spread: Any, knn: Any, ge60: Any) -> np.ndarray:
+    """Predicted `|y - p_hat|` from head disagreement, distance to training support and duration bucket."""
+    x = np.column_stack([np.atleast_1d(spread), np.atleast_1d(knn), np.atleast_1d(ge60).astype(np.float64)])
+    z = np.clip((x - np.asarray(sigma_model["means"])) / np.asarray(sigma_model["stds"]), -4.0, 4.0)
+    return np.maximum(z @ np.asarray(sigma_model["weights"]) + float(sigma_model["intercept"]), float(sigma_model["floor"]))
+
+
+def conformal_route(p_low: float, p_high: float, conf: dict[str, Any]) -> str:
+    """`exploit`: even the pessimistic end is good. `reject`: even the optimistic end is poor. Otherwise `explore`."""
+    if p_low >= float(conf["exploit_p_low_min"]):
+        return "exploit"
+    return "explore" if p_high >= float(conf["explore_p_high_min"]) else "reject"
+
+
 def extract_survival_hazards_from_curve(
-    curve: list[dict[str, Any]] | str | None,
+    curve: list[Any] | str | None,
     duration_sec: float,
     edges: tuple[float, ...] = SURVIVAL_BIN_EDGES,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Converts a TikTok Studio retention curve `[{sec, pct}, ...]` into discrete-time hazards `h(t)` and valid mask.
+    """Converts a TikTok Studio retention curve into discrete-time hazards `h(t)` and valid mask.
+
+    Accepts `[{sec, pct}, ...]` or Studio's own export, a flat list with one `pct` per second starting at 0.
 
     For interval `[t_{k-1}, t_k]`, survival probability is `S(t) = pct(t) / 100`.
     Exit hazard is `h_k = clip(1 - S(t_k) / max(S(t_{k-1}), 1e-4), 0, 1)`.
@@ -387,7 +458,9 @@ def extract_survival_hazards_from_curve(
         return hazards, mask
 
     clean_pts: list[tuple[float, float]] = []
-    for p in pts:
+    for i, p in enumerate(pts):
+        if isinstance(p, (int, float)) and not isinstance(p, bool):
+            p = {"sec": i, "pct": p}
         if not isinstance(p, dict):
             continue
         sec = p.get("sec")

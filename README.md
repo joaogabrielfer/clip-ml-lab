@@ -28,8 +28,8 @@ Only ML models carry archetypes (`Lume <Archetype> <MAJOR>.<MINOR>`); everything
 <!-- LUME:MODELS:END -->
 
 <!-- LUME:LEADERBOARD:START -->
-> Auto-synced from `models/prismbench_leaderboard.json` (**PrismBench 2.0**, Champion `lume-farol-3.1`, `n=297` mature clips, gates `11/13`):
-> Own 5-Fold CV `69.80%` (`>=60s`: `74.89%`) · Blind Temporal Holdout `66.27%` · Zero leakage (`id_overlap=0`, `source_overlap=0`).
+> Auto-synced from `models/prismbench_leaderboard.json` (**PrismBench 2.1**, Champion `lume-farol-3.1`, `n=306` mature clips, gates `10/13`):
+> Own 5-Fold CV `69.45%` (`>=60s`: `76.80%`) · Blind Temporal Holdout `40.14%` · Zero leakage (`id_overlap=0`, `source_overlap=0`).
 <!-- LUME:LEADERBOARD:END -->
 
 ---
@@ -46,7 +46,7 @@ Only ML models carry archetypes (`Lume <Archetype> <MAJOR>.<MINOR>`); everything
 ./lume studio-ingest data/staging/studio_daily.json  # ingest TikTok Studio retention & active hours
 ./lume curves           # weekly views trajectory, retention coverage & audience peak hours
 ./lume fast-score --title "..." --transcript "..." --duration 68   # <0.1ms native Rust Bateia 1.3
-./lume bench            # run PrismBench 2.0 multi-track benchmark & verify 12 strict promotion gates
+./lume bench            # run PrismBench 2.1 multi-track benchmark & promotion gates
 ./lume cloud --model Qwen/Qwen3-Embedding-8B --gpu L40S   # free $30/mo Modal cloud extraction
 ./lume cloud-eval --slug qwen3-embedding-8b               # zero-leakage bake-off & distillation
 ./lume self-improve     # gated continuous improvement + PMDC disagreement sampling
