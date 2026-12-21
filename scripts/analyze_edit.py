@@ -225,6 +225,18 @@ def analyze_audio_stream(video_path: Path, sample_rate: int = 16000) -> dict[str
         "opening_5s_syllable_rate_hz": round(syl_peaks / open5_sec, 2),
     }
 
+    # Talhe 2.0 acoustic boundary timestamps (silence transitions & RMS step jumps) + 0-8s vs 8s+ energy
+    pause_transitions: list[float] = []
+    for i in range(1, n_frames):
+        if bool(active[i]) != bool(active[i - 1]):
+            pause_transitions.append(round(i * frame_sec, 2))
+        elif abs(float(db[i]) - float(db[i - 1])) >= 9.0:
+            pause_transitions.append(round(i * frame_sec, 2))
+    open8_n = min(n_frames, int(8.0 / frame_sec))
+    open8_rms = float(np.mean(rms[:open8_n])) if open8_n > 0 else full_mean_rms
+    body8_rms = float(np.mean(rms[open8_n:])) if n_frames > open8_n else full_mean_rms
+    hook_8s_energy_ratio = round(open8_rms / max(body8_rms, 1e-6), 4)
+
     return {
         "first_speech_delay_sec": first_speech_delay,
         "opening_3s_silence_ratio": round(float(1.0 - np.mean(open_act)), 4),
@@ -236,6 +248,8 @@ def analyze_audio_stream(video_path: Path, sample_rate: int = 16000) -> dict[str
         "clipping_ratio": round(clipping_ratio, 5),
         "longest_mid_silence_sec": round(longest_mid_sil, 2),
         "mid_silence_count_ge_0_6s": int(mid_sil_ge_06),
+        "hook_8s_energy_ratio": hook_8s_energy_ratio,
+        "_pause_transition_times_sec": pause_transitions[:400],
         "prosody": prosody,
     }
 
@@ -319,7 +333,17 @@ def analyze_visual_stream(video_path: Path, sample_fps: float = 2.0, w: int = 90
     right_risk = min(1.0, round(0.5 * (right_edge / (global_edge * 2.5)) + 2.5 * right_high, 4))
 
     open_steps = min(len(frame_motion), int(3.0 * sample_fps))
-    dur_min = max((n_frames / sample_fps) / 60.0, 1e-3)
+    open8_steps = min(len(frame_motion), int(8.0 * sample_fps))
+    dur_sec_vis = max(n_frames / sample_fps, 0.5)
+    dur_min = max(dur_sec_vis / 60.0, 1e-3)
+    cut_timestamps = [round(idx / sample_fps, 2) for idx in cut_idxs]
+    hook_8s_cuts = sum(1 for ts in cut_timestamps if ts <= 8.0)
+    body_cuts = len(cut_timestamps) - hook_8s_cuts
+    hook_8s_vpm = hook_8s_cuts / max(min(8.0, dur_sec_vis) / 60.0, 1e-3)
+    body_dur_min = max((dur_sec_vis - 8.0) / 60.0, 1e-3) if dur_sec_vis > 8.5 else dur_min
+    body_vpm = (body_cuts / body_dur_min) if dur_sec_vis > 8.5 else (len(cut_timestamps) / dur_min)
+    hook_8s_motion = float(frame_motion[:open8_steps].mean()) if open8_steps > 0 else float(frame_motion.mean())
+    body_motion = float(frame_motion[open8_steps:].mean()) if len(frame_motion) > open8_steps else float(frame_motion.mean())
 
     return {
         "scene_cuts_count": len(cut_idxs),
@@ -330,9 +354,96 @@ def analyze_visual_stream(video_path: Path, sample_fps: float = 2.0, w: int = 90
         "longest_static_shot_start_sec": round(longest_static_start, 2),
         "opening_3s_visual_motion": round(float(frame_motion[:open_steps].mean()), 4),
         "mean_visual_motion": round(float(frame_motion.mean()), 4),
+        "hook_8s_vpm": round(hook_8s_vpm, 2),
+        "body_vpm": round(body_vpm, 2),
+        "hook_8s_motion_ratio": round(hook_8s_motion / max(body_motion, 1e-4), 4),
+        "_cut_timestamps_sec": cut_timestamps[:200],
         "caption_band_activity": round(caption_activity, 4),
         "bottom_overlay_collision_risk": bottom_risk,
         "right_rail_collision_risk": right_risk,
+    }
+
+
+_HIGH_AROUSAL_LEX = (
+    "absurdo", "mentira", "golpe", "escândalo", "escandalo", "vergonha", "ridículo",
+    "ridiculo", "destruiu", "acabou", "roubo", "bilhões", "bilhoes", "crise", "miséria",
+    "miseria", "fome", "exploração", "exploracao", "impossível", "impossivel", "nunca",
+    "pior", "surreal", "revolta", "crime", "covardia",
+)
+
+
+def compute_talhe_v2_signals(
+    metrics: dict[str, Any],
+    *,
+    transcript: str = "",
+    phase_tolerance_sec: float = 0.40,
+) -> dict[str, Any]:
+    """Computes Talhe 2.0 audiovisual physics signals:
+      1. Cut-to-Prosody Phase Alignment (fraction of cuts landing near pause/energy transitions).
+      2. Hook-vs-Body Pacing Ratio (0-8s visual/energy tempo vs 8s+ body).
+      3. Prosodic Dissonance (arousal mismatch between calm/intense vocal delivery and lexical heat).
+    """
+    cuts = [float(t) for t in (metrics.get("_cut_timestamps_sec") or [])]
+    pauses = [float(t) for t in (metrics.get("_pause_transition_times_sec") or [])]
+    aligned = 0
+    jarring = 0
+    if cuts and pauses:
+        for ct in cuts:
+            if any(abs(ct - pt) <= phase_tolerance_sec for pt in pauses):
+                aligned += 1
+            else:
+                jarring += 1
+        phase_align_ratio = round(aligned / len(cuts), 4)
+    elif cuts:
+        phase_align_ratio = 0.5
+    else:
+        phase_align_ratio = 1.0
+
+    hook_vpm = float(metrics.get("hook_8s_vpm") or metrics.get("visual_changes_per_min") or 0.0)
+    body_vpm = float(metrics.get("body_vpm") or metrics.get("visual_changes_per_min") or 0.0)
+    vpm_ratio = (hook_vpm + 1.0) / (body_vpm + 1.0)
+    mot_ratio = float(metrics.get("hook_8s_motion_ratio") or (
+        float(metrics.get("opening_3s_visual_motion") or 0.0) / max(float(metrics.get("mean_visual_motion") or 0.0), 1e-4)
+        if metrics.get("mean_visual_motion") else 1.0
+    ))
+    eng_ratio = float(metrics.get("hook_8s_energy_ratio") or (metrics.get("prosody") or {}).get("opening_5s_energy_ratio") or 1.0)
+    hook_vs_body_pacing = round(
+        0.45 * min(3.0, max(0.2, vpm_ratio))
+        + 0.35 * min(3.0, max(0.2, mot_ratio))
+        + 0.20 * min(3.0, max(0.2, eng_ratio)),
+        4,
+    )
+
+    # Vocal arousal proxy (normalized 0..1) from dynamic range + energy boost + pitch std
+    dyn_db = float(metrics.get("energy_dynamic_range_db") or 12.0)
+    boost_db = float(metrics.get("opening_energy_boost_db") or 0.0)
+    pitch_std = float((metrics.get("prosody") or {}).get("opening_5s_pitch_std_hz") or 28.0)
+    vocal_arousal = max(0.0, min(1.0, 0.45 * ((dyn_db - 6.0) / 16.0) + 0.30 * ((boost_db + 3.0) / 8.0) + 0.25 * (pitch_std / 60.0)))
+
+    # Lexical heat / emotional polarity (normalized 0..1) from transcript
+    txt_l = (transcript or "").lower()
+    if txt_l.strip():
+        n_words = max(1, len(txt_l.split()))
+        lex_hits = sum(1 for kw in _HIGH_AROUSAL_LEX if kw in txt_l)
+        punct_heat = txt_l.count("!") + 0.7 * txt_l.count("?")
+        lexical_arousal = max(0.0, min(1.0, (lex_hits * 0.22 + punct_heat * 0.14) * min(1.5, 45.0 / n_words)))
+        # Signed dissonance: + = deadpan irony (high lexical heat, calm delivery); abs = total contrast
+        signed_dissonance = round(lexical_arousal - vocal_arousal, 4)
+        abs_dissonance = round(abs(signed_dissonance), 4)
+    else:
+        lexical_arousal = 0.0
+        signed_dissonance = 0.0
+        abs_dissonance = 0.0
+
+    return {
+        "cut_prosody_phase_alignment_ratio": phase_align_ratio,
+        "jarring_mid_word_cuts_count": int(jarring),
+        "hook_vs_body_pacing_ratio": hook_vs_body_pacing,
+        "hook_8s_vpm_ratio": round(min(4.0, vpm_ratio), 4),
+        "vocal_arousal_0_1": round(vocal_arousal, 4),
+        "lexical_arousal_0_1": round(lexical_arousal, 4),
+        "prosodic_dissonance_signed": signed_dissonance,
+        "prosodic_dissonance_score": abs_dissonance,
     }
 
 
@@ -651,6 +762,7 @@ def main() -> int:
     parser.add_argument("--vision-model", type=str, default="Qwen/Qwen3.5-4B")
     parser.add_argument("--learn-policy", action="store_true", help="Recompute models/edit_policy.json from SQLite telemetry.")
     parser.add_argument("--policy", type=Path, default=POLICY_PATH)
+    parser.add_argument("--transcript", type=str, default="", help="Optional spoken transcript for Talhe 2.0 prosodic dissonance.")
     args = parser.parse_args()
 
     if args.learn_policy:
@@ -665,6 +777,12 @@ def main() -> int:
     audio = analyze_audio_stream(args.video)
     visual = analyze_visual_stream(args.video)
     metrics = {**meta, **audio, **visual}
+    talhe_v2 = compute_talhe_v2_signals(metrics, transcript=args.transcript)
+    metrics.pop("_pause_transition_times_sec", None)
+    metrics.pop("_cut_timestamps_sec", None)
+    metrics.update(talhe_v2)
+    if isinstance(metrics.get("prosody"), dict):
+        metrics["prosody"] = {**metrics["prosody"], "talhe_v2": talhe_v2}
 
     policy = load_policy(args.policy)
     eval_res = evaluate_edit(metrics, policy)

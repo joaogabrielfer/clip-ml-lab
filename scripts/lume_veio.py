@@ -57,6 +57,7 @@ from telemetry_db import DB_PATH
 ENV_PATH = PROJECT_ROOT / ".env"
 BATEIA_MODEL_PATH = PROJECT_ROOT / "models" / "ranker_v2.json"
 VEIO_V2_MODEL_PATH = PROJECT_ROOT / "models" / "lume_veio_2_0.json"
+VEIO_V3_MODEL_PATH = PROJECT_ROOT / "models" / "lume_veio_3_0.json"
 TRANSCRIPT_CACHE_DIR = PROJECT_ROOT / "data" / "staging" / "veio_transcripts"
 BRT_TZ = timezone(timedelta(hours=-3))
 DEFAULT_EMBARGO_HOURS = 24.0
@@ -1536,6 +1537,12 @@ def infer_lane(entry: dict[str, Any], discovery_source: str) -> str:
 
 
 def _load_veio_v2_model(model_path: Path = VEIO_V2_MODEL_PATH) -> dict[str, Any] | None:
+    # Prefer promoted Veio 3.0 if present, else fall back cleanly to Veio 2.0
+    if model_path == VEIO_V2_MODEL_PATH and VEIO_V3_MODEL_PATH.exists():
+        try:
+            return json.loads(VEIO_V3_MODEL_PATH.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
     if not model_path.exists():
         return None
     try:
@@ -1553,6 +1560,101 @@ def _load_live_channel_eb_priors(db_path: Path = DB_PATH) -> tuple[dict[str, flo
         return _compute_eb_channel_priors(rows)
     except Exception:
         return {}, {}
+
+
+def score_veio_v3_rerank(
+    ep: dict[str, Any],
+    *,
+    model: dict[str, Any] | None,
+    speaker_tokens: list[str] | None = None,
+    known_channels: set[str] | None = None,
+    eb_sel: dict[str, float] | None = None,
+    eb_yld: dict[str, float] | None = None,
+    video_signals: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """Applies Lume Veio 3.0 (Elkan-Noto PU + Ridge Yield + Contextual LinUCB + YT TS-Comment Density)."""
+    if not model or str(model.get("model_id") or "") != "lume-veio-3.0":
+        return score_veio_v2_rerank(
+            ep,
+            model=model,
+            speaker_tokens=speaker_tokens,
+            known_channels=known_channels,
+            eb_sel=eb_sel,
+            eb_yld=eb_yld,
+        )
+    try:
+        from train_lume_veio_3_0 import (
+            ContextualLinUCBBandit,
+            extract_linucb_context,
+            extract_veio3_features,
+        )
+    except Exception:
+        return ep
+
+    ch_l = str(ep.get("channel") or "").strip().lower()
+    sigs = video_signals or {}
+    feats = extract_veio3_features(
+        title=str(ep.get("title") or ""),
+        channel=str(ep.get("channel") or ""),
+        source_lane=str(ep.get("source_lane") or ""),
+        discovery_surface=str(ep.get("discovery_surface") or ""),
+        views=ep.get("views"),
+        veio_v1_score=float(ep.get("veio_score") or 0.0),
+        buzz_matched=bool(ep.get("buzz_matches")),
+        speaker_tokens=speaker_tokens,
+        known_owned_channels=known_channels,
+        channel_eb_prior=(eb_sel or {}).get(ch_l, 0.0),
+        channel_eb_yield_prior=(eb_yld or {}).get(ch_l, 0.0),
+        comment_clusters=sigs.get("comment_clusters"),
+        heatmap_peaks=sigs.get("heatmap"),
+        duration_sec=ep.get("duration_sec"),
+    )
+    mu = model.get("scaler_mean") or []
+    sd = model.get("scaler_std") or []
+    w = model.get("weights") or []
+    wy = model.get("yield_weights") or []
+    if len(feats) != len(w) or len(feats) != len(mu):
+        return ep
+    z = [(feats[i] - float(mu[i])) / (float(sd[i]) if abs(float(sd[i])) > 1e-6 else 1.0) for i in range(len(feats))]
+    c_hat = max(0.35, float(model.get("elkan_noto_c_hat") or 0.70))
+    logit_pu = sum(z[i] * float(w[i]) for i in range(len(z))) + float(model.get("bias") or 0.0)
+    p_pu = 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, logit_pu - math.log(c_hat)))))
+
+    alpha_y = float(model.get("alpha_yield_head") or 0.20)
+    alpha_u = float(model.get("alpha_linucb_head") or 0.08)
+    if len(wy) == len(z):
+        y_raw = sum(z[i] * float(wy[i]) for i in range(len(z))) + float(model.get("yield_bias") or 5.0)
+        y_med = float(model.get("yield_norm_median") or 5.0)
+        y_sd = max(0.3, float(model.get("yield_norm_std") or 1.0))
+        y_norm = 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, (y_raw - y_med) / y_sd))))
+    else:
+        y_norm = p_pu
+
+    ucb_raw = 0.5
+    ucb_bonus = 0.0
+    if isinstance(model.get("linucb_bandit"), dict):
+        bandit = ContextualLinUCBBandit.from_dict(model["linucb_bandit"])
+        lane = str(ep.get("source_lane") or "timely_news")
+        ucb_raw, _, ucb_bonus = bandit.score(lane, extract_linucb_context(feats))
+    u_med = float(model.get("linucb_norm_median") or 0.5)
+    u_sd = max(0.2, float(model.get("linucb_norm_std") or 0.25))
+    u_norm = 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, (ucb_raw - u_med) / u_sd))))
+
+    v3_prob = (1.0 - alpha_y - alpha_u) * p_pu + alpha_y * y_norm + alpha_u * u_norm
+    v1_base = float(ep.get("veio_score") or 0.0)
+    fatigue_adj = -0.35 * int(ep.get("cuts_taken") or 0) - (1.40 if int(ep.get("available_backlog_clips") or 0) >= 3 else 0.0)
+    blended = round(6.0 * v3_prob + 0.25 * v1_base + fatigue_adj, 4)
+
+    out = dict(ep)
+    out["veio_v1_score"] = v1_base
+    out["veio_v3_pu_prob"] = round(p_pu, 4)
+    out["veio_v2_select_prob"] = round(p_pu, 4)
+    out["veio_v2_yield_prob"] = round(y_norm, 4)
+    out["veio_v3_linucb_bonus"] = round(ucb_bonus, 4)
+    out["comment_ts_density"] = round(float(feats[-2]), 4)
+    out["veio_score"] = blended
+    out["veio_model_version"] = "lume-veio-3.0"
+    return out
 
 
 def score_veio_v2_rerank(
@@ -2244,14 +2346,26 @@ def run_discovery(
         )
         if not sc_ep.get("exhausted"):
             if veio_v2_model is not None:
-                sc_ep = score_veio_v2_rerank(
-                    sc_ep,
-                    model=veio_v2_model,
-                    speaker_tokens=speaker_toks,
-                    known_channels=known_channels,
-                    eb_sel=eb_sel_live,
-                    eb_yld=eb_yld_live,
-                )
+                if str(veio_v2_model.get("model_id") or "") == "lume-veio-3.0":
+                    sigs = load_video_signals(vid, db_path=db_path) if db_path.exists() else None
+                    sc_ep = score_veio_v3_rerank(
+                        sc_ep,
+                        model=veio_v2_model,
+                        speaker_tokens=speaker_toks,
+                        known_channels=known_channels,
+                        eb_sel=eb_sel_live,
+                        eb_yld=eb_yld_live,
+                        video_signals=sigs,
+                    )
+                else:
+                    sc_ep = score_veio_v2_rerank(
+                        sc_ep,
+                        model=veio_v2_model,
+                        speaker_tokens=speaker_toks,
+                        known_channels=known_channels,
+                        eb_sel=eb_sel_live,
+                        eb_yld=eb_yld_live,
+                    )
             scored_all.append(sc_ep)
     scored_all.sort(key=lambda r: -r["veio_score"])
 

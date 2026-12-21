@@ -521,6 +521,233 @@ def detect_cold_open_question(
     return None
 
 
+def compute_unit_saliency(
+    units: list[dict[str, Any]],
+    idf_map: dict[str, float],
+    video_signals: dict[str, list[dict[str, Any]]] | None = None,
+) -> list[float]:
+    """Computes per-utterance saliency scores for 1D DP interval segmentation."""
+    scores: list[float] = []
+    for u in units:
+        txt = str(u.get("text") or "").strip()
+        low = txt.lower()
+        toks = [t for t in TOKEN_RE.findall(low) if len(t) >= 4 and t not in _PT_STOPWORDS]
+        uniq = set(toks)
+        mean_idf = (sum(idf_map.get(t, 1.5) for t in uniq) / len(uniq)) if uniq else 0.5
+        s = 0.65 * mean_idf
+        if "?" in txt:
+            s += 1.35
+        if "!" in txt:
+            s += 0.55
+        if NUM_RE.search(txt):
+            s += 0.85
+        if u.get("speaker_shift"):
+            s += 0.75
+        if any(m in low for m in RHETORICAL_TURN_MARKERS):
+            s += 0.90
+        if any(low.startswith(op) for op in STRONG_OPENERS):
+            s += 0.45
+        if any(p in low for p in HOUSEKEEPING_PATTERNS):
+            s -= 3.0
+        if int(u.get("word_count") or 0) <= 2:
+            s -= 0.40
+        if video_signals:
+            c_sc, _ = _crowd_signal_score(float(u["start"]), float(u["end"]), video_signals)
+            if c_sc > 0.0:
+                s += 0.025 * c_sc
+        scores.append(round(s, 4))
+    return scores
+
+
+def dp_select_saliency_spans(
+    units: list[dict[str, Any]],
+    idf_map: dict[str, float],
+    video_signals: dict[str, list[dict[str, Any]]] | None = None,
+    *,
+    min_d: float = 26.0,
+    max_d: float = 56.0,
+    target_d: float = 42.0,
+    used_windows: list[tuple[float, float]] | None = None,
+    skip_intro_sec: float = 35.0,
+    max_spans: int = 8,
+    min_gap_sec: float = 8.0,
+) -> list[dict[str, Any]]:
+    """Exact 1D Dynamic Programming weighted-interval saliency segmentation."""
+    n_u = len(units)
+    if n_u < 4:
+        return []
+    used = used_windows or []
+    sal = compute_unit_saliency(units, idf_map, video_signals)
+    prefix = [0.0] * (n_u + 1)
+    for i, s in enumerate(sal):
+        prefix[i + 1] = prefix[i] + s
+
+    intervals_by_end: dict[int, list[tuple[int, float]]] = {}
+    for j in range(1, n_u):
+        t_end = float(units[j]["end"])
+        if t_end < skip_intro_sec + min_d:
+            continue
+        end_bonus = 0.0
+        if units[j].get("ends_sentence"):
+            end_bonus += 1.4
+        elif float(units[j].get("gap_after") or 0.0) >= 0.45 or units[j].get("next_speaker_shift"):
+            end_bonus += 0.8
+        else:
+            end_bonus -= 0.7
+
+        i = j - 1
+        while i >= 0:
+            t_start = float(units[i]["start"])
+            if t_start < skip_intro_sec:
+                break
+            dur = t_end - t_start
+            if dur > max_d:
+                break
+            if dur >= min_d:
+                if not overlaps_any(t_start, t_end, used, min_overlap_sec=8.0):
+                    n_span = j - i + 1
+                    mean_sal = (prefix[j + 1] - prefix[i]) / max(1, n_span)
+                    peak_sal = max(sal[i : j + 1])
+                    start_bonus = 1.3 if units[i].get("starts_sentence") else (
+                        0.7 if float(units[i].get("gap_before") or 0.0) >= 0.45 else -0.8
+                    )
+                    dur_pen = 0.025 * abs(dur - target_d)
+                    open_sal = sum(sal[i : min(j + 1, i + 2)]) / min(2, n_span)
+                    weight = 1.6 * mean_sal + 0.55 * open_sal + 0.35 * peak_sal + start_bonus + end_bonus - dur_pen
+                    if weight > 0.5:
+                        intervals_by_end.setdefault(j, []).append((i, weight))
+            i -= 1
+
+    if not intervals_by_end:
+        return []
+
+    dp = [0.0] * (n_u + 1)
+    choice: list[tuple[int, int, float] | None] = [None] * (n_u + 1)
+    prev_ok = [0] * n_u
+    p = 0
+    for i in range(n_u):
+        t_req = float(units[i]["start"]) - min_gap_sec
+        while p < i and float(units[p]["end"]) <= t_req:
+            p += 1
+        prev_ok[i] = p
+
+    for j in range(n_u):
+        best_val = dp[j]
+        best_ch: tuple[int, int, float] | None = None
+        for i, w in intervals_by_end.get(j, ()):
+            cand_val = dp[prev_ok[i]] + w
+            if cand_val > best_val:
+                best_val = cand_val
+                best_ch = (i, j, w)
+        dp[j + 1] = best_val
+        choice[j + 1] = best_ch
+
+    chosen: list[tuple[int, int, float]] = []
+    cur = n_u
+    while cur > 0:
+        ch = choice[cur]
+        if ch is not None:
+            i, j, w = ch
+            chosen.append((i, j, w))
+            cur = prev_ok[i]
+        else:
+            cur -= 1
+
+    chosen.sort(key=lambda x: x[2], reverse=True)
+    return [
+        {
+            "u_start": i,
+            "u_end": j,
+            "min_d": min_d,
+            "max_d": max_d,
+            "start_sec": round(float(units[i]["start"]), 1),
+            "end_sec": round(float(units[j]["end"]), 1),
+            "dp_saliency_weight": round(w, 3),
+        }
+        for i, j, w in chosen[:max_spans]
+    ]
+
+
+def loco_hook_trim(
+    units: list[dict[str, Any]],
+    start_idx: int,
+    end_idx: int,
+    *,
+    video_id: str,
+    bateia_model: dict[str, Any],
+    min_d: float,
+    max_drop_units: int = 2,
+    recommend_threshold: float = 5.0,
+    auto_apply_threshold: float = 8.0,
+    scorer_fn: Any | None = None,
+) -> dict[str, Any]:
+    """Counterfactual Leave-One-Clause-Out (LOCO) hook surgery."""
+    base_span = _assemble_span(units, start_idx, end_idx)
+
+    def _eval_span(sp: dict[str, Any]) -> float:
+        if scorer_fn is not None:
+            return float(scorer_fn(sp))
+        cid = f"{video_id}_{int(sp['start_sec'])}_{int(sp['end_sec'])}"
+        bsc = _score_bateia_window(
+            sp["transcript"],
+            sp["first_3s_text"],
+            sp["first_5s_text"],
+            sp["duration_sec"],
+            bateia_model,
+            cid,
+        )
+        open_low = str(sp.get("first_5s_text") or "").lower()
+        open_toks = TOKEN_RE.findall(open_low)
+        hook_adj = 0.0
+        if open_toks and open_toks[0] in ORPHAN_START_WORDS:
+            hook_adj -= 7.5
+        if "?" in open_low or NUM_RE.search(open_low):
+            hook_adj += 5.5
+        if any(open_low.startswith(op) for op in STRONG_OPENERS):
+            hook_adj += 4.5
+        if any(p in open_low for p in HOUSEKEEPING_PATTERNS):
+            hook_adj -= 12.0
+        return (
+            0.55 * float(bsc["viral_score_0_100"])
+            + 0.45 * float(sp["boundary"]["boundary_score_0_100"])
+            + hook_adj
+        )
+
+    base_score = _eval_span(base_span)
+    best_delta = 0.0
+    best_drop = 0
+    best_span = base_span
+
+    for drop_k in range(1, max_drop_units + 1):
+        new_si = start_idx + drop_k
+        if new_si >= end_idx - 1:
+            break
+        dur = float(units[end_idx]["end"]) - float(units[new_si]["start"])
+        if dur < min_d:
+            break
+        cand_span = _assemble_span(units, new_si, end_idx)
+        if len(cand_span["transcript"].split()) < 30:
+            break
+        delta = _eval_span(cand_span) - base_score
+        if delta > best_delta:
+            best_delta = delta
+            best_drop = drop_k
+            best_span = cand_span
+
+    recommended = best_drop > 0 and best_delta >= recommend_threshold
+    auto_applied = best_drop > 0 and best_delta >= auto_apply_threshold
+    return {
+        "loco_trim_delta": round(best_delta, 2),
+        "loco_trim_drop_units": best_drop if recommended else 0,
+        "loco_trim_recommended": recommended,
+        "loco_trim_auto_applied": auto_applied,
+        "loco_trim_start_sec": best_span["start_sec"] if recommended else base_span["start_sec"],
+        "loco_trimmed_opening_5s": best_span["first_5s_text"][:220] if recommended else base_span["first_5s_text"][:220],
+        "trimmed_start_idx": (start_idx + best_drop) if auto_applied else start_idx,
+        "trimmed_span": best_span if auto_applied else base_span,
+    }
+
+
 def propose_windows_for_episode(
     transcript_path: Path,
     *,
@@ -633,9 +860,24 @@ def propose_windows_for_episode(
                 taken += 1
 
         if enable_propose_v2 and limit >= 6:
-            q_crowd = max(2, int(round(limit * 0.25)))
-            q_nov = max(3, int(round(limit * 0.30)))
-            q_bat = max(3, limit - q_crowd - q_nov)
+            q_dp = max(2, int(round(limit * 0.20)))
+            q_crowd = max(2, int(round(limit * 0.20)))
+            q_nov = max(3, int(round(limit * 0.25)))
+            q_bat = max(3, limit - q_dp - q_crowd - q_nov)
+            # Pool D: Exact 1D DP Saliency Segmentation
+            dp_min_d, dp_max_d, dp_tgt_d = (26.0, 56.0, 42.0) if bname == "lt60" else (61.0, 92.0, 74.0)
+            dp_spans = dp_select_saliency_spans(
+                units,
+                idf_map,
+                video_signals,
+                min_d=dp_min_d,
+                max_d=dp_max_d,
+                target_d=dp_tgt_d,
+                used_windows=used,
+                skip_intro_sec=skip_intro_sec,
+                max_spans=max(q_dp + 2, 6),
+            )
+            _take_from(dp_spans, q_dp, "dp_saliency")
             # Pool B: Crowd & Acoustic peaks (heatmap + comment clusters + chapters + RMS)
             crowd_pool = sorted(
                 [x for x in raw_pool if x["crowd_score"] > 0.0],
@@ -751,8 +993,53 @@ def propose_windows_for_episode(
                             "clean_end": bool(span["boundary"]["clean_end"]),
                             "boundary_issues": span["boundary"]["issues"],
                             "snap_objective": round(obj, 2),
+                            "_best_si": si,
+                            "_best_ei": ei,
                         }
             if best_pack:
+                if enable_propose_v2:
+                    loco = loco_hook_trim(
+                        units,
+                        int(best_pack["_best_si"]),
+                        int(best_pack["_best_ei"]),
+                        video_id=video_id,
+                        bateia_model=bateia_model,
+                        min_d=min_d,
+                    )
+                    best_pack["loco_trim_delta"] = loco["loco_trim_delta"]
+                    best_pack["loco_trim_recommended"] = loco["loco_trim_recommended"]
+                    best_pack["loco_trim_drop_units"] = loco["loco_trim_drop_units"]
+                    best_pack["loco_trim_start_sec"] = loco["loco_trim_start_sec"]
+                    best_pack["loco_trim_auto_applied"] = loco["loco_trim_auto_applied"]
+                    if loco["loco_trim_auto_applied"]:
+                        sp_t = loco["trimmed_span"]
+                        new_cid = f"{video_id}_{int(sp_t['start_sec'])}_{int(sp_t['end_sec'])}"
+                        bsc_t = _score_bateia_window(
+                            sp_t["transcript"],
+                            sp_t["first_3s_text"],
+                            sp_t["first_5s_text"],
+                            sp_t["duration_sec"],
+                            bateia_model,
+                            new_cid,
+                        )
+                        best_pack.update({
+                            "clip_id": new_cid,
+                            "window": f"{sec_to_hms(sp_t['start_sec'])}-{sec_to_hms(sp_t['end_sec'])}",
+                            "start_sec": sp_t["start_sec"],
+                            "end_sec": sp_t["end_sec"],
+                            "duration_sec": sp_t["duration_sec"],
+                            "duration_bucket": sp_t["duration_bucket"],
+                            "transcript": sp_t["transcript"],
+                            "opening_5s": sp_t["first_5s_text"][:220],
+                            "proposed_title": bsc_t["pseudo_title"],
+                            "bateia_score_0_100": round(float(bsc_t["viral_score_0_100"]), 1),
+                            "boundary_score_0_100": float(sp_t["boundary"]["boundary_score_0_100"]),
+                            "clean_start": bool(sp_t["boundary"]["clean_start"]),
+                            "clean_end": bool(sp_t["boundary"]["clean_end"]),
+                            "boundary_issues": sp_t["boundary"]["issues"],
+                        })
+                best_pack.pop("_best_si", None)
+                best_pack.pop("_best_ei", None)
                 snapped_candidates.append(best_pack)
 
     # Final episode-level dedup keeping highest combined priority per overlap cluster
@@ -1156,6 +1443,112 @@ def log_propose_discards(
     return logged
 
 
+def select_dpp_slate(
+    candidates: list[dict[str, Any]],
+    *,
+    count: int = 9,
+    min_ge60_ratio: float = 0.45,
+    max_per_video: int = 4,
+    allow_tier_c: bool = False,
+    quality_beta: float = 0.045,
+    same_video_coupling: float = 0.22,
+) -> list[dict[str, Any]]:
+    """Fast Cholesky Greedy MAP Determinantal Point Process (DPP) slate selector."""
+    eligible = [c for c in candidates if allow_tier_c or str(c.get("farol_tier") or "B").upper() != "C"]
+    n = len(eligible)
+    if n == 0 or count <= 0:
+        return []
+
+    target_ge60 = max(1, int(math.ceil(count * min_ge60_ratio))) if count >= 2 else 0
+    scores = [
+        float(c.get("slate_rank_score") if c.get("slate_rank_score") is not None else (c.get("farol_score_0_100") or 50.0))
+        for c in eligible
+    ]
+    med_s = sorted(scores)[n // 2]
+    q = [math.exp(max(-4.0, min(4.0, quality_beta * (s - med_s)))) for s in scores]
+    bags = [
+        _topic_bag(f"{c.get('proposed_title') or ''} {c.get('opening_5s') or ''} {str(c.get('transcript') or '')[:360]}")
+        for c in eligible
+    ]
+    vids = [str(c.get("video_id") or "") for c in eligible]
+    eps = 0.05
+    gamma = max(0.0, min(0.5, same_video_coupling))
+
+    def _kernel(i: int, j: int) -> float:
+        if i == j:
+            return q[i] * q[i]
+        cos_sim = _cosine_bag(bags[i], bags[j])
+        same_v = 1.0 if (vids[i] and vids[i] == vids[j]) else 0.0
+        s_ij = (1.0 - eps) * ((1.0 - gamma) * cos_sim + gamma * same_v)
+        return q[i] * q[j] * s_ij
+
+    d2 = [_kernel(i, i) for i in range(n)]
+    cis: list[list[float]] = [[] for _ in range(n)]
+    picked_idxs: list[int] = []
+    picked_set: set[int] = set()
+    per_vid: dict[str, int] = {}
+    spans_by_vid: dict[str, list[tuple[float, float]]] = {}
+
+    def _is_feasible(idx: int) -> bool:
+        if idx in picked_set:
+            return False
+        c = eligible[idx]
+        vid = vids[idx]
+        if per_vid.get(vid, 0) >= max_per_video:
+            return False
+        if overlaps_any(float(c.get("start_sec") or 0.0), float(c.get("end_sec") or 0.0), spans_by_vid.get(vid, []), min_overlap_sec=6.0):
+            return False
+        return True
+
+    def _step_select(require_ge60: bool) -> bool:
+        best_idx = -1
+        best_gain = -1.0
+        for idx in range(n):
+            if not _is_feasible(idx):
+                continue
+            if require_ge60 and float(eligible[idx].get("duration_sec") or 0.0) < 60.0:
+                continue
+            if d2[idx] > best_gain:
+                best_gain = d2[idx]
+                best_idx = idx
+        if best_idx < 0:
+            return False
+
+        picked_idxs.append(best_idx)
+        picked_set.add(best_idx)
+        vid = vids[best_idx]
+        per_vid[vid] = per_vid.get(vid, 0) + 1
+        spans_by_vid.setdefault(vid, []).append(
+            (float(eligible[best_idx].get("start_sec") or 0.0), float(eligible[best_idx].get("end_sec") or 0.0))
+        )
+        eligible[best_idx]["dpp_marginal_gain"] = round(max(0.0, best_gain), 4)
+
+        d_sel = math.sqrt(max(best_gain, 1e-12))
+        c_sel = cis[best_idx]
+        for idx in range(n):
+            if idx in picked_set:
+                continue
+            dot_c = sum(a * b for a, b in zip(cis[idx], c_sel))
+            e_i = (_kernel(best_idx, idx) - dot_c) / d_sel
+            cis[idx].append(e_i)
+            d2[idx] = max(1e-9, d2[idx] - e_i * e_i)
+        return True
+
+    ge60_picked = 0
+    while ge60_picked < target_ge60 and len(picked_idxs) < count:
+        if not _step_select(require_ge60=True):
+            break
+        ge60_picked += 1
+
+    while len(picked_idxs) < count:
+        if not _step_select(require_ge60=False):
+            break
+
+    picked = [eligible[i] for i in picked_idxs]
+    picked.sort(key=lambda x: float(x.get("farol_score_0_100") or 0.0), reverse=True)
+    return picked
+
+
 def select_balanced_slate(
     candidates: list[dict[str, Any]],
     *,
@@ -1163,8 +1556,17 @@ def select_balanced_slate(
     min_ge60_ratio: float = 0.45,
     max_per_video: int = 4,
     allow_tier_c: bool = False,
+    use_dpp: bool = True,
 ) -> list[dict[str, Any]]:
     """Selects top non-overlapping candidates meeting >=60s Creator Rewards balance and per-video cap."""
+    if use_dpp:
+        return select_dpp_slate(
+            candidates,
+            count=count,
+            min_ge60_ratio=min_ge60_ratio,
+            max_per_video=max_per_video,
+            allow_tier_c=allow_tier_c,
+        )
     eligible = [c for c in candidates if allow_tier_c or str(c.get("farol_tier") or "B").upper() != "C"]
     target_ge60 = max(1, int(math.ceil(count * min_ge60_ratio))) if count >= 2 else 0
 

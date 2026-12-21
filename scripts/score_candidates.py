@@ -87,13 +87,75 @@ def calibrate_score(raw_score: float, model: dict[str, Any]) -> tuple[float, str
     return pct, tier
 
 
+def _fnv1a_32(data: bytes) -> int:
+    """Deterministic 32-bit FNV-1a hash matching Rust `fnv1a_32` bit-for-bit."""
+    h = 2166136261
+    for b in data:
+        h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+    return h
+
+
+def compute_char_ngram_vector(
+    title: str,
+    transcript: str,
+    *,
+    n_buckets: int = 256,
+    ngram_min: int = 3,
+    ngram_max: int = 5,
+    max_chars: int = 800,
+    scale: float = 1.0,
+) -> np.ndarray:
+    """Shared Python/Rust FNV-1a signed-hashed Char-Ngram (3-5g) FastLinear vector."""
+    vec = np.zeros(n_buckets, dtype=np.float64)
+    if n_buckets <= 0 or scale == 0.0:
+        return vec
+    combined = f"{(title or '').strip()} {(transcript or '').strip()}".lower()
+    norm = " ".join(combined.split())[:max_chars]
+    if not norm:
+        return vec
+    padded = f" {norm} "
+    L = len(padded)
+    for n in range(ngram_min, ngram_max + 1):
+        if L < n:
+            continue
+        for i in range(L - n + 1):
+            gram = padded[i : i + n]
+            h = _fnv1a_32(gram.encode("utf-8"))
+            bucket = h % n_buckets
+            sign = 1.0 if ((h >> 31) == 0) else -1.0
+            vec[bucket] += sign
+    norm_l2 = float(np.linalg.norm(vec))
+    if norm_l2 > 1e-8:
+        vec = (vec / norm_l2) * float(scale)
+    return vec
+
+
 def score_record(rec: dict[str, Any], model: dict[str, Any]) -> dict[str, Any]:
     x = vectorize_candidate(rec, model)
     w = np.array(model["weights"], dtype=np.float64)
     raw_score = float(x @ w)
+    char_cfg = model.get("char_ngram")
+    char_contrib = 0.0
+    if isinstance(char_cfg, dict) and char_cfg.get("weights"):
+        cw = np.array(char_cfg["weights"], dtype=np.float64)
+        txt = rec.get("text") or {}
+        cvec = compute_char_ngram_vector(
+            str(txt.get("title") or ""),
+            str(txt.get("transcript") or ""),
+            n_buckets=int(char_cfg.get("n_buckets") or len(cw)),
+            ngram_min=int(char_cfg.get("ngram_min") or 3),
+            ngram_max=int(char_cfg.get("ngram_max") or 5),
+            max_chars=int(char_cfg.get("max_chars") or 800),
+            scale=float(char_cfg.get("scale") or 1.0),
+        )
+        if len(cvec) == len(cw):
+            char_contrib = float(cvec @ cw)
+            raw_score += char_contrib
     viral_score, tier = calibrate_score(raw_score, model)
 
     contribs = list(zip(model["featurizer"]["feature_names"], (x * w).tolist()))
+    if isinstance(char_cfg, dict) and char_cfg.get("weights"):
+        contribs.append(("char_ngram_fastlinear", char_contrib))
     contribs.sort(key=lambda kv: kv[1], reverse=True)
 
     styl = rec["stylometry"]

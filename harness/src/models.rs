@@ -132,6 +132,44 @@ struct BateiaArtifact {
     calibration: BateiaCalibration,
     #[serde(default)]
     stylometry_contract: Option<StylometryContract>,
+    #[serde(default)]
+    char_ngram: Option<CharNgramLayer>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CharNgramLayer {
+    #[serde(default = "default_char_buckets")]
+    n_buckets: usize,
+    #[serde(default = "default_ngram_min")]
+    ngram_min: usize,
+    #[serde(default = "default_ngram_max")]
+    ngram_max: usize,
+    #[serde(default = "default_max_chars")]
+    max_chars: usize,
+    #[serde(default = "default_char_scale")]
+    scale: f64,
+    #[serde(default)]
+    weights: Vec<f64>,
+}
+
+fn default_char_buckets() -> usize {
+    256
+}
+
+fn default_ngram_min() -> usize {
+    3
+}
+
+fn default_ngram_max() -> usize {
+    5
+}
+
+fn default_max_chars() -> usize {
+    800
+}
+
+fn default_char_scale() -> f64 {
+    1.0
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -213,8 +251,11 @@ pub struct BateiaEngine {
 
 impl BateiaEngine {
     pub fn load(root: &Path) -> Result<Self> {
-        let path = root.join("models").join("ranker_v2.json");
-        let raw = fs::read_to_string(&path)?;
+        Self::load_path(&root.join("models").join("ranker_v2.json"))
+    }
+
+    pub fn load_path(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)?;
         let artifact: BateiaArtifact = serde_json::from_str(&raw)?;
         Ok(Self { artifact })
     }
@@ -233,6 +274,9 @@ impl BateiaEngine {
             let z = ((val - mu) / if sd.abs() < 1e-8 { 1.0 } else { sd }).clamp(-4.0, 4.0);
             let w = *self.artifact.weights.get(idx).unwrap_or(&0.0);
             raw_score += z * w;
+        }
+        if let Some(ref cn) = self.artifact.char_ngram {
+            raw_score += compute_char_ngram_score(title, transcript, cn);
         }
         let oof = &self.artifact.calibration.oof_sorted_scores;
         let pct = if oof.is_empty() {
@@ -261,6 +305,66 @@ impl BateiaEngine {
 }
 
 /// Matches Python `WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:-[A-Za-zÀ-ÖØ-öø-ÿ0-9]+)?")`.
+fn fnv1a_32(bytes: &[u8]) -> u32 {
+    let mut h: u32 = 2166136261;
+    for &b in bytes {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(16777619);
+    }
+    h
+}
+
+/// Bit-exact Rust counterpart to Python `score_candidates.compute_char_ngram_vector` (`< 1e-4` parity).
+fn compute_char_ngram_score(title: &str, transcript: &str, cfg: &CharNgramLayer) -> f64 {
+    let n_buckets = if cfg.n_buckets > 0 {
+        cfg.n_buckets
+    } else {
+        cfg.weights.len()
+    };
+    if n_buckets == 0 || cfg.weights.len() != n_buckets || cfg.scale == 0.0 {
+        return 0.0;
+    }
+    let combined = format!("{} {}", title.trim(), transcript.trim()).to_lowercase();
+    let norm: String = combined
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(cfg.max_chars)
+        .collect();
+    if norm.is_empty() {
+        return 0.0;
+    }
+    let padded: Vec<char> = format!(" {norm} ").chars().collect();
+    let len = padded.len();
+    let mut vec = vec![0.0_f64; n_buckets];
+    let mut gram_buf = String::with_capacity(cfg.ngram_max * 4);
+    for n in cfg.ngram_min..=cfg.ngram_max {
+        if len < n {
+            continue;
+        }
+        for i in 0..=(len - n) {
+            gram_buf.clear();
+            for &ch in &padded[i..(i + n)] {
+                gram_buf.push(ch);
+            }
+            let h = fnv1a_32(gram_buf.as_bytes());
+            let bucket = (h as usize) % n_buckets;
+            let sign = if (h >> 31) == 0 { 1.0 } else { -1.0 };
+            vec[bucket] += sign;
+        }
+    }
+    let norm_l2 = vec.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if norm_l2 <= 1e-8 {
+        return 0.0;
+    }
+    let inv = cfg.scale / norm_l2;
+    vec.iter()
+        .zip(cfg.weights.iter())
+        .map(|(v, w)| (*v * inv) * *w)
+        .sum()
+}
+
 fn is_pt_word_char(c: char) -> bool {
     matches!(c, 'A'..='Z' | 'a'..='z' | '0'..='9' | '\u{00C0}'..='\u{00D6}' | '\u{00D8}'..='\u{00F6}' | '\u{00F8}'..='\u{00FF}')
 }
@@ -840,4 +944,69 @@ pub fn parse_trailing_json<T: serde::de::DeserializeOwned>(stdout: &str) -> Resu
         "Could not parse JSON output from compute backend: {}",
         &trimmed[..trimmed.len().min(300)]
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Deserialize)]
+    struct GoldenCase {
+        title: String,
+        transcript: String,
+        duration_sec: f64,
+        expected_raw_score: f64,
+        expected_tier: String,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct GoldenFixture {
+        ranker_v2_cases: Vec<GoldenCase>,
+        char_ngram_artifact: serde_json::Value,
+        char_ngram_cases: Vec<GoldenCase>,
+    }
+
+    #[test]
+    fn bateia_rust_python_parity_under_1e4() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("workspace root");
+        let fixture_path = root
+            .join("tests")
+            .join("fixtures")
+            .join("bateia_v2_char_ngram_golden.json");
+        let raw = fs::read_to_string(&fixture_path)
+            .expect("tests/fixtures/bateia_v2_char_ngram_golden.json must exist");
+        let fixture: GoldenFixture = serde_json::from_str(&raw).expect("valid golden fixture");
+
+        let engine_v13 = BateiaEngine::load(root).expect("load models/ranker_v2.json");
+        for case in &fixture.ranker_v2_cases {
+            let sc = engine_v13.score(&case.title, &case.transcript, case.duration_sec);
+            let diff = (sc.raw_score - case.expected_raw_score).abs();
+            assert!(
+                diff < 1e-4,
+                "ranker_v2 parity drift {diff:.6} >= 1e-4 for title={:?} (rust={}, py={})",
+                case.title,
+                sc.raw_score,
+                case.expected_raw_score
+            );
+            assert_eq!(sc.tier, case.expected_tier);
+        }
+
+        let cn_art: BateiaArtifact =
+            serde_json::from_value(fixture.char_ngram_artifact).expect("parse char_ngram artifact");
+        let engine_v20 = BateiaEngine { artifact: cn_art };
+        for case in &fixture.char_ngram_cases {
+            let sc = engine_v20.score(&case.title, &case.transcript, case.duration_sec);
+            let diff = (sc.raw_score - case.expected_raw_score).abs();
+            assert!(
+                diff < 1e-4,
+                "bateia_2_0 char_ngram parity drift {diff:.6} >= 1e-4 for title={:?} (rust={}, py={})",
+                case.title,
+                sc.raw_score,
+                case.expected_raw_score
+            );
+            assert_eq!(sc.tier, case.expected_tier);
+        }
+    }
 }
