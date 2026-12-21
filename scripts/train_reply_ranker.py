@@ -24,8 +24,6 @@ import hashlib
 import json
 import math
 import re
-import sqlite3
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +44,7 @@ from judge_db import export_rows
 from judge_weights import CONFIG_PATH, load_config
 from storage_guard import PROJECT_ROOT
 from telemetry_db import connect_db
-from train_reply_target import fit_logreg, group_folds
+from train_reply_target import group_folds
 
 ARTIFACT_PATH = PROJECT_ROOT / "models" / "reply_ranker.json"
 MODEL_VERSION = "prism-reply-ranker-1.0"

@@ -998,7 +998,6 @@ def load_and_advance_defer_queue(
     if not db_path.exists():
         return [], []
     cid = normalize_channel_id(channel_id)
-    now_iso = _iso_utc(now_ts)
     expire_cutoff_ts = now_ts - 14.0 * 86400.0
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row

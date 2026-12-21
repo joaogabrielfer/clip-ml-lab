@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from storage_guard import PROJECT_ROOT, assert_storage_ok, managed_tmp_dir, purge_forbidden_media
+from storage_guard import assert_storage_ok, managed_tmp_dir, purge_forbidden_media
 from stylometry import extract_stylometry
 
 

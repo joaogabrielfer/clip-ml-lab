@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from score_candidates import DEFAULT_MODEL, load_model, score_record
-from stylometry import duration_bucket, extract_stylometry, parse_srt_or_vtt
+from stylometry import duration_bucket, extract_stylometry
 
 CLEAN_LINE_RE = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.+)$")
 USED_WIN_RE = re.compile(r"(\d{2}:\d{2}:\d{2})\s*[-–]\s*(\d{2}:\d{2}:\d{2})")
@@ -45,8 +45,6 @@ def load_transcript_cues(path: Path) -> list[tuple[float, float, str]]:
     """Suporta .clean.txt ([HH:MM:SS.mmm] texto) e .vtt/.srt."""
     raw = path.read_text(encoding="utf-8", errors="replace")
     if path.suffix.lower() in (".vtt", ".srt"):
-        # Reaproveita parser existente reconstruindo cues básicos
-        parsed = parse_srt_or_vtt(raw)
         # Se vier como VTT/SRT, extrair pares timestamp -> texto diretamente
         from stylometry import TIME_RE, _to_seconds, clean_subtitle_line
         lines = raw.replace("\r\n", "\n").split("\n")

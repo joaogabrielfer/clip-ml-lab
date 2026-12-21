@@ -23,7 +23,6 @@ import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
 
 from storage_guard import PROJECT_ROOT, assert_storage_ok, managed_tmp_dir, purge_forbidden_media
 from stylometry import (

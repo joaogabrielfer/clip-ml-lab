@@ -30,11 +30,10 @@ import random
 import re
 import sqlite3
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from comments_db import CLIP_DB_PATH, COMMENTS_DB_PATH, classify_comment, connect, iso, parse_ts, utc_now
+from comments_db import COMMENTS_DB_PATH, classify_comment, connect, parse_ts, utc_now
 from judge_db import upsert_item
 from storage_guard import PROJECT_ROOT
 from telemetry_db import DB_PATH, connect_db

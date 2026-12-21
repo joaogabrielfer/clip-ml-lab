@@ -29,7 +29,7 @@ import random
 import sqlite3
 import statistics
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 

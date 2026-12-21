@@ -40,7 +40,6 @@ from prism_bench import (
     sigmoid,
 )
 from train_lume_farol_2_2 import (
-    BLEND_WEIGHTS,
     EMB_CACHE as LOCAL_EMB_CACHE,
     HOOK_EMB_CACHE as LOCAL_HOOK_CACHE,
     _fit_tri_branch,

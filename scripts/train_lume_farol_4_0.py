@@ -1324,7 +1324,7 @@ def main() -> int:
     blind_sc = _combine_components(_predict_farol4_components(t_bundle, test_recs, layers_map, surp_map, rub_map), primary_weights)
     blind_eval = evaluate_model_scores(test_recs, blind_sc)
     _, blind_intervals = apply_split_conformal(conformal_cfg, blind_sc)
-    blind_conf = eval_conformal_calibration(
+    _blind_conf = eval_conformal_calibration(
         test_recs, blind_sc, blind_intervals,
         targets=_compute_bucket_percentiles(test_recs),
         nominal_coverage=0.85,

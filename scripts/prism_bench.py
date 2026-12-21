@@ -31,9 +31,8 @@ import math
 import random
 import re
 import sqlite3
-import sys
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -155,7 +154,6 @@ def cluster_bootstrap_ci(
     """Episode-cluster bootstrap resampling independent source groups instead of correlated pairs."""
     if len(flags) < 10 or len(flags) != len(cluster_ids):
         return bootstrap_ci(flags, n_boot=n_boot, seed=seed)
-    by_cl: dict[str, tuple[float, int]] = {}
     sums: dict[str, float] = defaultdict(float)
     cnts: dict[str, int] = defaultdict(int)
     for f, cid in zip(flags, cluster_ids):
@@ -366,7 +364,6 @@ def evaluate_model_scores(
 ) -> dict[str, Any]:
     pairs = build_view_pairs(records, min_margin=1.10)
     rng = random.Random(seed)
-    diffs = np.array([float(scores[hi] - scores[lo]) for hi, lo, _, _ in pairs], dtype=np.float64)
     if temp_beta is None:
         std = float(np.std(scores)) if len(scores) > 1 else 1.0
         temp_beta = 0.75 / std if std > 1e-8 else 1.0
@@ -1847,7 +1844,6 @@ def run_prismbench(seed: int = 42, save_outputs: bool = True) -> dict[str, Any]:
 
     # Helper to evaluate external unseen creator pairs (>=3.2x and >=10x)
     def _eval_unseen_ext(score_by_id: dict[str, float]) -> dict[str, Any]:
-        rng_e = random.Random(seed)
         all_flags, all_probs, all_labels = [], [], []
         hi_flags, hi_probs, hi_labels = [], [], []
         vals = list(score_by_id.values())

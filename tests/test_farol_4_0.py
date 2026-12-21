@@ -37,8 +37,6 @@ from train_lume_farol_4_0 import (  # noqa: E402
     fit_split_conformal,
     fit_survival_hazard_head,
     orthogonal_channel_center,
-    predict_dual_kernel_ridge,
-    predict_survival_watch_sec,
     serialize_kernel_model,
     serialize_survival_head,
     _fit_std_ridge_loo,

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import statistics
-from pathlib import Path
 from typing import Any
 
 from hook_studio import DEFAULT_LLM, run_en_export_eval, run_rewrite_best_of_n

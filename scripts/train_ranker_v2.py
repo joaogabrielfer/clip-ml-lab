@@ -20,12 +20,11 @@ from __future__ import annotations
 import json
 import math
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from storage_guard import PROJECT_ROOT, assert_storage_ok
+from storage_guard import assert_storage_ok
 from train_ranker_v1 import (
     CORE_HOOK_8,
     DATA_DIR,
@@ -35,7 +34,6 @@ from train_ranker_v1 import (
     FoldFeaturizer,
     build_view_pairs,
     evaluate_scores,
-    fit_origin_baseline_scores,
     fit_pairwise_logreg_l2,
     load_jsonl,
     make_group_kfolds,

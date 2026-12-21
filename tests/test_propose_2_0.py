@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
@@ -22,9 +21,7 @@ from lume_propose import (  # noqa: E402
     _backfill_tier_a_from_backlog,
     _crowd_signal_score,
     build_utterance_units,
-    detect_cold_open_question,
     propose_windows_for_episode,
-    run_local_propose,
     score_with_farol_worker,
     upsert_backlog_items,
 )

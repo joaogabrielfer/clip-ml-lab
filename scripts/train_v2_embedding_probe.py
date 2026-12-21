@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import gc
 import json
-import math
 import os
 import random
 import time
@@ -166,12 +165,12 @@ def extract_or_load_embeddings_and_zeroshot(
     if need_zeroshot:
         id_a, id_b = _get_ab_token_ids(tokenizer)
 
-        def _eval_split(pairs: list[dict[str, Any]]) -> dict[str, Any]:
+        def _eval_split(pairs: list[dict[str, Any]], lm: Any = model) -> dict[str, Any]:
             probs: list[dict[str, Any]] = []
             t0 = time.perf_counter()
             for row in pairs:
-                p_fwd = score_pair_prob_a(model, tokenizer, row["prompt"], id_a, id_b, max_len=480)
-                p_rev_a = score_pair_prob_a(model, tokenizer, _swap_prompt_ab(row["prompt"]), id_a, id_b, max_len=480)
+                p_fwd = score_pair_prob_a(lm, tokenizer, row["prompt"], id_a, id_b, max_len=480)
+                p_rev_a = score_pair_prob_a(lm, tokenizer, _swap_prompt_ab(row["prompt"]), id_a, id_b, max_len=480)
                 p_sym = 0.5 * (p_fwd + (1.0 - p_rev_a))
                 probs.append({
                     "pair_id": row["pair_id"],

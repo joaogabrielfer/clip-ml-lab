@@ -27,7 +27,6 @@ import statistics
 import subprocess
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from storage_guard import PROJECT_ROOT, assert_storage_ok, purge_forbidden_media

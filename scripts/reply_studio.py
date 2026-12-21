@@ -34,7 +34,6 @@ import re
 import time
 import urllib.error
 import urllib.request
-from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -45,7 +44,6 @@ from comments_db import (
     DEFAULT_DAILY_CAP,
     DEFAULT_PER_VIDEO_CAP,
     EMOJI_RE,
-    LAUGH_RE,
     TOXIC_RE,
     REPLY_MODEL_VERSION,
     REPLY_STYLES,

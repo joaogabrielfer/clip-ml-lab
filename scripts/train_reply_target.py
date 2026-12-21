@@ -28,7 +28,6 @@ from typing import Any
 import numpy as np
 
 from reply_target import (
-    ALL_FEATURES,
     ARTIFACT_PATH,
     MODEL_VERSION,
     TEXT_FEATURES,

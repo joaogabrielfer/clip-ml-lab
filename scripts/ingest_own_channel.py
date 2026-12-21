@@ -240,7 +240,6 @@ def collect_metrics_observations() -> tuple[dict[str, list[dict]], dict[int, lis
             or data.get("verified_at")
             or data.get("checked_at")
         )
-        checked_iso = checked_dt.isoformat() if checked_dt else None
 
         for list_key in ("posts", "batch_2511_consolidated_27h_48h"):
             rows = data.get(list_key)
@@ -580,7 +579,6 @@ def parse_folder(
         or {}
     )
     pub_rcpt = load_json_safe(folder / "publish-receipt.json") or {}
-    buf_rcpt = load_json_safe(folder / "buffer-receipt-sent.json") or load_json_safe(folder / "buffer-receipt.json") or {}
     rcfg = load_json_safe(folder / "render-config.json") or {}
 
     # Status normalizado

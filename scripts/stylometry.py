@@ -7,7 +7,6 @@ Todas as features em extract_stylometry() usam estritamente texto/tempo pré-pub
 from __future__ import annotations
 
 import html
-import math
 import re
 import statistics
 from typing import Any

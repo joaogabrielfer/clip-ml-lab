@@ -243,7 +243,6 @@ def score_boundary_quality(
     issues: list[str] = []
     first_word_raw = words[0]
     first_tok = tokens[0]
-    first_two = " ".join(tokens[:2])
     first_5_txt = " ".join(words[:14]).lower()
     last_tok = tokens[-1]
     last_two = " ".join(tokens[-2:])
@@ -1793,13 +1792,11 @@ def run_scout_audit(
     # --- Part A: Episode Discovery Miss-Audit (Veio vs Contender) ---
     veio_found_ids: set[str] = set()
     veio_deferred_ids: set[str] = set()
-    veio_top_ids: set[str] = set()
     if veio_json_path and veio_json_path.exists():
         vraw = json.loads(veio_json_path.read_text(encoding="utf-8"))
         ranked_v = list(vraw.get("top_episodes") or vraw.get("ranked_videos") or [])
         deferred_v = list(vraw.get("deferred_queue") or vraw.get("deferred_videos") or [])
         veio_found_ids = {str(v.get("video_id") or "") for v in ranked_v if v.get("video_id")}
-        veio_top_ids = {str(v.get("video_id") or "") for v in ranked_v[:10] if v.get("video_id")}
         veio_deferred_ids = {str(v.get("video_id") or "") for v in deferred_v if v.get("video_id")}
 
     ch_cfg = get_channel_config(ch)
