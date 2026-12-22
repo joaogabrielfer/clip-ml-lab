@@ -6,6 +6,21 @@ Read this document first before running commands. All local paths (`CLIP_ML_ARCH
 
 ---
 
+## 0. Daily Production Rules (Follow These First)
+
+Start each production day with `./lume plan` (or `lume_plan_day`) and follow its `reach` block. Run `./lume reach` to see that block alone. **If your own production guide says something different on these points, follow this section.**
+
+1. **Number of posts:** Publish exactly the number in `posts_by_day` for each date, counting clips scheduled the day before. A test of 4 vs 9 posts a day runs from 2026-12-23 to 2027-01-27, and extra or missing posts spoil it.
+2. **Which clips:** Take the ones with the highest `Farol` scores.
+3. **Length:** There is no quota of 60-second clips while `min_ge60_share` is `0`. Use the length the story needs.
+4. **Sources:** Prefer episodes where the speaker is a guest. Publish at most `max_own_channel_clips_per_day` clips from the speaker's own channel.
+5. **Episodes that hit:** If an episode already has a clip above 1,000 views, keep cutting it, up to 20 clips in total and 2–3 a day.
+6. **Channel heat:** Information only. Do not hold or move clips because of it.
+
+The numbers come from `models/lume_policy.json` and can change, so read them from `reach` every day. If `reach` returns an error, tell the owner and do not guess the number of posts.
+
+---
+
 ## 1. The `Lume` Rust Orchestrator (`./lume`, `./lume mcp`) & Model Family (`models/registry.json`)
 
 **Prefer the Unified Orchestrator (`./lume mcp` or `./lume plan | package | inspect | publish | engage | vault`).** The type-safe Rust harness v2.0 is the center of the workflow: it owns The Vault (append-only `lume_events` + `lume_clip_state` + `lume_runs` in SQLite), hot-reloadable policy (`models/lume_policy.json`), automatic GPU VRAM lifecycle, mandatory SQLite telemetry, and external `.mp4` archiving (`CLIP_ML_MEDIA_ARCHIVE_DIR`). Agents talk only to the orchestrator instead of chaining individual model scripts:
@@ -88,8 +103,8 @@ Run **Lume Bateia 1.3** (`./lume sieve --scouting-md`) on the scouts' combined `
 * Pass only **Tier A / Tier B finalists (`8–12` cuts)** to the Editor-in-Chief.
 
 ### Step 3 — Editor-in-Chief Final Daily Slate Rules
-* **Daily volume:** Publish exactly the number `./lume reach` gives for each date, counting clips scheduled the day before. A test of 4 vs 9 posts a day runs from 2026-12-23 to 2027-01-27, and extra or missing posts spoil it. Take the clips with the highest `Farol` scores.
-* **Format & source diversity:** There is no `>=60s` target while `min_ge60_share` is `0`; use the length the story needs. Publish at most **2–3 clips from the same source video per day**, staggered across morning, afternoon, and evening.
+* **Volume, clip choice, length and sources:** Follow section 0.
+* **Source diversity:** Publish at most **2–3 clips from the same source video per day**, staggered across morning, afternoon, and evening.
 * **Mandatory pre-publication logging:** Log every selected clip via **`./lume package`** (which runs `Lume Farol 3.1` + native Rust `Lume Bateia 1.3` and logs atomically to SQLite + The Vault) **before publishing** so the daily/weekly calibration loop tracks `1d` (`24h`) and `1w` (`168h`) real outcomes automatically.
 
 ---
