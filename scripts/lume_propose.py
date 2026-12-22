@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from channels_config import DEFAULT_CHANNEL_ID, get_channel_config, normalize_channel_id
+from channels_config import DEFAULT_CHANNEL_ID, channel_rules, ge60_share, get_channel_config, is_own_source, normalize_channel_id
 from hook_studio import DEFAULT_WORKER_URL, call_worker_json, run_rewrite_best_of_n
 from lume_veio import (
     channel_base_url,
@@ -1460,7 +1460,7 @@ def select_dpp_slate(
     if n == 0 or count <= 0:
         return []
 
-    target_ge60 = max(1, int(math.ceil(count * min_ge60_ratio))) if count >= 2 else 0
+    target_ge60 = max(1, int(math.ceil(count * min_ge60_ratio))) if count >= 2 and min_ge60_ratio > 0 else 0
     scores = [
         float(c.get("slate_rank_score") if c.get("slate_rank_score") is not None else (c.get("farol_score_0_100") or 50.0))
         for c in eligible
@@ -1559,7 +1559,7 @@ def select_balanced_slate(
     allow_tier_c: bool = False,
     use_dpp: bool = True,
 ) -> list[dict[str, Any]]:
-    """Selects top non-overlapping candidates meeting >=60s Creator Rewards balance and per-video cap."""
+    """Selects top non-overlapping candidates within the per-video cap and any >=60s share the policy asks for."""
     if use_dpp:
         return select_dpp_slate(
             candidates,
@@ -1569,7 +1569,7 @@ def select_balanced_slate(
             allow_tier_c=allow_tier_c,
         )
     eligible = [c for c in candidates if allow_tier_c or str(c.get("farol_tier") or "B").upper() != "C"]
-    target_ge60 = max(1, int(math.ceil(count * min_ge60_ratio))) if count >= 2 else 0
+    target_ge60 = max(1, int(math.ceil(count * min_ge60_ratio))) if count >= 2 and min_ge60_ratio > 0 else 0
 
     picked: list[dict[str, Any]] = []
     per_vid: dict[str, int] = {}
@@ -1603,6 +1603,29 @@ def select_balanced_slate(
 
     picked.sort(key=lambda x: float(x.get("farol_score_0_100") or 0.0), reverse=True)
     return picked
+
+
+def max_own_clips(channel_id: str, count: int) -> int | None:
+    """Most clips a slate may take from the speaker's own channels, or None when the channel has no such rule."""
+    share = channel_rules(channel_id).get("own_channel_max_share")
+    return max(1, int(count * share)) if share else None
+
+
+def mark_own_source(clips: list[dict[str, Any]], channel_id: str, db_path: Path = DB_PATH) -> None:
+    """Sets `own_source` on each clip. Older backlog rows have no source channel, so look it up by video."""
+    tracked = list(get_channel_config(channel_id).get("source_channels") or [])
+    names: dict[str, str] = {}
+    conn = connect_db(db_path)
+    try:
+        for table in ("veio_discoveries", "veio_video_meta"):
+            try:
+                names.update((vid, name) for vid, name in conn.execute(f"SELECT video_id, channel FROM {table} WHERE channel != ''"))
+            except sqlite3.Error:
+                pass  # the scout has not run on this database yet
+    finally:
+        conn.close()
+    for c in clips:
+        c["own_source"] = is_own_source(c.get("source_channel") or names.get(str(c.get("video_id") or "")), tracked)
 
 
 # ---------------------------------------------------------------------------
@@ -1865,12 +1888,18 @@ def _backfill_tier_a_from_backlog(
         per_vid[vid] = per_vid.get(vid, 0) + 1
         spans_by_vid.setdefault(vid, []).append((float(c["start_sec"]), float(c["end_sec"])))
 
+    own_max = max_own_clips(channel_id, count)
+    if own_max is not None:
+        mark_own_source(tier_a_avail, channel_id, db_path)
+
     added = 0
     for b in tier_a_avail:
         if cur_tier_a >= target_tier_a and len(out) >= count:
             break
         vid = str(b.get("video_id") or "")
         if not vid or per_vid.get(vid, 0) >= max_per_video:
+            continue
+        if own_max is not None and b["own_source"] and sum(bool(c.get("own_source")) for c in out) >= own_max:
             continue
         st, en = float(b["start_sec"]), float(b["end_sec"])
         if overlaps_any(st, en, spans_by_vid.get(vid, []), min_overlap_sec=6.0):
@@ -2097,7 +2126,13 @@ def run_local_propose(
             rewrite_top_n=max(count + 4, 12),
         )
     scored = apply_7d_topic_saturation_penalty(scored, channel_id=ch, db_path=db_path)
-    selected = select_balanced_slate(scored, count=count, min_ge60_ratio=0.45, max_per_video=4)
+    slate_pool = scored
+    if (own_max := max_own_clips(ch, count)) is not None:
+        mark_own_source(scored, ch, db_path)
+        ranked_own = sorted((c for c in scored if c["own_source"]), key=lambda c: float(c.get("slate_rank_score") or c.get("farol_score_0_100") or 0.0), reverse=True)
+        keep_own = {id(c) for c in ranked_own[:own_max]}
+        slate_pool = [c for c in scored if not c["own_source"] or id(c) in keep_own]
+    selected = select_balanced_slate(slate_pool, count=count, min_ge60_ratio=ge60_share(), max_per_video=4)
 
     backfill_added = 0
     if backfill_from_backlog:

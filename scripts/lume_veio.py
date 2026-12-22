@@ -48,7 +48,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from channels_config import DEFAULT_CHANNEL_ID, get_channel_config, normalize_channel_id
+from channels_config import DEFAULT_CHANNEL_ID, channel_rules, get_channel_config, is_own_source, normalize_channel_id
 from scan_transcript import scan_episode
 from score_candidates import load_model
 from storage_guard import PROJECT_ROOT, managed_tmp_dir
@@ -1500,6 +1500,18 @@ def load_episode_usage_stats(
             for vid, cnt in db_cuts.items():
                 _entry(vid)["cuts_taken"] = max(_entry(vid)["cuts_taken"], int(cnt))
 
+            # Episodes that already produced a hit keep earning: they skip fatigue and get a higher clip cap
+            if rules := channel_rules(cid) if "proven_episode_clip_cap" in channel_rules(cid) else None:
+                try:
+                    for (sg,) in conn.execute(
+                        "SELECT DISTINCT c.source_group FROM clips c JOIN daily_metrics d ON d.clip_id = c.clip_id WHERE c.channel_id = ? AND d.views >= ?",
+                        (cid, rules["proven_episode_min_views"]),
+                    ):
+                        if len(str(sg or "").strip()) == 11:
+                            _entry(str(sg).strip())["proven_clip_cap"] = int(rules["proven_episode_clip_cap"])
+                except sqlite3.Error:
+                    pass
+
             # Available unused ideas already sitting in clip_backlog (prevents re-mining same video daily!)
             try:
                 for vid, cnt in conn.execute(
@@ -1683,7 +1695,7 @@ def score_veio_v3_rerank(
 
     v3_prob = (1.0 - alpha_y - alpha_u) * p_pu + alpha_y * y_norm + alpha_u * u_norm
     v1_base = float(ep.get("veio_score") or 0.0)
-    fatigue_adj = -0.35 * int(ep.get("cuts_taken") or 0) - (1.40 if int(ep.get("available_backlog_clips") or 0) >= 3 else 0.0)
+    fatigue_adj = -0.35 * int(ep.get("fatigue_cuts", ep.get("cuts_taken")) or 0) - (1.40 if int(ep.get("available_backlog_clips") or 0) >= 3 else 0.0)
     blended = round(6.0 * v3_prob + 0.25 * v1_base + fatigue_adj, 4)
 
     out = dict(ep)
@@ -1751,7 +1763,7 @@ def score_veio_v2_rerank(
     v2_prob = (1.0 - alpha_y) * p_sel + alpha_y * y_norm
     v1_base = float(ep.get("veio_score") or 0.0)
     # Preserve graduated anti-repetition cooldowns while ranking primarily by learned Veio 2.0 yield!
-    fatigue_adj = -0.35 * int(ep.get("cuts_taken") or 0) - (1.40 if int(ep.get("available_backlog_clips") or 0) >= 3 else 0.0)
+    fatigue_adj = -0.35 * int(ep.get("fatigue_cuts", ep.get("cuts_taken")) or 0) - (1.40 if int(ep.get("available_backlog_clips") or 0) >= 3 else 0.0)
     blended = round(6.0 * v2_prob + 0.25 * v1_base + fatigue_adj, 4)
 
     out = dict(ep)
@@ -1836,10 +1848,12 @@ def score_episode_candidate(
     cuts_taken = int(u_st.get("cuts_taken") or 0)
     avail_bl = int(u_st.get("available_backlog") or 0)
     last_shown_h = u_st.get("last_shown_hours")
-    clip_cap = _episode_clip_cap(duration if duration > 0 else None)
+    proven_cap = int(u_st.get("proven_clip_cap") or 0)
+    clip_cap = max(proven_cap, _episode_clip_cap(duration if duration > 0 else None))
+    fatigue_cuts = 0 if proven_cap else cuts_taken
     exhausted = cuts_taken >= clip_cap
 
-    fatigue_penalty = -0.35 * cuts_taken
+    fatigue_penalty = -0.35 * fatigue_cuts
     backlog_cooldown = -1.40 if avail_bl >= 3 else (-0.50 if avail_bl >= 1 else 0.0)
     rotation_cooldown = -0.55 if (last_shown_h is not None and float(last_shown_h) <= 36.0 and not from_defer_queue) else 0.0
 
@@ -1873,6 +1887,7 @@ def score_episode_candidate(
         "from_defer_queue": from_defer_queue,
         "cuts_taken": cuts_taken,
         "clip_cap": clip_cap,
+        "fatigue_cuts": fatigue_cuts,
         "exhausted": exhausted,
         "available_backlog_clips": avail_bl,
         "title_spark": round(spark, 3),
@@ -2234,7 +2249,7 @@ def run_discovery(
     usage_stats = load_episode_usage_stats(db_path, cid, used_windows_path, now_ts=now)
     # Only hard-exclude videos that are clearly exhausted even at max 8-clip cap before hydration;
     # exact duration-aware caps (3 / 5 / 8) are enforced right after scoring!
-    hard_exhausted_ids = {vid for vid, st in usage_stats.items() if int(st.get("cuts_taken") or 0) >= 8}
+    hard_exhausted_ids = {vid for vid, st in usage_stats.items() if int(st.get("cuts_taken") or 0) >= max(8, int(st.get("proven_clip_cap") or 0))}
     p_fetch = playlist_fetcher or fetch_flat_playlist
 
     # Load Sonnet-discovered / manually seeded guest channels, search queries & seed videos
@@ -2455,7 +2470,11 @@ def run_discovery(
     if include_embargoed:
         ranked = scored_all[:top_episodes]
     else:
-        ranked = [ep for ep in scored_all if ep.get("ready_to_cut")][:top_episodes]
+        ranked = [ep for ep in scored_all if ep.get("ready_to_cut")]
+        if own_share := channel_rules(cid).get("own_channel_max_share"):
+            own = [ep for ep in ranked if is_own_source(ep.get("channel"), channels)][: max(1, int(top_episodes * own_share))]
+            ranked = [ep for ep in ranked if ep in own or not is_own_source(ep.get("channel"), channels)]
+        ranked = ranked[:top_episodes]
 
     # Combine newly deferred + still-waiting items from SQLite (deduped by video_id, earliest release first)
     deferred_map: dict[str, dict[str, Any]] = {}

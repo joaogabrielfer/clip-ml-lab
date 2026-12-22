@@ -19,6 +19,7 @@ from storage_guard import PROJECT_ROOT
 
 DEFAULT_CHANNEL_ID = "primary"
 CHANNELS_CONFIG_PATH = PROJECT_ROOT / "data" / "channels.json"
+POLICY_PATH = PROJECT_ROOT / "models" / "lume_policy.json"
 VALID_CHANNEL_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 
 
@@ -31,6 +32,27 @@ def normalize_channel_id(channel_id: str | None) -> str:
             f"Invalid channel_id '{channel_id}'. Use lowercase letters, digits, '_' or '-' (1-48 chars)."
         )
     return raw
+
+
+def load_policy(path: Path | None = None) -> dict[str, Any]:
+    """The hot-reloadable policy that the Rust harness also reads."""
+    return json.loads((path or POLICY_PATH).read_text(encoding="utf-8"))
+
+
+def ge60_share() -> float:
+    """Minimum share of clips over 60s. The policy file is the only switch; 0 means no target."""
+    return float(load_policy().get("min_ge60_share", 0.0))
+
+
+def channel_rules(channel_id: str | None = None) -> dict[str, Any]:
+    """Reach rules for one channel. Channels without evidence of their own have none."""
+    return dict((load_policy().get("channel_rules") or {}).get(normalize_channel_id(channel_id)) or {})
+
+
+def is_own_source(source_channel: str | None, source_channels: list[str]) -> bool:
+    """True when a source is one of the speaker's own channels, matched by handle."""
+    name = re.sub(r"\W", "", (source_channel or "").lower())
+    return bool(name) and name in re.sub(r"\W", "", " ".join(source_channels).lower())
 
 
 def load_dotenv(root: Path = PROJECT_ROOT) -> dict[str, str]:
@@ -64,7 +86,7 @@ def _primary_from_env(env: dict[str, str]) -> dict[str, Any]:
         "used_windows_file": env.get("CLIP_ML_USED_WINDOWS_FILE", "").strip(),
         "media_archive_subdir": "",
         "daily_ceiling": 9,
-        "min_ge60_share": 0.4,
+        "min_ge60_share": ge60_share(),
         "active": True,
     }
 
@@ -101,10 +123,12 @@ def load_channels_registry(
                     "used_windows_file": "",
                     "media_archive_subdir": cid,
                     "daily_ceiling": 6,
-                    "min_ge60_share": 0.4,
+                    "min_ge60_share": ge60_share(),
                     "active": True,
                 }
                 for k, v in entry.items():
+                    if k == "min_ge60_share":
+                        continue  # set by the policy file only
                     if v not in (None, "") or k in ("active", "media_archive_subdir", "source_channels"):
                         base[k] = v
                 base["channel_id"] = cid
@@ -137,7 +161,7 @@ def get_channel_config(
         "used_windows_file": "",
         "media_archive_subdir": "" if cid == DEFAULT_CHANNEL_ID else cid,
         "daily_ceiling": 6,
-        "min_ge60_share": 0.4,
+        "min_ge60_share": ge60_share(),
         "active": False,
     }
 

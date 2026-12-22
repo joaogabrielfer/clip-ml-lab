@@ -33,9 +33,16 @@ Exploratory analysis: many cuts were tried on one small channel. Intervals are 9
 | YouTube "most replayed" curve to pick moments | 124 clips, 46 episodes: Spearman `-0.06 [-0.21, 0.10]`, within-episode correlation `0.01`, pair accuracy `45.6%` vs `71.9%` for `4.0.2`. `Propose 2.0` still gives crowd peaks a share of its slate |
 | Source video popularity, subscribers, like and comment rates | No reliable link to clip views (`|ρ| < 0.15`) |
 | Waiting longer for labels | 24h views already match 168h views (`0.993`) |
+| Ranking episodes by expected views (added later on Dec 21) | 80 episodes, walk-forward. Spearman with mean clip views: `0.09` for a per-channel views model, `0.26` for a plain guest flag. `Veio 2.0` was not retrained |
 | Bigger text models | Simple ridge, CV: 4B `65.8%`, 8B `60.0%`, 30B `63.5%`, all joined `64.4%`. Only the 30B opening-line embedding is better (`69.0%`) |
 
 An early draft of this analysis reported that channel momentum alone scored `70.5%`. That was a leak: it used final views of clips posted hours earlier. The heat result above uses only observations made before each post.
+
+## Follow-up on channel heat (Dec 21, after the first version of this report)
+
+- The production version of heat reads each clip's packaging row and imported row as one clip. On 198 clips over 29 days, heat alone reaches `70.9%` pair accuracy (`[61.7, 77.1]` by day). Resampling blocks of 3 or 7 days instead of single days moves the lower bound to between `57%` and `61%`.
+- **It fails on the only clips with a live `Farol 3.1` score.** On 29 clips from Dec 17–20, adding heat lowers pair accuracy from `52.7%` to `38.5%` (CI of the change `-34.6` to `-2.0 pp`). All 4 days were hot, so heat had almost nothing to separate, and it does not order clips inside a day. On past data `29%` of 4-day windows read below chance and none of the ten 20-day windows did, though those windows overlap.
+- Two changes followed, before any test data existed: the registered test is read after 20 days instead of 60 clips, and heat is shown as information only. Holding strong clips for a hot day is untested and would also disturb the volume test.
 
 ## Collection defects fixed
 
@@ -46,6 +53,6 @@ An early draft of this analysis reported that channel momentum alone scored `70.
 
 Live dry run, same day: ready candidates `85 → 131`, guest-channel candidates `1 → 50`. The guest channels hold 53 long episodes featuring the speaker, 25 of them never clipped (about 26 hours). Whether this raises views is not measured yet.
 
-## Known problem, not changed
+## Known limit of `Veio 2.0`
 
-`Veio 2.0` ranks episodes `75%` by "would the editor pick it" and `25%` by expected views. Its `0.886` AUC measures agreement with past picks. The selection head rewards fresh own-channel uploads (`+0.47`) while the views head does not (`-0.07`).
+`Veio 2.0` ranks episodes `75%` by "would the editor pick it" and `25%` by expected views. Its `0.886` AUC measures agreement with past picks. The selection head rewards fresh own-channel uploads (`+0.47`) while the views head does not (`-0.07`). Retraining on views was tested and rejected (table above), so the own-channel limit is a rule on top of the model.

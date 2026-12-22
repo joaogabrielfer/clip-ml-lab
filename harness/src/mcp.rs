@@ -16,7 +16,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "lume_plan_day",
-            "description": "Start or resume a daily Lume production run: ensures warm GPU worker, runs Lume Veio 2.0 dual-head discovery (channels + catalog + PT-BR search + buzz + Empirical Bayes priors + real publish/live-end timestamps + automatic <24h next-day deferral queue), mines deduplicated <60s & >=60s peaks (captions first, ephemeral local Whisper ASR fallback when missing) with Bateia 1.3 + Farol 3.1 silver labels, and logs to The Vault.",
+            "description": "Start or resume a daily Lume production run: ensures warm GPU worker, runs Lume Veio 2.0 dual-head discovery (channels + catalog + PT-BR search + buzz + Empirical Bayes priors + real publish/live-end timestamps + automatic <24h next-day deferral queue), mines deduplicated <60s & >=60s peaks (captions first, ephemeral local Whisper ASR fallback when missing) with Bateia 1.3 + Farol 3.1 silver labels, and logs to The Vault. The `reach` block says how many clips to publish on each date, the source limits and how the channel is doing today (information only): follow it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -251,8 +251,7 @@ fn dispatch_tool(orch: &Orchestrator, name: &str, args: Value) -> crate::error::
             if let Some(arr) = args.get("video_ids").and_then(|v| v.as_array()) {
                 for v in arr {
                     if let Some(s) = v.as_str() {
-                        cli.push("--video-id".into());
-                        cli.push(s.into());
+                        cli.push(format!("--video-id={s}"));
                     }
                 }
             }

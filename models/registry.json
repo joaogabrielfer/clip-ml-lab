@@ -320,7 +320,7 @@
       "archetype": "Veio",
       "version": "2.0",
       "symbolism": "Mineral vein — learned dual-head episode selection & viral-yield ranker with Hybrid Sonnet Seed Absorption, Empirical Bayes channel priors & graduated multi-clip fatigue",
-      "architecture": "L2-regularized dual-head episode ranker (P(selected) + E[log1p(best_clip_views_1w)]) + live SQLite Empirical Bayes per-channel yield priors + clip-repost & off-speaker penalties + veio_seed_sources auto-absorption (guest channels searched for the speaker, least-used seeds first) + graduated 3/5/8 multi-clip caps + backlog-saturation cooldown + 24h deferral queue + ephemeral Whisper fallback",
+      "architecture": "L2-regularized dual-head episode ranker (P(selected) + E[log1p(best_clip_views_1w)]) + live SQLite Empirical Bayes per-channel yield priors + clip-repost & off-speaker penalties + veio_seed_sources auto-absorption (guest channels searched for the speaker, least-used seeds first) + graduated 3/5/8 multi-clip caps (20 for episodes with a 1,000+ view clip) + own-channel limit of 15% + backlog-saturation cooldown + 24h deferral queue + ephemeral Whisper fallback",
       "artifact": "models/lume_veio_2_0.json",
       "eval_artifact": null,
       "cli": "./lume scout",
@@ -336,16 +336,10 @@
   ],
   "planned_versions": [
     {
-      "display_name": "Channel Heat (posting-time signal)",
+      "display_name": "Channel Heat (daily forecast)",
       "id": "channel-heat",
-      "target_window": "Next build (R2)",
-      "upgrade": "Age-adjusted views of the last 24h in ./lume plan, to time the strongest clips. Exploratory: pair accuracy 64.0 -> 73.7% when added to Farol 4.0.2 on 161 clips. Never ranks candidates against each other. Confirm on the next 60+ clips"
-    },
-    {
-      "display_name": "Lume Veio 3.1 (rank episodes by views)",
-      "id": "lume-veio-3.1",
-      "target_window": "Next build (R3)",
-      "upgrade": "Rank episodes by expected clip views instead of agreement with past editor picks. Guest episodes get about 50% more views than the speaker's own channel"
+      "target_window": "Built. Test read after 20 days from Dec 22 (R2)",
+      "upgrade": "Age-adjusted views of the last 24h, in ./lume plan and ./lume reach. Information only. Heat alone: 70.9% pair accuracy on 198 clips, but it lowered accuracy on the 29 clips with a live Farol score (4 days, all hot). Never ranks candidates"
     },
     {
       "display_name": "Lume Farol 4.0 (revision 4.0.2)",

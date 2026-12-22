@@ -1,7 +1,7 @@
 {
   "policy_version": "lume-policy-2.0",
   "daily_clip_ceiling": 9,
-  "min_ge60_share": 0.4,
+  "min_ge60_share": 0.0,
   "block_tier_c_before_render": true,
   "tier_a_min_pct": 70.0,
   "tier_b_min_pct": 40.0,
@@ -9,5 +9,22 @@
   "auto_archive_on_pass": true,
   "worker_port": 8766,
   "worker_idle_timeout_sec": 1200,
-  "default_mine_top": 3
+  "default_mine_top": 3,
+  "channel_rules": {
+    "primary": {
+      "own_channel_max_share": 0.15,
+      "proven_episode_min_views": 1000,
+      "proven_episode_clip_cap": 20,
+      "volume_test": {
+        "id": "volume-2026-12",
+        "start": "2026-12-23",
+        "block_days": 3,
+        "n_blocks": 12,
+        "arms": [
+          4,
+          9
+        ]
+      }
+    }
+  }
 }

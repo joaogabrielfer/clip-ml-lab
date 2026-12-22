@@ -28,7 +28,7 @@ impl Default for LumePolicy {
         Self {
             policy_version: "lume-policy-2.0".to_string(),
             daily_clip_ceiling: 9,
-            min_ge60_share: 0.40,
+            min_ge60_share: 0.0,
             block_tier_c_before_render: true,
             tier_a_min_pct: 70.0,
             tier_b_min_pct: 40.0,

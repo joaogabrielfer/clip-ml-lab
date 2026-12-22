@@ -211,8 +211,19 @@ impl Orchestrator {
         }
         let scout = self.hub.run_json_script(false, "lume_veio.py", &args)?;
 
+        // Posts for today, channel heat and source limits. A failure here must not block the plan.
+        let reach = self
+            .hub
+            .run_json_script(
+                false,
+                "channel_reach.py",
+                &["--channel".to_string(), channel_id.clone()],
+            )
+            .unwrap_or_else(|e| json!({"error": e.to_string()}));
+
         let summary = json!({
             "channel_id": channel_id,
+            "reach": reach,
             "n_candidates_found": scout.get("n_candidates_found"),
             "n_metadata_hydrated": scout.get("n_metadata_hydrated"),
             "n_deferred_lt24h": scout.get("n_deferred_lt24h"),
@@ -242,6 +253,7 @@ impl Orchestrator {
             "run_id": run_id,
             "policy_version": self.policy.policy_version,
             "worker": worker_status,
+            "reach": reach,
             "scout_file": out_file.to_string_lossy(),
             "scout": scout,
         }))
@@ -598,7 +610,8 @@ impl Orchestrator {
             args.extend(["--source-lane".into(), lane.clone()]);
         }
         if let Some(ref vid) = video_id {
-            args.extend(["--source-group".into(), vid.clone()]);
+            // YouTube IDs may start with "-", so the value must be attached to its flag.
+            args.push(format!("--source-group={vid}"));
         }
         if let Some(ref t) = title {
             args.extend(["--title".into(), t.clone()]);
@@ -613,8 +626,7 @@ impl Orchestrator {
         if let Some(ref vid) = video_id {
             let fb_args = vec![
                 "--feedback".into(),
-                "--video-id".into(),
-                vid.clone(),
+                format!("--video-id={vid}"),
                 "--decision".into(),
                 "selected".into(),
             ];

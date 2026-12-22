@@ -523,7 +523,7 @@
                 </div>
                 <span class="badge {ch.active ? 'ok' : 'a'}">{ch.active ? "Ativo" : "Pronto"}</span>
               </div>
-              <p class="hint">Papel: <strong>{ch.role}</strong> · Meta: {ch.daily_ceiling}/dia ({Math.round((ch.min_ge60_share || 0.4) * 100)}% ≥60s) · {ch.n_sources} fontes</p>
+              <p class="hint">Papel: <strong>{ch.role}</strong> · Meta: {ch.daily_ceiling}/dia{ch.min_ge60_share > 0 ? ` (${Math.round(ch.min_ge60_share * 100)}% ≥60s)` : ""} · {ch.n_sources} fontes</p>
               <p class="arch">{ch.clips} clipes no banco · {ch.studio_retention_clips} com retenção TikTok Studio</p>
             </article>
           {/each}

@@ -13,6 +13,7 @@ Read this document first before running commands. All local paths (`CLIP_ML_ARCH
 | Unified Tool (MCP / CLI) | What the Rust Harness Orchestrates Automatically |
 | :--- | :--- |
 | `lume_plan_day` / `./lume plan` | Ensures warm GPU worker → runs `Lume Veio 2.0` (`50+` videos + buzz + real dates + 24h deferral + Whisper fallback) + `Bateia`/`Farol` peak mining → starts Vault session (`run-YYYY-MM-DD`). |
+| `./lume reach` (also the `reach` block of `lume_plan_day`) | **Follow it every day:** posts to publish on each date, own-channel limit, the 60-second switch, and channel heat (information only). `--evaluate heat\|volume` reads out the registered tests. |
 | `lume_propose_clips` / `./lume propose` | **100% local clip proposer** (replaces daily proprietary scouts): 4-scale exhaustive `Bateia 1.3` scan → PT-BR sentence/pause boundary snapper → warm `Farol 3.1` rerank → warm `Lapida 1.2` grounded titles → auto-saves all Tier A/B ideas to SQLite `clip_backlog`. |
 | `lume_backlog` / `./lume backlog` | Lists or claims unused `Farol 3.1`-ranked clip ideas from the persistent SQLite `clip_backlog` (fed by daily `./lume propose` + weekly `./lume scout-audit`). |
 | `./lume scout-audit` | **1×/week contender (Sonnet Low) miss-audit & bake-off:** compares local `Veio` + `Propose` vs. a weekly Sonnet Low run on identical episodes, logs missed episodes/moments to `scout_miss_log` + `scout_audit_runs`, and saves all Tier A/B winners to `clip_backlog`. |
@@ -33,7 +34,7 @@ All models share the **`Lume`** family (Brazilian *garimpo* / gemstone-craft sem
 | **Lume Lapida 1.2** (`lume-lapida-1.2`) | Gem facet-cutter — grounded **hook & title writer** + strict-JSON transcript triage reusing warm `Qwen3-4B` in `./lume worker` (`POST /generate_json`, zero extra VRAM), auto-reranked by `Lume Farol 3.1` | `./lume hook` (`scripts/hook_studio.py`) | **Active Studio** (`91.7%` factual gate, `+8.40` `Farol` lift, `100%` triage JSON, `4.6s`/clip) |
 | **Lume Talhe 1.1** (`lume-talhe-1.1`) | The cut & bevel — data-learned post-edit **film critic** (`lume-talhe-1.1-n75`) + opening-5s acoustic prosody + Stage-2 Multimodal Fusion in `./lume inspect` | `./lume inspect` / `./lume cut` (`models/edit_policy.json`) | **Active Critic** (`n=75` learned thresholds; `72.12%` pair acc, Stage-2 Fusion **`ρ=+0.391`**) |
 | **Lume Faísca 1.0** (`lume-faisca-1.0`) | Spark — **ultra-natural PT-BR comment replies** + randomized causal holdout | `./lume reply` (`data/comments_telemetry.db`) | **Draft Mode** (Target AUC `0.766`; Ranker owner OOF `63.9%` vs `38.9%` heuristic) |
-| **Lume Veio 2.0** (`lume-veio-2.0`) | Mineral vein — **learned dual-head episode selection & viral-yield ranker** (`P(select)` + `E[1w_yield]`) + Hybrid Sonnet Seed Absorption (`veio_seed_sources`: `guest_channel` seeds must be channel links and are searched for the speaker; least-used seeds run first) + graduated 3/5/8 multi-clip fatigue + real publish/live-end dates + `<24h` deferral queue + ephemeral local Whisper ASR | `./lume scout` (`models/lume_veio_2_0.json`) | **Active Discovery Engine** (`n=154`: `0.8863` CV AUC [`+0.271` vs `1.1`], `95.0%` Precision@20) |
+| **Lume Veio 2.0** (`lume-veio-2.0`) | Mineral vein — **learned dual-head episode selection & viral-yield ranker** (`P(select)` + `E[1w_yield]`) + Hybrid Sonnet Seed Absorption (`veio_seed_sources`: `guest_channel` seeds must be channel links and are searched for the speaker; least-used seeds run first) + graduated 3/5/8 multi-clip fatigue (cap 20 for episodes with a 1,000+ view clip) + own-channel limit of `15%` + real publish/live-end dates + `<24h` deferral queue + ephemeral local Whisper ASR | `./lume scout` (`models/lume_veio_2_0.json`) | **Active Discovery Engine** (`n=154`: `0.8863` CV AUC [`+0.271` vs `1.1`], `95.0%` Precision@20) |
 | **Local Web Hub & Judging** | Unified local web dashboard (Benchmarks, Models, Logs, Roadmap, Julgar, Números, Bancada) with Beta-shrinkage learned owner trust weights | `./lume web [--lan]` / `./lume judge [--lan]` | **Active Local Hub** — local only, never posts (see §3C) |
 | **Evaluation & CI Suite** | 7-track zero-leakage benchmark + 9 promotion gates + Rust/Python CI + PMDC disagreement sampler | `./lume bench` · `./lume check` · `./lume self-improve` | **Active Governance** (`9/9` gates passing, `.github/workflows/ci.yml`) |
 
@@ -43,7 +44,7 @@ All models share the **`Lume`** family (Brazilian *garimpo* / gemstone-craft sem
 
 ## 2. Recommended Multi-Agent Editorial Organization (1 Editor + 2 Scouts)
 
-For a multi-agent workflow (one high-reasoning **Editor-in-Chief** agent coordinating two lightweight **Scout** subagents) producing **6–9 clips/day**:
+For a multi-agent workflow (one high-reasoning **Editor-in-Chief** agent coordinating two lightweight **Scout** subagents) producing the number of clips given by `./lume reach`:
 
 ### Step 0 — Session GPU Worker Lifecycle & Source Discovery (`Lume Veio`)
 **Start of daily production session:** Fire up `./lume worker` **once** in the background (it holds `Qwen3-4B` + `Lume Farol 3.1` + `Lume Lapida 1.2` warm in VRAM so `scout`, `hook`, `package`, and `score` all run fast with zero extra VRAM instead of ~45s cold boot, and auto-exits after 20 min idle as a VRAM safety net):
@@ -68,18 +69,18 @@ curl -sf http://127.0.0.1:8766/health >/dev/null || (nohup ./lume worker >/tmp/c
 curl -sf -X POST http://127.0.0.1:8766/shutdown >/dev/null || true
 ```
 
-Do **not** waste LLM tokens or search turns running ad-hoc `yt-dlp` sweeps. Pass `data/staging/daily_scout.json` to your lightweight Scout / Editor-in-Chief agent (1 short turn instead of 10+ search turns) to pick **2–3 diverse sources**, snap clean sentence boundaries, and write grounded PT-BR cover titles across three lanes:
+Do **not** waste LLM tokens or search turns running ad-hoc `yt-dlp` sweeps. Pass `data/staging/daily_scout.json` to your lightweight Scout / Editor-in-Chief agent (1 short turn instead of 10+ search turns) to pick **2–3 diverse sources**, snap clean sentence boundaries, and write grounded PT-BR cover titles. Prefer guest episodes, and keep the speaker's own channel within `max_own_channel_clips_per_day` from `./lume reach`. Three lanes, by priority:
 
-1. **Timely News, Lives & Social Buzz (~40%):** Recent uploads, livestreams, and trending buzz topics surfaced by `Lume Veio` (highest comment-spark velocity).
-2. **Personal, Informal & Deep Catalog (~35%):** Q&As, casual livestreams, older high-energy talks, humorous or pop-culture remarks (historically the strongest viral outliers).
-3. **Debates & External Podcast Appearances (~25%):** Guest interviews, panels, and debate exchanges (high conversational energy + visual variety).
+1. **Debates & External Podcast Appearances (first choice):** Guest interviews, panels, and debate exchanges (high conversational energy + visual variety). About 50% more views than the speaker's own channel.
+2. **Timely News, Lives & Social Buzz:** Recent uploads, livestreams, and trending buzz topics surfaced by `Lume Veio` (highest comment-spark velocity).
+3. **Personal, Informal & Deep Catalog:** Q&As, casual livestreams, older high-energy talks, humorous or pop-culture remarks (own-channel uploads count toward the limit).
 
 Finally, score every finalist with **`./lume package --clip-id <id> ...`** (or **`./lume score --clip-id <id> ... --log-prediction`**, running **`Lume Farol 3.1`** via `./lume worker`, emitting `viral_score_0_100` + `studio_fyp_z` + calibrated `p_breakout_3k`) before rendering.
 
 ### Step 1 — Specialized Parallel Clip Extraction
 After `scan_transcript.py` pre-scores the chosen sources (`<0.2s` CPU, 0 LLM tokens), specialize the two lightweight scouts:
 * **Scout #1 (`<60s` Viral & Comment-Spark Scout):** Mines punchy 20–55s takes, irony, pop-culture anchors, and relatable remarks from the top `--window 40` hits.
-* **Scout #2 (`>=60s` Monetizable Narrative Scout):** Mines self-contained 60–95s arcs (clear 0–5s thesis → concrete everyday example → clean closing payoff) from the top `--window 70` hits.
+* **Scout #2 (`>=60s` Narrative Scout, optional while the 60-second target is off):** Mines self-contained 60–95s arcs (clear 0–5s thesis → concrete everyday example → clean closing payoff) from the top `--window 70` hits.
 
 ### Step 2 — Automated Pre-Filter Before Editor Review
 Run **Lume Bateia 1.3** (`./lume sieve --scouting-md`) on the scouts' combined `proposals.md` **before** waking the Editor-in-Chief:
@@ -87,8 +88,8 @@ Run **Lume Bateia 1.3** (`./lume sieve --scouting-md`) on the scouts' combined `
 * Pass only **Tier A / Tier B finalists (`8–12` cuts)** to the Editor-in-Chief.
 
 ### Step 3 — Editor-in-Chief Final Daily Slate Rules
-* **Daily volume ceiling:** Target **6–9 clips/day** (avoid exceeding 9/day to prevent self-cannibalization in feed distribution and noisy ML labels).
-* **Format & source diversity:** Maintain **~40–50% monetizable `>=60s`** clips; publish at most **2–3 clips from the same source video per day**, staggered across morning, afternoon, and evening.
+* **Daily volume:** Publish exactly the number `./lume reach` gives for each date, counting clips scheduled the day before. A test of 4 vs 9 posts a day runs from 2026-12-23 to 2027-01-27, and extra or missing posts spoil it. Take the clips with the highest `Farol` scores.
+* **Format & source diversity:** There is no `>=60s` target while `min_ge60_share` is `0`; use the length the story needs. Publish at most **2–3 clips from the same source video per day**, staggered across morning, afternoon, and evening.
 * **Mandatory pre-publication logging:** Log every selected clip via **`./lume package`** (which runs `Lume Farol 3.1` + native Rust `Lume Bateia 1.3` and logs atomically to SQLite + The Vault) **before publishing** so the daily/weekly calibration loop tracks `1d` (`24h`) and `1w` (`168h`) real outcomes automatically.
 
 ---
@@ -97,15 +98,15 @@ Run **Lume Bateia 1.3** (`./lume sieve --scouting-md`) on the scouts' combined `
 
 Run all commands from the `clip-ml-lab` repository root.
 
-### Stage 0 — Pre-Scan Raw Long Episode (`<60s` + Monetizable `>=60s`)
-Always run **both** window lengths so the channel maintains a healthy mix of fast discovery clips (`<60s`) and monetizable clips (`>=60s`):
+### Stage 0 — Pre-Scan Raw Long Episode
+Run both window lengths to find the best moments. Neither length has a quota:
 
 ```bash
 # 1. Punchy discovery windows (<60s)
 python3 scripts/scan_transcript.py path/to/episode.clean.txt \
   --window 40 --top 8 --used-windows path/to/USED-WINDOWS.txt
 
-# 2. Monetizable long-short windows (>=60s)
+# 2. Longer windows (>=60s)
 python3 scripts/scan_transcript.py path/to/episode.clean.txt \
   --window 70 --top 8 --used-windows path/to/USED-WINDOWS.txt
 
@@ -124,7 +125,7 @@ Score all proposed cuts with **Lume Bateia 1.3** before investing editing/render
 **Editorial decision rules:**
 * **Tier A (`>=70`) / Tier B (`40–69`):** Proceed to editing.
 * **Tier C (`<40`):** **Do not render as-is.** Either drop the cut, trim opening verbal filler/dead air (`0–3s`), or move the start timestamp to a stronger personal-stance, pop-culture, everyday-anchor, or binary-debate moment.
-* **Monetizable balance rule:** Do **not** optimize exclusively for 15–25s clips. Preserve strong `>=60s` output; `Lume Bateia 1.3` evaluates `<60s` and `>=60s` clips without penalizing length.
+* **Length:** Do not cut or stretch a clip to reach a length. `Lume Bateia 1.3` evaluates `<60s` and `>=60s` clips without penalizing length.
 
 ### Stage 2 — Semantic Tie-Breaker & Packaging (Optional on Close Calls)
 When choosing between two strong cuts or two hook/title angles:

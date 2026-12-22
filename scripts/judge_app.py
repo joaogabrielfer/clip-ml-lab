@@ -416,7 +416,7 @@ def _collect_channels_summary(db_path: Path) -> list[dict[str, Any]]:
             "platform": cfg.get("platform") or "tiktok",
             "active": bool(cfg.get("active", True)),
             "daily_ceiling": cfg.get("daily_ceiling", 6),
-            "min_ge60_share": cfg.get("min_ge60_share", 0.4),
+            "min_ge60_share": cfg.get("min_ge60_share", 0.0),
             "n_sources": len(cfg.get("source_channels") or []),
             "clips": st.get("clips", 0),
             "studio_retention_clips": st.get("studio_retention_clips", 0),

@@ -84,7 +84,7 @@ struct PackageArgs {
     lang: String,
     #[arg(long)]
     run_id: Option<String>,
-    #[arg(long, alias = "source-group")]
+    #[arg(long, alias = "source-group", allow_hyphen_values = true)]
     video_id: Option<String>,
     #[arg(long)]
     source_lane: Option<String>,
@@ -123,7 +123,7 @@ struct PublishArgs {
     remote_url: Option<String>,
     #[arg(long)]
     source_lane: Option<String>,
-    #[arg(long, alias = "source-group")]
+    #[arg(long, alias = "source-group", allow_hyphen_values = true)]
     video_id: Option<String>,
     #[arg(long)]
     title: Option<String>,
@@ -167,6 +167,8 @@ enum Commands {
     Mcp,
     /// Start daily run: warm GPU worker -> Veio discovery + Farol mining -> Vault
     Plan(PlanArgs),
+    /// Today's reach plan: posts per day, channel heat & source limits (--evaluate heat|volume)
+    Reach(PassthroughArgs),
     /// 100% local scout & clip proposer: sentence-snapped Bateia -> Farol -> Lapida -> Backlog
     Propose(PassthroughArgs),
     /// Inspect/claim Farol-ranked reusable video backlog (SQLite + staging JSON)
@@ -742,6 +744,7 @@ fn dispatch(root: &Path, args: &[String]) -> i32 {
         }
         Commands::Mcp => mcp::run_stdio_server(root),
         Commands::Plan(a) => cmd_plan(root, a),
+        Commands::Reach(p) => run_py(root, false, "channel_reach.py", &p.args),
         Commands::Propose(p) => {
             if !p.args.iter().any(|a| a == "--no-gpu") {
                 let orch = Orchestrator::new(root);
@@ -1102,6 +1105,22 @@ mod tests {
                 assert!(a.rewrite_titles);
                 assert!(a.release_vram);
             }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let publish = Cli::try_parse_from([
+            "lume",
+            "publish",
+            "--clip-id",
+            "c1",
+            "--remote-id",
+            "7",
+            "--video-id",
+            "-Ab1",
+        ])
+        .expect("video IDs may start with a dash");
+        match publish.command {
+            Some(Commands::Publish(a)) => assert_eq!(a.video_id.as_deref(), Some("-Ab1")),
             other => panic!("unexpected command: {other:?}"),
         }
 
