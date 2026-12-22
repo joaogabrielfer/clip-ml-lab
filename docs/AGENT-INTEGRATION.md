@@ -8,13 +8,13 @@ Read this document first before running commands. All local paths (`CLIP_ML_ARCH
 
 ## 0. Daily Production Rules (Follow These First)
 
-Start each production day with `./lume plan` (or `lume_plan_day`) and follow its `reach` block. Run `./lume reach` to see that block alone. **If your own production guide says something different on these points, follow this section.**
+Start each production day with `./lume plan` (or `lume_plan_day`) and follow its `reach` block. Run `./lume reach` to see that block alone. Add `--channel <id>` for any channel other than `primary`, because the rules differ by channel. **If your own production guide says something different on these points, follow this section.**
 
-1. **Number of posts:** Publish exactly the number in `posts_by_day` for each date, counting clips scheduled the day before. A test of 4 vs 9 posts a day runs from 2026-12-23 to 2027-01-27, and extra or missing posts spoil it.
+1. **Number of posts:** If a date is in `posts_by_day`, publish exactly that number, counting clips scheduled the day before. Those dates belong to a test of 4 vs 9 posts a day on the `primary` channel (2026-12-23 to 2027-01-27), and extra or missing posts spoil it. On any other date or channel, `max_posts_per_day` is a limit, not a target.
 2. **Which clips:** Take the ones with the highest `Farol` scores.
 3. **Length:** There is no quota of 60-second clips while `min_ge60_share` is `0`. Use the length the story needs.
-4. **Sources:** Prefer episodes where the speaker is a guest. Publish at most `max_own_channel_clips_per_day` clips from the speaker's own channel.
-5. **Episodes that hit:** If an episode already has a clip above 1,000 views, keep cutting it, up to 20 clips in total and 2–3 a day.
+4. **Sources:** Prefer episodes where the speaker is a guest. If `reach` has `max_own_channel_clips_per_day`, publish at most that many clips from the speaker's own channel.
+5. **Episodes that hit:** If an episode already has a clip above 1,000 views, keep cutting it, up to the limit shown in `reach` and 2–3 clips a day.
 6. **Channel heat:** Information only. Do not hold or move clips because of it.
 
 The numbers come from `models/lume_policy.json` and can change, so read them from `reach` every day. If `reach` returns an error, tell the owner and do not guess the number of posts.

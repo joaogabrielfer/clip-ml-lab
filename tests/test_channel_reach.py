@@ -118,6 +118,15 @@ def test_volume_readout_recovers_the_effect_on_the_best_clips(tmp_path: Path, mo
     assert (res["randomization_p_top_clips"] < 0.05) == (lift > 0)
 
 
+def test_exact_post_counts_only_on_test_dates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    db = _db(tmp_path, [("a", START, 5.0)])
+    monkeypatch.setattr(cr, "channel_rules", lambda cid: {"volume_test": TEST} if cid == "primary" else {})
+    now = datetime(2026, 2, 27, 15, tzinfo=timezone.utc)
+    plan, other = cr.daily_plan("primary", now, db), cr.daily_plan("other", now, db)
+    assert list(plan["posts_by_day"]) == ["2026-03-01", "2026-03-02"] and "exactly" in plan["rules"][0]
+    assert other["posts_by_day"] == {} and not any("exactly" in r for r in other["rules"])
+
+
 def test_policy_file_is_the_only_60s_switch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     cfg = tmp_path / "channels.json"
     cfg.write_text('{"channels": {"extra": {"min_ge60_share": 0.5}}}')

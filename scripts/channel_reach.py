@@ -157,12 +157,15 @@ def daily_plan(channel_id: str, now: datetime | None = None, db_path: Path = DB_
     arms = {today + timedelta(days=k): volume_arm(test, today + timedelta(days=k)) for k in range(4)}
     out: dict[str, Any] = {
         "channel_id": channel_id,
-        "posts_by_day": {d.isoformat(): (arm["posts"] if arm else ceiling) for d, arm in arms.items()},
+        "posts_by_day": {d.isoformat(): arm["posts"] for d, arm in arms.items() if arm},
+        "max_posts_per_day": ceiling,
         "volume_test_running": arms[today] is not None,
         "min_ge60_share": float(policy.get("min_ge60_share", 0.0)),
         "heat": channel_heat(channel_id, now, db_path),
-        "rules": ["Post exactly the number planned for each publication date, counting clips scheduled the day before.", "On every day, take the clips with the highest Farol scores.", "Channel heat is information only. Do not move or hold clips because of it."],
+        "rules": [f"On dates without an exact number, post at most {ceiling} clips. Fewer is fine when there are not enough strong clips.", "On every day, take the clips with the highest Farol scores.", "Channel heat is information only. Do not move or hold clips because of it."],
     }
+    if out["posts_by_day"]:
+        out["rules"].insert(0, "On the dates in posts_by_day, post exactly that number, counting clips scheduled the day before.")
     if out["min_ge60_share"] <= 0:
         out["rules"].append("There is no 60-second target. Use the length the story needs.")
     if share := rules.get("own_channel_max_share"):
