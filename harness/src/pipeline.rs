@@ -316,6 +316,7 @@ impl Orchestrator {
         // Mandatory SQLite prediction logging (impossible to skip!)
         vault.record_prediction(
             &input.clip_id,
+            &channel_id,
             &farol.model_version,
             farol.viral_score_0_100,
             &farol.tier,
@@ -323,6 +324,7 @@ impl Orchestrator {
         )?;
         vault.record_prediction(
             &input.clip_id,
+            &channel_id,
             &bateia.model_version,
             bateia.viral_score_0_100,
             &bateia.tier,

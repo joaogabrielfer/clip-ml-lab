@@ -216,6 +216,7 @@ impl Vault {
             CREATE TABLE IF NOT EXISTS predictions (
                 clip_id TEXT NOT NULL,
                 model_version TEXT NOT NULL,
+                channel_id TEXT NOT NULL DEFAULT 'primary',
                 predicted_score_0_100 REAL,
                 predicted_tier TEXT,
                 predicted_comment_spark REAL,
@@ -233,7 +234,7 @@ impl Vault {
             );
             "#,
         )?;
-        for tbl in ["lume_runs", "lume_events", "lume_clip_state"] {
+        for tbl in ["lume_runs", "lume_events", "lume_clip_state", "predictions"] {
             let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({tbl})"))?;
             let cols: Vec<String> = stmt
                 .query_map([], |row| row.get::<_, String>(1))?
@@ -253,6 +254,7 @@ impl Vault {
             CREATE INDEX IF NOT EXISTS idx_lume_runs_channel ON lume_runs(channel_id, updated_at_utc);
             CREATE INDEX IF NOT EXISTS idx_lume_clip_state_channel ON lume_clip_state(channel_id, updated_at_utc);
             CREATE INDEX IF NOT EXISTS idx_lume_events_channel ON lume_events(channel_id, event_id);
+            CREATE INDEX IF NOT EXISTS idx_predictions_channel ON predictions(channel_id, model_version);
             "#,
         )?;
         Ok(())
@@ -389,23 +391,26 @@ impl Vault {
     pub fn record_prediction(
         &self,
         clip_id: &str,
+        channel_id: &str,
         model_version: &str,
         score_0_100: f64,
         tier: &str,
         comment_spark: Option<f64>,
     ) -> Result<()> {
         let now = now_utc_iso();
+        let ch = normalize_channel_id(Some(channel_id));
         self.conn.execute(
             r#"
-            INSERT INTO predictions (clip_id, model_version, predicted_score_0_100, predicted_tier, predicted_comment_spark, predicted_at_utc)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            INSERT INTO predictions (clip_id, model_version, channel_id, predicted_score_0_100, predicted_tier, predicted_comment_spark, predicted_at_utc)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
             ON CONFLICT(clip_id, model_version) DO UPDATE SET
+                channel_id = COALESCE(NULLIF(excluded.channel_id, ''), predictions.channel_id),
                 predicted_score_0_100 = excluded.predicted_score_0_100,
                 predicted_tier = excluded.predicted_tier,
                 predicted_comment_spark = COALESCE(excluded.predicted_comment_spark, predictions.predicted_comment_spark),
                 predicted_at_utc = excluded.predicted_at_utc
             "#,
-            params![clip_id, model_version, score_0_100, tier, comment_spark, now],
+            params![clip_id, model_version, ch, score_0_100, tier, comment_spark, now],
         )?;
         Ok(())
     }

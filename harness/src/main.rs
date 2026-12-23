@@ -918,8 +918,26 @@ mod tests {
         .unwrap();
         v.ensure_run("run-test-2", "multi_voice_hub", "lume-policy-2.0", None)
             .unwrap();
-        v.record_prediction("clip_1", "lume-farol-3.0", 82.4, "A", Some(2.5))
+        v.record_prediction("clip_1", "primary", "lume-farol-3.0", 82.4, "A", Some(2.5))
             .unwrap();
+        v.record_prediction(
+            "clip_hub_1",
+            "multi_voice_hub",
+            "lume-farol-3.1",
+            78.2,
+            "A",
+            None,
+        )
+        .unwrap();
+        let hub_ch: String = rusqlite::Connection::open(&tmp)
+            .unwrap()
+            .query_row(
+                "SELECT channel_id FROM predictions WHERE clip_id = 'clip_hub_1' AND model_version = 'lume-farol-3.1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hub_ch, "multi_voice_hub");
         v.upsert_clip_state(
             "clip_1",
             "primary",
