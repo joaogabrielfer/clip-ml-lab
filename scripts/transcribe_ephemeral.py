@@ -193,10 +193,38 @@ def transcribe_pcm(audio_pcm: np.ndarray, whisper_model, lang: str | None) -> di
     }
 
 
+def select_pending_records(
+    records: list[dict],
+    *,
+    limit: int = 25,
+    max_attempts: int = 3,
+    retry_failed: bool = False,
+) -> list[dict]:
+    """Selects untranscribed records prioritizing newest clips with fewest prior failed attempts.
+
+    Prevents oldest permanently-failing/geo-blocked clips from starving newly collected clips.
+    """
+    candidates: list[tuple[int, int, dict]] = []
+    for idx, r in enumerate(records):
+        if ((r.get("text") or {}).get("transcript") or "").strip():
+            continue
+        if not r.get("url"):
+            continue
+        attempts = int(r.get("asr_attempts") or 0)
+        if not retry_failed and attempts >= max_attempts:
+            continue
+        candidates.append((attempts, -idx, r))
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    selected = [item[2] for item in candidates]
+    return selected[:limit] if limit > 0 else selected
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Ephemeral /tmp audio-only faster-whisper backfill (zero media retained).")
     parser.add_argument("jsonl", type=Path, help="Target JSONL (e.g., data/viral_public.jsonl or data/viral_tiktok_public.jsonl).")
     parser.add_argument("--limit", type=int, default=25, help="Max clips to transcribe in this run (0 = all pending).")
+    parser.add_argument("--max-attempts", type=int, default=3, help="Skip clips that already failed ASR this many times.")
+    parser.add_argument("--retry-failed", action="store_true", help="Include clips that reached --max-attempts.")
     parser.add_argument("--model-size", type=str, default="small", help="faster-whisper model size (tiny, base, small).")
     parser.add_argument("--device", type=str, default="auto", choices=["auto", "cuda", "cpu"])
     parser.add_argument("--compute-type", type=str, default="auto", help="auto (float16 on cuda, int8 on cpu), float16, int8_float16, int8.")
@@ -231,13 +259,12 @@ def main() -> None:
         whisper_model = WhisperModel(args.model_size, device=device, compute_type=compute_type, cpu_threads=6)
 
     records = [json.loads(l) for l in args.jsonl.read_text(encoding="utf-8").splitlines() if l.strip()]
-    pending = [
-        r for r in records
-        if not ((r.get("text") or {}).get("transcript") or "").strip()
-        and r.get("url")
-    ]
-    if args.limit > 0:
-        pending = pending[: args.limit]
+    pending = select_pending_records(
+        records,
+        limit=args.limit,
+        max_attempts=args.max_attempts,
+        retry_failed=args.retry_failed,
+    )
 
     done = 0
     failed = 0
@@ -262,6 +289,8 @@ def main() -> None:
                 rec, fut = in_flight.pop(0)
                 audio_pcm = fut.result()
                 if audio_pcm.size < 1600:
+                    rec["asr_attempts"] = int(rec.get("asr_attempts") or 0) + 1
+                    rec["asr_last_error"] = "empty_audio"
                     failed += 1
                     continue
 
@@ -269,11 +298,14 @@ def main() -> None:
                 lang = lang[:2].lower() if lang else "pt"
                 try:
                     parsed = transcribe_pcm(audio_pcm, whisper_model, lang)
-                except Exception:
+                except Exception as exc:
+                    rec["asr_attempts"] = int(rec.get("asr_attempts") or 0) + 1
+                    rec["asr_last_error"] = f"whisper_error:{type(exc).__name__}"
                     failed += 1
                     continue
 
                 if len(parsed["transcript"].split()) >= 10:
+                    rec.pop("asr_last_error", None)
                     rec["acoustics"] = extract_acoustic_features(audio_pcm, sample_rate=16000)
                     rec["text"].update({
                         "transcript": parsed["transcript"],
@@ -307,6 +339,8 @@ def main() -> None:
                             flush=True,
                         )
                 else:
+                    rec["asr_attempts"] = int(rec.get("asr_attempts") or 0) + 1
+                    rec["asr_last_error"] = "too_few_words"
                     failed += 1
 
     args.jsonl.write_text(

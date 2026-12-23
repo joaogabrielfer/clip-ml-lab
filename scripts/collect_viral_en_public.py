@@ -326,10 +326,16 @@ def main() -> None:
                 continue
             if is_en_off_format(it.get("title") or ""):
                 continue
-            vc = it.get("view_count")
+            vc_raw = it.get("view_count")
             dur = it.get("duration")
-            if vc is None or int(vc) < args.min_views:
-                continue
+            vc_int: int | None = None
+            if vc_raw is not None:
+                try:
+                    vc_int = int(vc_raw)
+                except (TypeError, ValueError):
+                    vc_int = None
+                if vc_int is not None and vc_int < args.min_views:
+                    continue
             if dur is not None and not (args.min_dur <= float(dur) <= args.max_dur):
                 continue
             seen_ids.add(vid)
@@ -337,7 +343,7 @@ def main() -> None:
                 "video_id": vid,
                 "niche_tag": niche_tag,
                 "query_origin": url,
-                "flat_views": int(vc),
+                "flat_views": vc_int,
                 "flat_duration": float(dur) if dur is not None else None,
                 "flat_channel": it.get("channel") or it.get("uploader") or url.split("@")[-1].split("/")[0],
             })
@@ -347,7 +353,7 @@ def main() -> None:
     for c in candidates:
         by_origin.setdefault(c["query_origin"], []).append(c)
     for lst in by_origin.values():
-        lst.sort(key=lambda x: x["flat_views"], reverse=True)
+        lst.sort(key=lambda x: (x["flat_views"] is not None, x["flat_views"] or 0), reverse=True)
 
     prio = {u: i for i, (_, u) in enumerate(EN_CHANNEL_SHORTS_SOURCES)}
     ordered: list[dict] = []
@@ -393,7 +399,7 @@ def main() -> None:
             ck = ch_name.strip().lower()
             if ch_counts.get(ck, 0) >= args.max_per_channel:
                 continue
-            views = int(info.get("view_count") or cand["flat_views"])
+            views = int(info.get("view_count") or cand.get("flat_views") or 0)
             if views < args.min_views:
                 continue
             parsed = parse_srt_or_vtt(sub_text) if sub_text else {"transcript": "", "first_3s_text": "", "first_5s_text": ""}

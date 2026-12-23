@@ -118,6 +118,17 @@ OFF_FORMAT_CHANNELS = {
 }
 
 
+def _accept_flat_views(vc: object, min_views: int) -> tuple[bool, int | None]:
+    """Accepts candidates when flat-playlist omits view_count (YouTube Dec 2026 change); Phase 2 enforces exact min_views."""
+    if vc is None:
+        return True, None
+    try:
+        v = int(vc)
+    except (TypeError, ValueError):
+        return True, None
+    return v >= min_views, v
+
+
 def is_off_format(title: str, channel: str) -> bool:
     tl = (title or "").lower()
     cl = (channel or "").strip().lower()
@@ -417,9 +428,9 @@ def main() -> None:
             ch_pre_name = it.get("channel") or it.get("uploader") or url.split("@")[-1].split("/")[0]
             if is_off_format(title_pre, ch_pre_name):
                 continue
-            vc = it.get("view_count")
+            vc_ok, vc_int = _accept_flat_views(it.get("view_count"), args.min_views)
             dur = it.get("duration")
-            if vc is None or int(vc) < args.min_views:
+            if not vc_ok:
                 continue
             if dur is not None and not (args.min_dur <= float(dur) <= args.max_dur):
                 continue
@@ -428,7 +439,7 @@ def main() -> None:
                 "video_id": vid,
                 "niche_tag": niche_tag,
                 "query_origin": url,
-                "flat_views": int(vc),
+                "flat_views": vc_int,
                 "flat_duration": float(dur) if dur is not None else None,
                 "flat_channel": ch_pre_name,
             })
@@ -447,9 +458,9 @@ def main() -> None:
                 ch_pre_name = it.get("channel") or it.get("uploader") or ""
                 if is_off_format(title_pre, ch_pre_name):
                     continue
-                vc = it.get("view_count")
+                vc_ok, vc_int = _accept_flat_views(it.get("view_count"), args.min_views)
                 dur = it.get("duration")
-                if vc is None or int(vc) < args.min_views:
+                if not vc_ok:
                     continue
                 if dur is not None and not (args.min_dur <= float(dur) <= args.max_dur):
                     continue
@@ -458,7 +469,7 @@ def main() -> None:
                     "video_id": vid,
                     "niche_tag": niche_tag,
                     "query_origin": f"search:{q}",
-                    "flat_views": int(vc),
+                    "flat_views": vc_int,
                     "flat_duration": float(dur) if dur is not None else None,
                     "flat_channel": ch_pre_name,
                 })
@@ -470,7 +481,7 @@ def main() -> None:
         by_origin.setdefault(c["query_origin"], []).append(c)
 
     for ok, lst in list(by_origin.items()):
-        lst.sort(key=lambda x: x["flat_views"], reverse=True)
+        lst.sort(key=lambda x: (x["flat_views"] is not None, x["flat_views"] or 0), reverse=True)
         if args.sampling_mode == "stratified" and len(lst) >= 4:
             # Intercala: mais visto, menos visto (mas >= min_views), 2º mais visto, 2º menos visto...
             interleaved: list[dict] = []
@@ -578,7 +589,7 @@ def main() -> None:
                 skipped["no_subs"] += 1
                 continue
 
-            views = int(info.get("view_count") or cand["flat_views"])
+            views = int(info.get("view_count") or cand.get("flat_views") or 0)
             if views < args.min_views:
                 continue
 

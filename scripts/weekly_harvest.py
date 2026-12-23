@@ -247,9 +247,9 @@ def main() -> int:
             timeout=1500,
         )
     steps["analyze_comments"] = _run_step([py, "scripts/analyze_comments.py"], timeout=120)
-    # Prism Reply Target Scorer & Reply Quality Ranker (gate-protected; artifacts have no comment text).
+    # Lume Faísca Target Scorer & KL-DPO Reply Quality Ranker (strict non-regression gate; zero comment text stored).
     steps["train_reply_target"] = _run_step([py, "scripts/train_reply_target.py"], timeout=180)
-    steps["train_reply_ranker"] = _run_step([py, "scripts/train_reply_ranker.py"], timeout=180)
+    steps["train_reply_ranker"] = _run_step([py, "scripts/train_reply_ranker_dpo.py", "--promote"], timeout=180)
     cleanup_audit = purge_forbidden_media(dry_run=False)
     after_stats = _corpus_stats()
 

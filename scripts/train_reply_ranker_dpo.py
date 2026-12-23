@@ -255,8 +255,19 @@ def train_and_evaluate(
         beta=b_beta,
     )
 
+    active_owner_oof = BASELINE_OWNER_OOF
+    if ACTIVE_RANKER_PATH.exists():
+        try:
+            cur = json.loads(ACTIVE_RANKER_PATH.read_text(encoding="utf-8"))
+            cur_own = (cur.get("metrics") or {}).get("oof_acc_owner")
+            if isinstance(cur_own, (int, float)):
+                active_owner_oof = max(active_owner_oof, float(cur_own))
+        except Exception:
+            pass
+
     beats_gate = bool(
         oof_own is not None
+        and oof_own >= active_owner_oof
         and oof_own > BASELINE_OWNER_OOF
         and oof_all > (heur_all or 0.5)
         and (oof_eng is None or oof_eng >= (heur_eng or 0.5))

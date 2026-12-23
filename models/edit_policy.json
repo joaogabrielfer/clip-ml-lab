@@ -1,7 +1,7 @@
 {
-  "policy_version": "lume-talhe-1.1-n107",
-  "updated_at_utc": "2026-12-19T14:55:46.197556+00:00",
-  "learned_from_n_clips": 107,
+  "policy_version": "lume-talhe-1.1-n141",
+  "updated_at_utc": "2026-12-23T02:55:45.933431+00:00",
+  "learned_from_n_clips": 141,
   "rules": {
     "require_vertical_9_16": true,
     "max_first_speech_delay_sec": 0.3,
@@ -11,58 +11,58 @@
     "max_overall_rms_db": -7.5,
     "max_clipping_ratio": 0.005,
     "max_longest_mid_silence_sec": 0.85,
-    "max_longest_static_shot_sec_lt60": 16.2,
-    "max_longest_static_shot_sec_ge60": 11.2,
-    "min_visual_changes_per_min_lt60": 5.5,
-    "min_visual_changes_per_min_ge60": 8.4,
+    "max_longest_static_shot_sec_lt60": 15.9,
+    "max_longest_static_shot_sec_ge60": 11.6,
+    "min_visual_changes_per_min_lt60": 4.8,
+    "min_visual_changes_per_min_ge60": 8.2,
     "max_bottom_overlay_collision_risk": 0.35,
     "max_right_rail_collision_risk": 0.32,
     "min_energy_dynamic_range_db": 8.0
   },
   "empirical_correlations": {
     "first_speech_delay_sec": {
-      "rho_views": 0.0905,
-      "rho_comments": 0.116
+      "rho_views": 0.1448,
+      "rho_comments": 0.0914
     },
     "opening_3s_silence_ratio": {
-      "rho_views": -0.1365,
-      "rho_comments": -0.1752
+      "rho_views": -0.1203,
+      "rho_comments": -0.1669
     },
     "overall_rms_db": {
-      "rho_views": -0.1767,
-      "rho_comments": -0.3251
+      "rho_views": -0.1616,
+      "rho_comments": -0.2364
     },
     "opening_energy_boost_db": {
-      "rho_views": 0.2297,
-      "rho_comments": 0.3013
+      "rho_views": 0.1872,
+      "rho_comments": 0.2515
     },
     "energy_dynamic_range_db": {
-      "rho_views": 0.1831,
-      "rho_comments": 0.3044
+      "rho_views": 0.1557,
+      "rho_comments": 0.2307
     },
     "longest_mid_silence_sec": {
-      "rho_views": 0.0879,
-      "rho_comments": 0.2057
+      "rho_views": 0.0949,
+      "rho_comments": 0.131
     },
     "visual_changes_per_min": {
-      "rho_views": 0.13,
-      "rho_comments": 0.0226
+      "rho_views": 0.133,
+      "rho_comments": 0.0425
     },
     "longest_static_shot_sec": {
-      "rho_views": -0.0575,
-      "rho_comments": -0.0601
+      "rho_views": -0.1407,
+      "rho_comments": -0.0854
     },
     "opening_3s_visual_motion": {
-      "rho_views": -0.075,
-      "rho_comments": -0.0556
+      "rho_views": -0.1352,
+      "rho_comments": 0.0061
     },
     "caption_band_activity": {
-      "rho_views": 0.0632,
-      "rho_comments": -0.0288
+      "rho_views": -0.0541,
+      "rho_comments": 0.0183
     },
     "bottom_overlay_collision_risk": {
-      "rho_views": 0.1744,
-      "rho_comments": 0.154
+      "rho_views": 0.0692,
+      "rho_comments": 0.0805
     }
   }
 }
